@@ -10,7 +10,7 @@ import { DiagnosticAddendum } from '../../common/diagnostic';
 import { LocAddendum } from '../../localization/localize';
 import { ParamCategory } from '../../parser/parseNodes';
 import { ConstraintTracker } from '../constraintTracker';
-import { getParamListDetails, ParamKind } from '../parameterUtils';
+import { getParamListDetails, ParamKind, VirtualParamDetails } from '../parameterUtils';
 import { isPrivateOrProtectedName } from '../symbolNameUtils';
 import { AssignTypeFlags, SolveConstraintsOptions, TypeEvaluator } from '../typeEvaluatorTypes';
 import {
@@ -21,10 +21,12 @@ import {
     isFunction,
     isFunctionOrOverloaded,
     isTypeVar,
+    isUnion,
     OverloadedType,
     Type,
+    TypeVarType,
 } from '../types';
-import { ApplyTypeVarOptions } from '../typeUtils';
+import { ApplyTypeVarOptions, getTypeVarScopeIds, isEllipsisType, mapSubtypes } from '../typeUtils';
 
 interface Context {
     readonly assignType: TypeEvaluator['assignType'];
@@ -244,6 +246,12 @@ export function createOverrideValidation(context: Context) {
         const overrideParamDetails = getParamListDetails(overrideMethod);
         const constraints = new ConstraintTracker();
 
+        const assignDefaultArgType = (paramInfo: VirtualParamDetails) => {
+            if (paramInfo.defaultType && !isEllipsisType(paramInfo.defaultType)) {
+                assignType(paramInfo.type, paramInfo.defaultType, /* diag */ undefined, constraints);
+            }
+        };
+
         let canOverride = true;
 
         if (!FunctionType.isGradualCallableForm(baseMethod) && !FunctionType.isGradualCallableForm(overrideMethod)) {
@@ -324,6 +332,8 @@ export function createOverrideValidation(context: Context) {
                         ) {
                             foundParamCountMismatch = true;
                         }
+
+                        assignDefaultArgType(overrideParamDetails.params[i]);
                     }
                 }
             }
@@ -567,6 +577,8 @@ export function createOverrideValidation(context: Context) {
                 const baseParamInfo = baseKwOnlyParams.find((pi) => paramInfo.param.name === pi.param.name);
 
                 if (!baseParamInfo) {
+                    assignDefaultArgType(paramInfo);
+
                     if (baseParamDetails.kwargsIndex === undefined) {
                         if (!paramInfo.defaultType) {
                             diag?.addMessage(
@@ -631,7 +643,30 @@ export function createOverrideValidation(context: Context) {
 
         // Now check the return type.
         const baseReturnType = getEffectiveReturnType(baseMethod);
-        const overrideReturnType = solveAndApplyConstraints(getEffectiveReturnType(overrideMethod), constraints);
+        let overrideReturnType = solveAndApplyConstraints(getEffectiveReturnType(overrideMethod), constraints);
+
+        // Replace unsolved TypeVars of the override in a union with their
+        // default, or eliminate them if they have no default, as is done for
+        // call return types.
+        const overrideScopeIds = getTypeVarScopeIds(overrideMethod);
+        const isUnsolvedTypeVar = (subtype: Type): subtype is TypeVarType => {
+            return isTypeVar(subtype) && !!subtype.priv.scopeId && overrideScopeIds.includes(subtype.priv.scopeId);
+        };
+        if (
+            isUnion(overrideReturnType) &&
+            !overrideReturnType.priv.subtypes.every((subtype) => {
+                return isUnsolvedTypeVar(subtype) && !subtype.shared.isDefaultExplicit;
+            })
+        ) {
+            overrideReturnType = mapSubtypes(overrideReturnType, (subtype) => {
+                if (isUnsolvedTypeVar(subtype)) {
+                    return subtype.shared.isDefaultExplicit
+                        ? solveAndApplyConstraints(subtype.shared.defaultType, constraints)
+                        : undefined;
+                }
+                return subtype;
+            });
+        }
 
         if (
             !assignType(
