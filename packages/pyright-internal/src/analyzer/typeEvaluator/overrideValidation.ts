@@ -141,10 +141,59 @@ export function createOverrideValidation(context: Context) {
                 return false;
             }
 
+            // An additional overload ahead of the match must not overlap the
+            // base overload and return an incompatible type.
+            const isOverlapping = overrideOverloads.some((overrideOverload, index) => {
+                return index < matchIndex && isOverrideMethodOverlapping(baseOverload, overrideOverload);
+            });
+
+            if (isOverlapping) {
+                diag.addMessage(LocAddendum.overrideOverloadNoMatch());
+                return false;
+            }
+
             previousMatchIndex = matchIndex;
         }
 
         return true;
+    }
+
+    function isOverrideMethodOverlapping(baseOverload: FunctionType, overrideOverload: FunctionType): boolean {
+        if (
+            FunctionType.isInstanceMethod(overrideOverload) ||
+            FunctionType.isClassMethod(overrideOverload) ||
+            FunctionType.isConstructorMethod(overrideOverload)
+        ) {
+            baseOverload = FunctionType.clone(baseOverload, /* stripFirstParam */ true);
+            overrideOverload = FunctionType.clone(overrideOverload, /* stripFirstParam */ true);
+        }
+
+        const flags = AssignTypeFlags.SkipReturnTypeCheck;
+        const partialOverlapFlags =
+            flags |
+            AssignTypeFlags.OverloadOverlap |
+            AssignTypeFlags.PartialOverloadOverlap |
+            AssignTypeFlags.IncludeOverlapByOmission;
+
+        const checks: [FunctionType, FunctionType, AssignTypeFlags][] = [
+            [baseOverload, overrideOverload, flags],
+            [overrideOverload, baseOverload, flags],
+            [overrideOverload, baseOverload, partialOverlapFlags],
+        ];
+
+        // Compare the return types with the TypeVars solved by the
+        // parameters the two overloads share.
+        return checks.some(([destType, srcType, checkFlags]) => {
+            const constraints = new ConstraintTracker();
+            if (!assignType(destType, srcType, /* diag */ undefined, constraints, checkFlags)) {
+                return false;
+            }
+
+            return !assignType(
+                solveAndApplyConstraints(getEffectiveReturnType(baseOverload), constraints),
+                solveAndApplyConstraints(getEffectiveReturnType(overrideOverload), constraints)
+            );
+        });
     }
 
     function isOverrideMethodApplicable(baseMethod: FunctionType, childClass: ClassType): boolean {
