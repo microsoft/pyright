@@ -102,9 +102,7 @@ import {
     isPartlyUnknown,
     isSentinelLiteral,
     isTypeAliasPlaceholder,
-    lookUpClassMember,
     lookUpCustomObjectMember,
-    lookUpObjectMember,
     mapSubtypes,
     MemberAccessFlags,
     requiresTypeArgs,
@@ -354,7 +352,7 @@ export function createEvaluatorCore(contextDependencies: Context) {
                 if (subtype.shared.isInstanceHashable !== undefined) {
                     isObjectHashable = subtype.shared.isInstanceHashable;
                 } else {
-                    const hashMember = lookUpObjectMember(subtype, '__hash__', MemberAccessFlags.SkipObjectBaseClass);
+                    const hashMember = lookUpCustomObjectMember(subtype, '__hash__');
 
                     if (hashMember && hashMember.isTypeDeclared) {
                         const decls = hashMember.symbol.getTypedDeclarations();
@@ -1427,15 +1425,11 @@ export function createEvaluatorCore(contextDependencies: Context) {
             }
 
             // Does the class have an operator overload for eq or ne?
-            const metaclass = leftType.shared.effectiveMetaclass;
-            if (metaclass && isClass(metaclass)) {
-                if (
-                    lookUpClassMember(metaclass, '__eq__', MemberAccessFlags.SkipObjectBaseClass) ||
-                    (operator === OperatorType.NotEquals &&
-                        lookUpClassMember(metaclass, '__ne__', MemberAccessFlags.SkipObjectBaseClass))
-                ) {
-                    return true;
-                }
+            if (
+                lookUpCustomObjectMember(leftType, '__eq__') ||
+                (operator === OperatorType.NotEquals && lookUpCustomObjectMember(leftType, '__ne__'))
+            ) {
+                return true;
             }
 
             return hasReflectedCustomComparison();
@@ -1518,23 +1512,12 @@ export function createEvaluatorCore(contextDependencies: Context) {
                 }
             }
 
-            if (
-                operator === OperatorType.NotEquals &&
-                lookUpClassMember(
-                    ClassType.cloneAsInstantiable(leftType),
-                    '__ne__',
-                    MemberAccessFlags.SkipObjectBaseClass
-                )
-            ) {
+            if (operator === OperatorType.NotEquals && lookUpCustomObjectMember(leftType, '__ne__')) {
                 return true;
             }
 
             // Does the class have an operator overload for eq?
-            const eqMethod = lookUpClassMember(
-                ClassType.cloneAsInstantiable(leftType),
-                '__eq__',
-                MemberAccessFlags.SkipObjectBaseClass
-            );
+            const eqMethod = lookUpCustomObjectMember(leftType, '__eq__');
 
             if (eqMethod) {
                 // If this is a synthesized method for a dataclass, we can assume
