@@ -4995,6 +4995,10 @@ export function createTypeEvaluator(
         // Do our best to retain type aliases.
         if (newType.category === TypeCategory.Union) {
             UnionType.addTypeAliasSource(newType, type);
+
+            if (isUnion(type) && UnionType.isOrIncludesSpecialForm(type)) {
+                newType.priv.includesSpecialForm = true;
+            }
         }
         return newType;
     }
@@ -8568,10 +8572,6 @@ export function createTypeEvaluator(
             ...aliasInfo,
             typeArgs: aliasTypeArgs,
         });
-
-        if (isUnion(type) && aliasBaseType.props?.specialForm) {
-            type.priv.includesSpecialForm = true;
-        }
 
         type = TypeBase.cloneWithTypeForm(type, reportedError ? undefined : convertToInstance(type));
 

@@ -152,6 +152,24 @@ def func9(t1: TA3[A]):
     reveal_type(N1().x, expected_text="Any")
 
 
+def func10(flag1: bool, flag2: bool, t1: Any):
+    t2 = (A | Any) if flag1 else (None if flag2 else t1)
+
+    if t2 is not None:
+        # This should generate an error.
+        class N1(t2):
+            pass
+
+
+def func11(flag1: bool, flag2: bool, t1: Any):
+    t2 = (A | Any) if flag1 else (None if flag2 else t1)
+
+    if t2:
+        # This should generate an error.
+        class N1(t2):
+            pass
+
+
 # This should generate an error because a TypeVar can't be used as a base class.
 class K(T):
     pass
