@@ -33,6 +33,18 @@ def func5():
     return h.y
 
 
+def func6():
+    j = ClassJ()
+    j.x = "a"
+    return j.x
+
+
+def func7():
+    k = ClassK()
+    k.y = "a"
+    return k.y
+
+
 def set1(self: Any, obj: Any, value: str) -> None:
     pass
 
@@ -47,6 +59,14 @@ def getattr1(self: Any, name: str) -> int:
 
 def setattr1(self: Any, name: str, value: str) -> None:
     pass
+
+
+def get2(self: Any, obj: Any, objtype: Any = None) -> int | str:
+    return 1
+
+
+def getattr2(self: Any, name: str) -> int | str:
+    return 1
 
 
 def make1(flag: bool):
@@ -67,6 +87,14 @@ def make4(flag: bool):
 
 def make5(flag: bool):
     return setattr1 if flag or func5() else setattr1
+
+
+def make6(flag: bool):
+    return get2 if flag or func6() else get2
+
+
+def make7(flag: bool):
+    return getattr2 if flag or func7() else getattr2
 
 
 class ClassA:
@@ -113,8 +141,28 @@ class ClassH:
     __setattr__ = make5(True)
 
 
+class ClassI:
+    __get__ = make6(True)
+
+    def __set__(self, obj: Any, value: int | str) -> None:
+        pass
+
+
+class ClassJ:
+    x = ClassI()
+
+
+class ClassK:
+    __getattr__ = make7(True)
+
+    def __setattr__(self, name: str, value: int | str) -> None:
+        pass
+
+
 reveal_type(func1, expected_text="() -> int")
 reveal_type(func2, expected_text="() -> int")
 reveal_type(func3, expected_text="() -> int")
 reveal_type(func4, expected_text="() -> int")
 reveal_type(func5, expected_text="() -> int")
+reveal_type(func6, expected_text="() -> Literal['a']")
+reveal_type(func7, expected_text="() -> Literal['a']")

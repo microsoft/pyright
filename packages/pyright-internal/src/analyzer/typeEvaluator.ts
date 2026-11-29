@@ -5109,8 +5109,12 @@ export function createTypeEvaluator(
 
         // Determine if we're calling __set__ on an asymmetric descriptor or property.
         let isAsymmetricAccessor = false;
+        let isIncomplete = false;
         if (usage.method === 'set') {
-            if (isAsymmetricDescriptorClass(concreteMemberType)) {
+            const isAsymmetric = isAsymmetricDescriptorClass(concreteMemberType);
+            if (isAsymmetric === undefined) {
+                isIncomplete = true;
+            } else if (isAsymmetric) {
                 isAsymmetricAccessor = true;
             }
         }
@@ -5128,6 +5132,7 @@ export function createTypeEvaluator(
                 typeErrors: true,
                 isDescriptorApplied: true,
                 isAsymmetricAccessor,
+                isIncomplete,
             };
         }
 
@@ -5219,6 +5224,7 @@ export function createTypeEvaluator(
                 isDescriptorApplied: true,
                 isAsymmetricAccessor,
                 memberAccessDeprecationInfo: deprecationInfo,
+                isIncomplete,
             };
         }
 
@@ -5228,6 +5234,7 @@ export function createTypeEvaluator(
             isDescriptorApplied: true,
             isAsymmetricAccessor,
             memberAccessDeprecationInfo: deprecationInfo,
+            isIncomplete,
         };
     }
 
@@ -5338,7 +5345,7 @@ export function createTypeEvaluator(
         );
     }
 
-    function isAsymmetricDescriptorClass(classType: ClassType): boolean {
+    function isAsymmetricDescriptorClass(classType: ClassType): boolean | undefined {
         return memberResolution.isAsymmetricDescriptorClass(classType);
     }
 

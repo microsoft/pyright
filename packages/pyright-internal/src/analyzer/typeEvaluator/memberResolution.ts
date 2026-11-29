@@ -456,7 +456,7 @@ export function createMemberResolution(context: Context) {
         return { type: boundType ?? UnknownType.create(), typeErrors: !boundType };
     }
 
-    function isAsymmetricDescriptorClass(classType: ClassType): boolean {
+    function isAsymmetricDescriptorClass(classType: ClassType): boolean | undefined {
         // If the value has already been cached in this type, return the cached value.
         if (classType.priv.isAsymmetricDescriptor !== undefined) {
             return classType.priv.isAsymmetricDescriptor;
@@ -497,10 +497,9 @@ export function createMemberResolution(context: Context) {
                 );
             }
 
-            // If either accessor is still being evaluated, don't cache a result.
-            // Assume asymmetric so an assignment doesn't narrow the member.
+            // If either accessor is still being evaluated, the result isn't known yet.
             if (isUnbound(getterType) || isUnbound(setterType)) {
-                return true;
+                return undefined;
             }
 
             // If this is an overload, find the appropriate overload.
@@ -634,7 +633,7 @@ export function createMemberResolution(context: Context) {
             /* inferenceContext */ undefined
         );
 
-        let isAsymmetricAccessor = false;
+        let isAsymmetricAccessor: boolean | undefined = false;
         if (usage.method === 'set') {
             isAsymmetricAccessor = isClassWithAsymmetricAttributeAccessor(classType);
         }
@@ -642,8 +641,8 @@ export function createMemberResolution(context: Context) {
         return {
             type: callResult.returnType ?? UnknownType.create(),
             typeErrors: callResult.argumentErrors,
-            isAsymmetricAccessor,
-            isIncomplete: isAccessMemberIncomplete || callResult.isTypeIncomplete,
+            isAsymmetricAccessor: !!isAsymmetricAccessor,
+            isIncomplete: isAccessMemberIncomplete || callResult.isTypeIncomplete || isAsymmetricAccessor === undefined,
         };
     }
 
@@ -1451,7 +1450,7 @@ export function createMemberResolution(context: Context) {
         return isLegal;
     }
 
-    function isClassWithAsymmetricAttributeAccessor(classType: ClassType): boolean {
+    function isClassWithAsymmetricAttributeAccessor(classType: ClassType): boolean | undefined {
         // If the value has already been cached in this type, return the cached value.
         if (classType.priv.isAsymmetricAttributeAccessor !== undefined) {
             return classType.priv.isAsymmetricAttributeAccessor;
@@ -1468,10 +1467,9 @@ export function createMemberResolution(context: Context) {
             const getterType = getEffectiveTypeOfSymbol(getterSymbolResult.symbol);
             const setterType = getEffectiveTypeOfSymbol(setterSymbolResult.symbol);
 
-            // If either accessor is still being evaluated, don't cache a result.
-            // Assume asymmetric so an assignment doesn't narrow the member.
+            // If either accessor is still being evaluated, the result isn't known yet.
             if (isUnbound(getterType) || isUnbound(setterType)) {
-                return true;
+                return undefined;
             }
 
             // If either the setter or getter is an overload (or some other non-function type),
