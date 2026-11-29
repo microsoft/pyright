@@ -7202,6 +7202,107 @@ export function createTypeEvaluator(
     ): MemberAccessTypeResult {
         const isAccessedThroughObject = TypeBase.isInstance(classType);
 
+        // The built-in descriptor stubs model a single Callable signature.
+        // Bind the known wrapper before checking those stubs so selecting one
+        // overload during decoration cannot hide the other signatures.
+        if (usage.method === 'get' && concreteMemberType.priv.decoratedCallableType) {
+            const wrappedCallableType = partiallySpecializeType(
+                concreteMemberType.priv.decoratedCallableType,
+                memberInfo && isClass(memberInfo.classType) ? memberInfo.classType : classType,
+                getTypeClassType(),
+                selfType ?? classType
+            ) as ClassType;
+            if (ClassType.isBuiltIn(concreteMemberType, 'staticmethod')) {
+                // staticmethod returns the wrapped object without binding it. Keep
+                // its original call signatures, including all overloads.
+                return { type: wrappedCallableType, isDescriptorApplied: true };
+            }
+            if (ClassType.isBuiltIn(concreteMemberType, 'classmethod')) {
+                const pythonVersion = nodeInfo.getFileInfo(errorNode).executionEnvironment.pythonVersion;
+                if (
+                    PythonVersion.isLessThan(pythonVersion, pythonVersion3_9) &&
+                    ClassType.isBuiltIn(wrappedCallableType, 'staticmethod')
+                ) {
+                    // Neither descriptor delegation nor calling a staticmethod
+                    // object is supported before Python 3.9. The bound result
+                    // cannot be invoked, so don't expose a callable signature.
+                    return { type: getBuiltInObject(errorNode, 'object'), isDescriptorApplied: true };
+                }
+                if (
+                    PythonVersion.isGreaterOrEqualTo(pythonVersion, pythonVersion3_9) &&
+                    PythonVersion.isLessThan(pythonVersion, pythonVersion3_13) &&
+                    lookUpClassMember(wrappedCallableType, '__get__')
+                ) {
+                    const passesNone = PythonVersion.isLessThan(pythonVersion, pythonVersion3_10);
+                    let receiver = selfType
+                        ? convertToInstantiable(selfType)
+                        : isAccessedThroughObject
+                        ? ClassType.cloneAsInstantiable(classType)
+                        : classType;
+                    if (passesNone) {
+                        const nestingDepth = concreteMemberType.priv.classMethodNestingDepth ?? 0;
+                        for (let i = 0; i < nestingDepth; i++) {
+                            receiver = mapSubtypes(makeTopLevelTypeVarsConcrete(receiver), (subtype) => {
+                                if (isInstantiableClass(subtype)) {
+                                    return subtype.shared.effectiveMetaclass ?? UnknownType.create();
+                                }
+                                return isAnyOrUnknown(subtype) ? subtype : UnknownType.create();
+                            });
+                        }
+                    }
+                    // 3.9 calls __get__(cls, None); 3.10-3.12 calls __get__(cls, cls).
+                    return applyDescriptorAccessMethod(
+                        wrappedCallableType,
+                        wrappedCallableType,
+                        memberInfo,
+                        classType,
+                        selfType,
+                        flags,
+                        errorNode,
+                        memberName,
+                        usage,
+                        diag,
+                        { receiver, owner: passesNone ? getNoneType() : receiver }
+                    );
+                }
+                const callMember = getTypeOfBoundMember(
+                    errorNode,
+                    wrappedCallableType,
+                    '__call__',
+                    /* usage */ undefined,
+                    /* diag */ undefined,
+                    MemberAccessFlags.SkipInstanceMembers | MemberAccessFlags.SkipAttributeAccessOverride
+                );
+                if (callMember && isFunctionOrOverloaded(callMember.type)) {
+                    // Bind the owner to every original signature, retaining overloads
+                    // and method-scoped type variables along with wrapper attributes.
+                    const owner = selfType
+                        ? convertToInstantiable(selfType)
+                        : isInstantiableClass(classType)
+                        ? classType
+                        : ClassType.cloneAsInstantiable(classType);
+                    const concreteOwner = makeTopLevelTypeVarsConcrete(owner);
+                    if (isInstantiableClass(concreteOwner)) {
+                        const callType = mapSignatures(callMember.type, (signature) =>
+                            partiallySpecializeBoundMethod(
+                                wrappedCallableType,
+                                signature,
+                                isOverloaded(callMember.type) ? new DiagnosticAddendum() : diag,
+                                0,
+                                concreteOwner
+                            )
+                        );
+                        if (callType) {
+                            return {
+                                type: ClassType.cloneForPartial(wrappedCallableType, callType),
+                                isDescriptorApplied: true,
+                            };
+                        }
+                    }
+                }
+            }
+        }
+
         let accessMethodName: string;
         if (usage.method === 'get') {
             accessMethodName = '__get__';
@@ -7429,91 +7530,7 @@ export function createTypeEvaluator(
         }
 
         if (!callResult.argumentErrors) {
-            let descriptorReturnType = callResult.returnType ?? UnknownType.create();
-            // The stored wrapper needs the same specialization as its owning member
-            // so class type arguments apply to its attributes as well as its call.
-            const wrappedCallableType = concreteMemberType.priv.decoratedCallableType
-                ? (partiallySpecializeType(
-                      concreteMemberType.priv.decoratedCallableType,
-                      memberInfo && isClass(memberInfo.classType) ? memberInfo.classType : classType,
-                      getTypeClassType(),
-                      selfType ?? classType
-                  ) as ClassType)
-                : undefined;
-            if (
-                usage.method === 'get' &&
-                wrappedCallableType &&
-                ClassType.isBuiltIn(concreteMemberType, 'staticmethod')
-            ) {
-                // staticmethod returns the wrapped object without binding it. Keep
-                // its original call signatures, including all overloads.
-                descriptorReturnType = wrappedCallableType;
-            }
-            if (
-                usage.method === 'get' &&
-                wrappedCallableType &&
-                ClassType.isBuiltIn(concreteMemberType, 'classmethod')
-            ) {
-                const pythonVersion = nodeInfo.getFileInfo(errorNode).executionEnvironment.pythonVersion;
-                if (
-                    PythonVersion.isGreaterOrEqualTo(pythonVersion, pythonVersion3_9) &&
-                    PythonVersion.isLessThan(pythonVersion, pythonVersion3_13) &&
-                    lookUpClassMember(wrappedCallableType, '__get__')
-                ) {
-                    const passesNone = PythonVersion.isLessThan(pythonVersion, pythonVersion3_10);
-                    let receiver = selfType
-                        ? convertToInstantiable(selfType)
-                        : isAccessedThroughObject
-                        ? ClassType.cloneAsInstantiable(classType)
-                        : classType;
-                    if (passesNone) {
-                        const nestingDepth = concreteMemberType.priv.classMethodNestingDepth ?? 0;
-                        for (let i = 0; i < nestingDepth; i++) {
-                            receiver = mapSubtypes(makeTopLevelTypeVarsConcrete(receiver), (subtype) => {
-                                if (isInstantiableClass(subtype)) {
-                                    return subtype.shared.effectiveMetaclass ?? UnknownType.create();
-                                }
-                                return isAnyOrUnknown(subtype) ? subtype : UnknownType.create();
-                            });
-                        }
-                    }
-                    // 3.9 calls __get__(cls, None); 3.10-3.12 calls __get__(cls, cls).
-                    return applyDescriptorAccessMethod(
-                        wrappedCallableType,
-                        wrappedCallableType,
-                        memberInfo,
-                        classType,
-                        selfType,
-                        flags,
-                        errorNode,
-                        memberName,
-                        usage,
-                        diag,
-                        { receiver, owner: passesNone ? getNoneType() : receiver }
-                    );
-                }
-                const callMember = getTypeOfBoundMember(
-                    errorNode,
-                    wrappedCallableType,
-                    '__call__',
-                    /* usage */ undefined,
-                    /* diag */ undefined,
-                    MemberAccessFlags.SkipInstanceMembers | MemberAccessFlags.SkipAttributeAccessOverride
-                );
-                if (callMember && isFunctionOrOverloaded(callMember.type)) {
-                    // Bind the owner to every original signature, retaining overloads
-                    // and method-scoped type variables along with wrapper attributes.
-                    const ownerType = isInstantiableClass(classType)
-                        ? classType
-                        : ClassType.cloneAsInstantiable(classType);
-                    const callType = mapSignatures(callMember.type, (signature) =>
-                        partiallySpecializeBoundMethod(wrappedCallableType, signature, diag, 0, ownerType)
-                    );
-                    if (callType) {
-                        descriptorReturnType = ClassType.cloneForPartial(wrappedCallableType, callType);
-                    }
-                }
-            }
+            const descriptorReturnType = callResult.returnType ?? UnknownType.create();
             return {
                 // For set or delete, always return Any.
                 type: usage.method === 'get' ? descriptorReturnType : AnyType.create(),

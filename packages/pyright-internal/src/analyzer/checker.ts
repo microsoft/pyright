@@ -7176,10 +7176,31 @@ export class Checker extends ParseTreeWalker {
             }
 
             let diagAddendum = new DiagnosticAddendum();
+            // A built-in method descriptor can erase wrapper attributes from its
+            // stub type. Compare the exposed types when both sides wrap callables.
+            const nameNode = getNameNodeForDeclaration(lastDecl);
+            let baseTypeForComparison: Type = baseType;
+            let overrideTypeForComparison: Type = overrideType;
+            if (
+                nameNode &&
+                isClassInstance(baseType) &&
+                baseType.priv.decoratedCallableType &&
+                isClassInstance(overrideType) &&
+                overrideType.priv.decoratedCallableType
+            ) {
+                this._evaluator.suppressDiagnostics(nameNode, () => {
+                    const baseMember = this._evaluator.getTypeOfBoundMember(nameNode, baseClassSelf, memberName);
+                    const overrideMember = this._evaluator.getTypeOfBoundMember(nameNode, childClassSelf, memberName);
+                    if (baseMember && overrideMember && !baseMember.typeErrors && !overrideMember.typeErrors) {
+                        baseTypeForComparison = baseMember.type;
+                        overrideTypeForComparison = overrideMember.type;
+                    }
+                });
+            }
             if (
                 !this._evaluator.assignType(
-                    baseType,
-                    overrideType,
+                    baseTypeForComparison,
+                    overrideTypeForComparison,
                     diagAddendum,
                     /* constraints */ undefined,
                     isInvariant ? AssignTypeFlags.Invariant : AssignTypeFlags.Default

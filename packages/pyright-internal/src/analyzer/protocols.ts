@@ -134,7 +134,10 @@ export function assignClassToProtocol(
     }
 
     // See if we've already determined that this class is compatible with this protocol.
-    const compat = getProtocolCompatibility(destType, srcType, flags, constraints);
+    // Instances with a specialized __call__ can share the same generic
+    // class and type arguments while exposing different call signatures.
+    const canCache = !destType.priv.partialCallType && !srcType.priv.partialCallType;
+    const compat = canCache ? getProtocolCompatibility(destType, srcType, flags, constraints) : undefined;
 
     if (compat !== undefined) {
         if (compat.isCompatible) {
@@ -183,7 +186,7 @@ export function assignClassToProtocol(
     protocolAssignmentStack.pop();
 
     // Cache the results for next time.
-    if (!compat || (compat.isFastRejection && !checkState.isFastRejection)) {
+    if (canCache && (!compat || (compat.isFastRejection && !checkState.isFastRejection))) {
         setProtocolCompatibility(
             evaluator,
             destType,
@@ -611,7 +614,8 @@ function assignToProtocolInternal(
             // be checked again even if it is declared by a subclass.
             checkedSymbolSet.add(name);
 
-            let destMemberType = evaluator.getDeclaredTypeOfSymbol(destSymbol)?.type;
+            const partialCallType = name === '__call__' ? destType.priv.partialCallType : undefined;
+            let destMemberType = partialCallType ?? evaluator.getDeclaredTypeOfSymbol(destSymbol)?.type;
             if (!destMemberType) {
                 return;
             }
@@ -738,7 +742,13 @@ function assignToProtocolInternal(
             destMemberType = applySolvedTypeVars(destMemberType, selfSolution);
 
             // If the dest is a method, bind it.
-            if (!destSymbol.isInstanceMember() && isFunctionOrOverloaded(destMemberType)) {
+            if (partialCallType) {
+                // The specialized call signature already has its receiver bound.
+                isDestReadOnly = true;
+                if (isFunctionOrOverloaded(destMemberType)) {
+                    destMemberType = makeFunctionTypeVarsBound(destMemberType);
+                }
+            } else if (!destSymbol.isInstanceMember() && isFunctionOrOverloaded(destMemberType)) {
                 let boundDeclaredType: FunctionType | OverloadedType | undefined;
 
                 // Functions are considered read-only.

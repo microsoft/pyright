@@ -1431,6 +1431,20 @@ test.each([
     TestUtils.validateResults(analysisResults, errorCount);
 });
 
+test.each([
+    ['3.8', pythonVersion3_8, 5],
+    ['3.9', pythonVersion3_9, 4],
+    ['3.11', pythonVersion3_11, 4],
+    ['3.13', pythonVersion3_13, 4],
+])('Decorator11 (Python %s)', (_version, pythonVersion, errorCount) => {
+    const configOptions = new ConfigOptions(Uri.empty());
+    configOptions.defaultPythonVersion = pythonVersion;
+    configOptions.diagnosticRuleSet.reportIncompatibleVariableOverride = 'error';
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['decorator11.py'], configOptions);
+
+    TestUtils.validateResults(analysisResults, errorCount);
+});
+
 test('DisjointBase1', () => {
     const analysisResults = TestUtils.typeAnalyzeSampleFiles(['disjointBase1.py']);
     TestUtils.validateResults(analysisResults, 15);
