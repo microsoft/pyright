@@ -1548,12 +1548,14 @@ function narrowTypeBasedOnValuePattern(
                                 return subjectSubtypeUnexpanded;
                             }
 
-                            // An unrelated subject can match only through a subclass that overrides __eq__.
-                            return isClass(subjectSubtypeExpanded) &&
-                                (ClassType.isFinal(subjectSubtypeExpanded) ||
-                                    isEnumClassWithMembers(evaluator, subjectSubtypeExpanded, nodeInfo))
-                                ? undefined
-                                : subjectSubtypeUnexpanded;
+                            // Unrelated types can match only through a subclass of either that overrides __eq__.
+                            const isSubclassable = (type: Type) =>
+                                !isClass(type) ||
+                                (!ClassType.isFinal(type) && !isEnumClassWithMembers(evaluator, type, nodeInfo));
+
+                            return isSubclassable(subjectSubtypeExpanded) || isSubclassable(valueSubtypeExpanded)
+                                ? subjectSubtypeUnexpanded
+                                : undefined;
                         }
 
                         // Literal (including enum) values are handled specially: narrow to

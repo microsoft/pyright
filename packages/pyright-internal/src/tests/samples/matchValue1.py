@@ -436,12 +436,22 @@ def test_never_value_pattern_unrelated(subj: PlainToken, form: typing._SpecialFo
             reveal_type(a2, expected_text="_SpecialForm")
 
 
+class EnumTokens:
+    value: ClassVar[MyEnum1]
+
+
 def test_unrelated_identity_eq_value_pattern(subj: PlainBase, final_subj: IdentityClassB):
     result = None
     match subj:
         case PlainTokens.value as a1:
             reveal_type(a1, expected_text="PlainBase")
     match final_subj:
-        case PlainTokens.value:
+        case EnumTokens.value:
             result = final_subj
     reveal_type(result, expected_text="None")
+
+
+def test_unrelated_identity_eq_non_final_value_pattern(subj: IdentityClassB):
+    match subj:
+        case PlainTokens.value as a1:
+            reveal_type(a1, expected_text="IdentityClassB")
