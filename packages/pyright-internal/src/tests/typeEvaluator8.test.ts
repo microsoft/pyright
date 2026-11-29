@@ -39,6 +39,7 @@ import { applySolvedTypeVars, TypeVarTransformer } from '../analyzer/typeUtils';
 import { ConfigOptions } from '../common/configOptions';
 import { DiagnosticRule } from '../common/diagnosticRules';
 import {
+    PythonVersion,
     pythonVersion3_10,
     pythonVersion3_11,
     pythonVersion3_8,
@@ -1385,6 +1386,14 @@ test('StaticExpression2', () => {
     const analysisResults = TestUtils.typeAnalyzeSampleFiles(['staticExpression2.py']);
 
     TestUtils.validateResults(analysisResults, 0);
+});
+
+test('StaticExpression3', () => {
+    const configOptions = new ConfigOptions(Uri.empty());
+    configOptions.defaultPythonVersion = PythonVersion.create(3, 13, 2, 'final', 0);
+
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['staticExpression3.py'], configOptions);
+    TestUtils.validateResults(analysisResults, 1);
 });
 
 test('StaticExpressionLiteral1', () => {

@@ -335,14 +335,14 @@ function _compareVersionInfoToTuple(version: PythonVersion, node: TupleNode): nu
         } else if (typeof value === 'string') {
             if (
                 item.nodeType !== ParseNodeType.StringList ||
-                item.d.strings.length !== 1 ||
-                item.d.strings[0].nodeType !== ParseNodeType.String ||
-                item.d.strings[0].d.token.flags & StringTokenFlags.Bytes
+                item.d.strings.some(
+                    (s) => s.nodeType !== ParseNodeType.String || s.d.token.flags & StringTokenFlags.Bytes
+                )
             ) {
                 return undefined;
             }
 
-            const itemValue = item.d.strings[0].d.value;
+            const itemValue = item.d.strings.map((s) => s.d.value).join('');
             if (value !== itemValue) {
                 return value < itemValue ? -1 : 1;
             }
