@@ -349,6 +349,7 @@ import {
     specializeTupleClass,
     specializeWithDefaultTypeArgs,
     specializeWithUnknownTypeArgs,
+    stripTruthinessNarrowing,
     stripTypeForm,
     stripTypeFormRecursive,
     synthesizeTypeVarForSelfCls,
@@ -6979,8 +6980,13 @@ export function createTypeEvaluator(
         if (!typeResult.isIncomplete) {
             if (expectedText !== undefined) {
                 if (expectedText !== typeString) {
+                    const isUnspellableSubtype =
+                        expectedText === printType(stripTruthinessNarrowing(type), { expandTypeAlias: true });
+
                     addDiagnostic(
-                        DiagnosticRule.reportGeneralTypeIssues,
+                        isUnspellableSubtype
+                            ? DiagnosticRule.reportAssertTypeUnspellableSubtype
+                            : DiagnosticRule.reportGeneralTypeIssues,
                         LocMessage.revealTypeExpectedTextMismatch().format({
                             expected: expectedText,
                             received: typeString,

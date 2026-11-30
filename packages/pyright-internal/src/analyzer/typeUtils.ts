@@ -1568,6 +1568,25 @@ export function partiallySpecializeType(
     return result;
 }
 
+class ContainsTruthinessNarrowingTypeWalker extends TypeWalker {
+    foundTruthinessNarrowing = false;
+
+    override visitClass(classType: ClassType): void {
+        if (classType.priv.truthinessNarrowingFlags) {
+            this.foundTruthinessNarrowing = true;
+            this.cancelWalk();
+        }
+
+        super.visitClass(classType);
+    }
+}
+
+export function containsTruthinessNarrowing(type: Type): boolean {
+    const walker = new ContainsTruthinessNarrowingTypeWalker();
+    walker.walk(type);
+    return walker.foundTruthinessNarrowing;
+}
+
 export function stripTruthinessNarrowing(type: Type): Type {
     return mapSubtypes(type, (subtype) => {
         return isClass(subtype)
