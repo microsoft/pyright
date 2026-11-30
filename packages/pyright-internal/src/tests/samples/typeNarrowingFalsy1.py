@@ -31,7 +31,7 @@ def func1(x: int | list[int] | A | B | C | D | None) -> None:
     if x:
         reveal_type(x, expected_text="int | list[int] | A | B | D")
     else:
-        reveal_type(x, expected_text="list[int] | B | C | Literal[0] | None")
+        reveal_type(x, expected_text="list[int] | A | B | C | Literal[0] | None")
 
 
 def func2(maybe_int: int | None):
@@ -45,14 +45,14 @@ def func3_1(maybe_a: A | None):
     if bool(maybe_a):
         reveal_type(maybe_a, expected_text="A")
     else:
-        reveal_type(maybe_a, expected_text="None")
+        reveal_type(maybe_a, expected_text="A | None")
 
 
 def func3_2(maybe_a: A | None):
     if bool(maybe_a):
         reveal_type(maybe_a, expected_text="A")
     else:
-        reveal_type(maybe_a, expected_text="None")
+        reveal_type(maybe_a, expected_text="A | None")
 
 
 def func4(val: Iterable[int]) -> None:

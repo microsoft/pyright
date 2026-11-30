@@ -242,6 +242,13 @@ export function createTypeVarHandling(context: Context) {
                             promotionSubtype = ClassType.cloneAsInstance(promotionSubtype);
                         }
 
+                        if (subtype.priv.truthinessNarrowingFlags) {
+                            promotionSubtype = ClassType.cloneForTruthinessNarrowing(
+                                promotionSubtype,
+                                subtype.priv.truthinessNarrowingFlags
+                            );
+                        }
+
                         promotionSubtype = addConditionToType(promotionSubtype, subtype.props?.condition);
                         typesToCombine.push(promotionSubtype);
                     }

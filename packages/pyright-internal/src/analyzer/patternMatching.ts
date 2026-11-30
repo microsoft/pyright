@@ -42,6 +42,7 @@ import {
     narrowTypeForDiscriminatedLiteralFieldComparison,
     narrowTypeForDiscriminatedTupleComparison,
     narrowTypeForInstanceOrSubclass,
+    narrowTruthinessNarrowedSubtypes,
 } from './typeGuards';
 import {
     AnyType,
@@ -142,6 +143,21 @@ interface MappingPatternInfo {
 type PatternSubtypeNarrowingCallback = (type: Type) => TypeResult | undefined;
 
 export function narrowTypeBasedOnPattern(
+    evaluator: TypeEvaluator,
+    type: Type,
+    pattern: PatternAtomNode,
+    isPositiveTest: boolean,
+    nodeInfo: AnalyzerNodeInfoAccessor
+): Type {
+    const result = narrowTruthinessNarrowedSubtypes(evaluator, type, (groupType) => ({
+        type: narrowTypeBasedOnPatternInternal(evaluator, groupType, pattern, isPositiveTest, nodeInfo),
+        isIncomplete: false,
+    }));
+
+    return result?.type ?? type;
+}
+
+function narrowTypeBasedOnPatternInternal(
     evaluator: TypeEvaluator,
     type: Type,
     pattern: PatternAtomNode,

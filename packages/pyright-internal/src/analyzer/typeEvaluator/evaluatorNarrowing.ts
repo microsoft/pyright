@@ -6,6 +6,8 @@
  * evaluatorNarrowing implementation, using evaluator-owned dependencies and state.
  */
 
+import { AnalyzerNodeInfoReader } from '../analyzerNodeInfo';
+import { isEnumClassWithMembers } from '../enums';
 import { getTypedDictMembersForClass } from '../typedDicts';
 import { TypeEvaluator, TypeResult } from '../typeEvaluatorTypes';
 import {
@@ -14,6 +16,7 @@ import {
     EnumLiteral,
     findSubtype,
     getInferredTupleLiteralBase,
+    isAnyOrUnknown,
     isClass,
     isClassInstance,
     isFunction,
@@ -25,6 +28,7 @@ import {
     maxTypeRecursionCount,
     preserveInferredTupleLiterals,
     SentinelLiteral,
+    TruthinessNarrowingFlags,
     Type,
     TypeBase,
     TypeCategory,
@@ -52,11 +56,12 @@ interface Context {
         makeParamSpecsConcrete?: boolean,
         conditionFilter?: TypeCondition[]
     ) => Type;
+    readonly nodeInfo: AnalyzerNodeInfoReader;
 }
 
 // Applies truthiness and assignment narrowing; conditional/type-guard dispatch is a separate layer.
 export function createEvaluatorNarrowing(context: Context) {
-    const { assignType, evaluatorInterface, getTypeOfMember, makeTopLevelTypeVarsConcrete } = context;
+    const { assignType, evaluatorInterface, getTypeOfMember, makeTopLevelTypeVarsConcrete, nodeInfo } = context;
 
     function canBeFalsy(type: Type, recursionCount = 0): boolean {
         type = makeTopLevelTypeVarsConcrete(type);
@@ -168,13 +173,9 @@ export function createEvaluatorNarrowing(context: Context) {
                     return true;
                 }
 
-                // If the class is not final, it's possible that it could be overridden
-                // such that it is falsy. To be fully correct, we'd need to do the
-                // following:
-                // return !ClassType.isFinal(type);
-                // However, pragmatically if the class is not an `object`, it's typically
-                // OK to assume that it will not be overridden in this manner.
-                return ClassType.isBuiltIn(type, 'object');
+                // If the class is not final, a subclass could override `__bool__`
+                // such that it is falsy. An enum class with members can't be subclassed.
+                return !ClassType.isFinal(type) && !isEnumClassWithMembers(evaluatorInterface, type, nodeInfo);
             }
         }
     }
@@ -273,17 +274,15 @@ export function createEvaluatorNarrowing(context: Context) {
 
             if (isClassInstance(concreteSubtype)) {
                 if (concreteSubtype.priv.literalValue !== undefined) {
-                    let isLiteralFalsy: boolean;
+                    let canLiteralBeFalsy: boolean;
 
                     if (concreteSubtype.priv.literalValue instanceof EnumLiteral) {
-                        isLiteralFalsy = !canBeTruthy(concreteSubtype);
+                        canLiteralBeFalsy = canBeFalsy(concreteSubtype);
                     } else {
-                        isLiteralFalsy = !concreteSubtype.priv.literalValue;
+                        canLiteralBeFalsy = !concreteSubtype.priv.literalValue;
                     }
 
-                    // If the object is already definitely falsy, it's fine to
-                    // include, otherwise it should be removed.
-                    return isLiteralFalsy ? subtype : undefined;
+                    return canLiteralBeFalsy ? subtype : undefined;
                 }
 
                 // If the object is a sentinel, we can eliminate it.
@@ -310,7 +309,9 @@ export function createEvaluatorNarrowing(context: Context) {
 
             // If it's possible for the type to be falsy, include it.
             if (canBeFalsy(subtype)) {
-                return subtype;
+                return canBeTruthy(subtype)
+                    ? addTruthinessNarrowing(subtype, TruthinessNarrowingFlags.TruthinessRemoved)
+                    : subtype;
             }
 
             return undefined;
@@ -323,19 +324,17 @@ export function createEvaluatorNarrowing(context: Context) {
 
             if (isClassInstance(concreteSubtype)) {
                 if (concreteSubtype.priv.literalValue !== undefined) {
-                    let isLiteralTruthy: boolean;
+                    let canLiteralBeTruthy: boolean;
 
                     if (concreteSubtype.priv.literalValue instanceof EnumLiteral) {
-                        isLiteralTruthy = !canBeFalsy(concreteSubtype);
+                        canLiteralBeTruthy = canBeTruthy(concreteSubtype);
                     } else if (concreteSubtype.priv.literalValue instanceof SentinelLiteral) {
-                        isLiteralTruthy = true;
+                        canLiteralBeTruthy = true;
                     } else {
-                        isLiteralTruthy = !!concreteSubtype.priv.literalValue;
+                        canLiteralBeTruthy = !!concreteSubtype.priv.literalValue;
                     }
 
-                    // If the object is already definitely truthy, it's fine to
-                    // include, otherwise it should be removed.
-                    return isLiteralTruthy ? subtype : undefined;
+                    return canLiteralBeTruthy ? subtype : undefined;
                 }
 
                 // If the object is a bool, make it "true", since
@@ -348,27 +347,47 @@ export function createEvaluatorNarrowing(context: Context) {
                 if (isNoneInstance(concreteSubtype)) {
                     return undefined;
                 }
-
-                // If this is an instance of a class that cannot be subclassed,
-                // we cannot say definitively that it's not falsy because a subclass
-                // could override `__bool__`. For this reason, the code should not
-                // remove any classes that are not final.
-                // if (!ClassType.isFinal(concreteSubtype)) {
-                //     return subtype;
-                // }
-                // However, we're going to pragmatically assume that any classes
-                // other than `object` will not be overridden in this manner.
-                if (ClassType.isBuiltIn(concreteSubtype, 'object')) {
-                    return subtype;
-                }
             }
 
             // If it's possible for the type to be truthy, include it.
             if (canBeTruthy(subtype)) {
-                return subtype;
+                return canBeFalsy(subtype)
+                    ? addTruthinessNarrowing(subtype, TruthinessNarrowingFlags.FalsinessRemoved)
+                    : subtype;
             }
 
             return undefined;
+        });
+    }
+
+    function addTruthinessNarrowing(type: Type, flags: TruthinessNarrowingFlags): Type {
+        if (!isClassInstance(type) || type.priv.literalValue !== undefined) {
+            return type;
+        }
+
+        return ClassType.cloneForTruthinessNarrowing(
+            type,
+            (type.priv.truthinessNarrowingFlags ?? TruthinessNarrowingFlags.None) | flags
+        );
+    }
+
+    // Determines whether every subtype of srcType excludes the types that
+    // truthiness narrowing excluded from a destination type.
+    function isTruthinessNarrowingSatisfied(flags: TruthinessNarrowingFlags, srcType: Type): boolean {
+        return !findSubtype(srcType, (subtype) => {
+            if (isAnyOrUnknown(subtype)) {
+                return false;
+            }
+
+            const srcFlags =
+                (isClassInstance(subtype) ? subtype.priv.truthinessNarrowingFlags : undefined) ??
+                TruthinessNarrowingFlags.None;
+            const missingFlags = flags & ~srcFlags;
+
+            return (
+                ((missingFlags & TruthinessNarrowingFlags.FalsinessRemoved) !== 0 && canBeFalsy(subtype)) ||
+                ((missingFlags & TruthinessNarrowingFlags.TruthinessRemoved) !== 0 && canBeTruthy(subtype))
+            );
         });
     }
 
@@ -477,6 +496,7 @@ export function createEvaluatorNarrowing(context: Context) {
         canBeTruthy,
         removeTruthinessFromType,
         removeFalsinessFromType,
+        isTruthinessNarrowingSatisfied,
         narrowTypeBasedOnAssignment,
     };
 }
