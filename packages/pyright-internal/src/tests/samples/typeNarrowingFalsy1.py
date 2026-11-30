@@ -215,6 +215,10 @@ class TD3(TypedDict):
     pass
 
 
+class TD4(TypedDict, closed=True):
+    pass
+
+
 def func19(v1: TD1 | None, v2: TD2 | None, v3: TD3 | None):
     if v1:
         reveal_type(v1, expected_text="TD1")
@@ -250,3 +254,10 @@ def func20(x: LiteralString):
         reveal_type(x, expected_text="LiteralString")
     else:
         reveal_type(x, expected_text="Literal['']")
+
+
+def func21(x: TD4 | int):
+    if x:
+        reveal_type(x, expected_text="int")
+    else:
+        reveal_type(x, expected_text="TD4 | Literal[0]")

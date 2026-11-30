@@ -226,6 +226,18 @@ export function createEvaluatorNarrowing(context: Context) {
                     return false;
                 }
 
+                // A closed TypedDict with no items is always empty.
+                if (ClassType.isTypedDictClass(type)) {
+                    const tdEntries = getTypedDictMembersForClass(evaluatorInterface, type);
+                    if (
+                        tdEntries.knownItems.size === 0 &&
+                        tdEntries.extraItems &&
+                        isNever(tdEntries.extraItems.valueType)
+                    ) {
+                        return false;
+                    }
+                }
+
                 // Check for bool, int, str and bytes literals that are never falsy.
                 if (type.priv.literalValue !== undefined) {
                     if (ClassType.isBuiltIn(type, ['bool', 'int', 'str', 'bytes'])) {
