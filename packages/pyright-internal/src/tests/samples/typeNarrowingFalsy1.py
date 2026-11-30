@@ -4,6 +4,7 @@ from typing import (
     AnyStr,
     Iterable,
     Literal,
+    LiteralString,
     NamedTuple,
     NotRequired,
     TypeVar,
@@ -242,3 +243,10 @@ def func19(v1: TD1 | None, v2: TD2 | None, v3: TD3 | None):
         reveal_type(v3, expected_text="TD3")
     else:
         reveal_type(v3, expected_text="TD3 | None")
+
+
+def func20(x: LiteralString):
+    if x:
+        reveal_type(x, expected_text="LiteralString")
+    else:
+        reveal_type(x, expected_text="Literal['']")

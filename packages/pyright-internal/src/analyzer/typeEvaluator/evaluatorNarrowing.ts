@@ -38,6 +38,7 @@ import {
 } from '../types';
 import {
     ClassMember,
+    getTypeCondition,
     isIncompleteUnknown,
     isLiteralType,
     isNoneInstance,
@@ -310,6 +311,14 @@ export function createEvaluatorNarrowing(context: Context) {
                     return ClassType.cloneWithLiteral(concreteSubtype, /* value */ 0);
                 } else if (ClassType.isBuiltIn(concreteSubtype, ['str', 'bytes'])) {
                     return ClassType.cloneWithLiteral(concreteSubtype, /* value */ '');
+                } else if (ClassType.isBuiltIn(concreteSubtype, 'LiteralString')) {
+                    const strClass = evaluatorInterface.getStrClassType();
+                    if (strClass) {
+                        return TypeBase.cloneForCondition(
+                            ClassType.cloneWithLiteral(ClassType.cloneAsInstance(strClass), /* value */ ''),
+                            getTypeCondition(concreteSubtype)
+                        );
+                    }
                 }
             }
 
