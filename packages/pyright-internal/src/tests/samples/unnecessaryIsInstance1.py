@@ -1,6 +1,6 @@
 # This sample tests for isinstance calls that always evaluate to true.
 
-from typing import ClassVar, Protocol, TypedDict, runtime_checkable
+from typing import ClassVar, Literal, Protocol, TypedDict, final, runtime_checkable
 from unknown_import import CustomClass1
 
 
@@ -81,3 +81,15 @@ def func4(a: A, cls: type[A]) -> None:
 
     # This should generate an error because it's always true.
     isinstance(a, A)
+
+
+@final
+class FalsyA(A):
+    def __bool__(self) -> Literal[False]:
+        return False
+
+
+def func5(a: A) -> None:
+    if a:
+        # This should generate an error because it's never true.
+        isinstance(a, FalsyA)
