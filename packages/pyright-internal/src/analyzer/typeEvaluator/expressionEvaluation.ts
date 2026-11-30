@@ -2086,6 +2086,7 @@ export function createExpressionEvaluation(context: Context) {
             if (
                 isTypeSame(convertToInstance(castToType), castFromType, {
                     ignorePseudoGeneric: true,
+                    ignoreTruthinessNarrowing: true,
                 })
             ) {
                 addDiagnostic(

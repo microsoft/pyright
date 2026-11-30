@@ -385,7 +385,7 @@ test('UnnecessaryCast1', () => {
     // Turn on errors.
     configOptions.diagnosticRuleSet.reportUnnecessaryCast = 'error';
     analysisResults = TestUtils.typeAnalyzeSampleFiles(['unnecessaryCast1.py'], configOptions);
-    TestUtils.validateResults(analysisResults, 6);
+    TestUtils.validateResults(analysisResults, 7);
 });
 
 test('UnnecessaryContains1', () => {
