@@ -9,6 +9,7 @@
 import { AnalyzerNodeInfoReader } from '../analyzerNodeInfo';
 import { isEnumClassWithMembers } from '../enums';
 import { getTypedDictMembersForClass } from '../typedDicts';
+import { enumerateLiteralsForType } from '../typeGuards';
 import { TypeEvaluator, TypeResult } from '../typeEvaluatorTypes';
 import {
     ClassType,
@@ -290,6 +291,11 @@ export function createEvaluatorNarrowing(context: Context) {
                     return undefined;
                 }
 
+                const enumMembers = filterEnumMembers(concreteSubtype, (member) => canBeFalsy(member));
+                if (enumMembers) {
+                    return enumMembers.length > 0 ? combineTypes(enumMembers) : undefined;
+                }
+
                 // If the object is a bool, make it "false", since
                 // "true" is a truthy value.
                 if (ClassType.isBuiltIn(concreteSubtype, 'bool')) {
@@ -347,6 +353,11 @@ export function createEvaluatorNarrowing(context: Context) {
                 if (isNoneInstance(concreteSubtype)) {
                     return undefined;
                 }
+
+                const enumMembers = filterEnumMembers(concreteSubtype, (member) => canBeTruthy(member));
+                if (enumMembers) {
+                    return enumMembers.length > 0 ? combineTypes(enumMembers) : undefined;
+                }
             }
 
             // If it's possible for the type to be truthy, include it.
@@ -358,6 +369,22 @@ export function createEvaluatorNarrowing(context: Context) {
 
             return undefined;
         });
+    }
+
+    // Returns the members of an enum class that pass the filter, or undefined
+    // if the members can't be enumerated or all of them pass.
+    function filterEnumMembers(type: ClassType, filter: (member: ClassType) => boolean): ClassType[] | undefined {
+        if (!ClassType.isEnumClass(type)) {
+            return undefined;
+        }
+
+        const members = enumerateLiteralsForType(evaluatorInterface, type);
+        if (!members || members.length === 0) {
+            return undefined;
+        }
+
+        const filteredMembers = members.filter(filter);
+        return filteredMembers.length < members.length ? filteredMembers : undefined;
     }
 
     function addTruthinessNarrowing(type: Type, flags: TruthinessNarrowingFlags): Type {

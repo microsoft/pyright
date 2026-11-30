@@ -185,9 +185,9 @@ def func16(x: Enum2):
 
 def func17(x: Enum3):
     if x:
-        reveal_type(x, expected_text="Enum3")
+        reveal_type(x, expected_text="Literal[Enum3.B]")
     else:
-        reveal_type(x, expected_text="Enum3")
+        reveal_type(x, expected_text="Literal[Enum3.A]")
 
 
 def func18(x: Literal[Enum3.A], y: Literal[Enum3.B]):
