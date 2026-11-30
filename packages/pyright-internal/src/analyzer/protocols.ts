@@ -144,9 +144,9 @@ export function assignClassToProtocol(
     // srcType can be an instantiable class or a class instance.
     assert(isInstantiableClass(destType) && ClassType.isProtocolClass(destType));
 
-    // A literal source type should never affect protocol matching, so strip
-    // the literal type if it's present. This helps conserve on cache entries.
-    if (srcType.priv.literalValue !== undefined) {
+    // Neither a literal value nor truthiness narrowing should affect protocol matching,
+    // so strip them if present. This helps conserve on cache entries.
+    if (srcType.priv.literalValue !== undefined || srcType.priv.truthinessNarrowingFlags) {
         srcType = evaluator.stripLiteralValue(srcType) as ClassType;
     }
 

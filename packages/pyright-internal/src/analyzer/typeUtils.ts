@@ -56,6 +56,7 @@ import {
     SentinelLiteral,
     SignatureWithOffsets,
     SpecializedFunctionTypes,
+    TruthinessNarrowingFlags,
     TupleTypeArg,
     Type,
     TypeBase,
@@ -1567,6 +1568,14 @@ export function partiallySpecializeType(
     return result;
 }
 
+export function stripTruthinessNarrowing(type: Type): Type {
+    return mapSubtypes(type, (subtype) => {
+        return isClass(subtype)
+            ? ClassType.cloneForTruthinessNarrowing(subtype, TruthinessNarrowingFlags.None)
+            : subtype;
+    });
+}
+
 export function addSolutionForSelfType(
     solution: ConstraintSolution,
     contextClassType: ClassType,
@@ -1582,6 +1591,8 @@ export function addSolutionForSelfType(
             if (subtype.priv.literalValue !== undefined) {
                 return ClassType.cloneWithLiteral(subtype, /* value */ undefined);
             }
+
+            return ClassType.cloneForTruthinessNarrowing(subtype, TruthinessNarrowingFlags.None);
         }
 
         return subtype;

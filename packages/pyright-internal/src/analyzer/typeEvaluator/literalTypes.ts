@@ -12,6 +12,7 @@ import {
     isClassInstance,
     isInstantiableClass,
     isUnion,
+    TruthinessNarrowingFlags,
     Type,
     TypeBase,
     UnknownType,
@@ -38,6 +39,8 @@ export function stripLiteralValue(type: Type, strClass: Type | undefined): Type 
             if (subtype.priv.literalValue !== undefined && !isSentinelLiteral(subtype)) {
                 subtype = ClassType.cloneWithLiteral(subtype, /* value */ undefined);
             }
+
+            subtype = ClassType.cloneForTruthinessNarrowing(subtype, TruthinessNarrowingFlags.None);
 
             if (ClassType.isBuiltIn(subtype, 'LiteralString')) {
                 // Handle "LiteralString" specially.

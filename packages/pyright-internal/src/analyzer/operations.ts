@@ -46,6 +46,7 @@ import {
     preserveUnknown,
     removeNoneFromUnion,
     someSubtypes,
+    stripTruthinessNarrowing,
     specializeTupleClass,
     specializeWithDefaultTypeArgs,
     transformPossibleRecursiveTypeAlias,
@@ -395,6 +396,11 @@ export function getTypeOfBinaryOperation(
                 expectedOperandType = leftType;
             }
         }
+
+        // Truthiness narrowing of the left operand doesn't apply to the right operand.
+        if (expectedOperandType) {
+            expectedOperandType = stripTruthinessNarrowing(expectedOperandType);
+        }
     }
 
     const rightTypeResult = evaluator.getTypeOfExpression(
@@ -583,7 +589,7 @@ export function getTypeOfAugmentedAssignment(
     if (node.d.operator === OperatorType.BitwiseOrEqual) {
         // If this is a bitwise or ("|="), use the type of the left operand. This allows
         // us to support the case where a TypedDict is being updated with a dict expression.
-        expectedOperandType = leftType;
+        expectedOperandType = stripTruthinessNarrowing(leftType);
     }
 
     const rightTypeResult = evaluator.getTypeOfExpression(
