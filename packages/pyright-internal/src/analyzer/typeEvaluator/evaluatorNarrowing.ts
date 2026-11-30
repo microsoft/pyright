@@ -13,6 +13,7 @@ import {
     combineTypes,
     EnumLiteral,
     findSubtype,
+    FunctionType,
     getInferredTupleLiteralBase,
     isClass,
     isClassInstance,
@@ -42,6 +43,7 @@ import {
     isUnboundedTupleClass,
     lookUpObjectMember,
     mapSubtypes,
+    MemberAccessFlags,
 } from '../typeUtils';
 
 interface Context {
@@ -110,10 +112,29 @@ export function createEvaluatorNarrowing(context: Context) {
                     return isUnboundedTupleClass(type) || type.priv.tupleTypeArgs.length === 0;
                 }
 
-                // Handle subclasses of tuple, such as NamedTuple.
+                // Handle subclasses of tuple.
                 const tupleBaseClass = type.shared.mro.find((mroClass) => !isClass(mroClass) || isTupleClass(mroClass));
-                if (tupleBaseClass && isClass(tupleBaseClass) && tupleBaseClass.priv.tupleTypeArgs) {
-                    return isUnboundedTupleClass(tupleBaseClass) || tupleBaseClass.priv.tupleTypeArgs.length === 0;
+                if (
+                    tupleBaseClass &&
+                    isClass(tupleBaseClass) &&
+                    tupleBaseClass.priv.tupleTypeArgs &&
+                    !lookUpObjectMember(type, '__bool__', MemberAccessFlags.SkipInstanceMembers)
+                ) {
+                    const lenMethod = lookUpObjectMember(type, '__len__', MemberAccessFlags.SkipInstanceMembers);
+                    if (lenMethod && isClass(lenMethod.classType)) {
+                        const lenMethodType = getTypeOfMember(lenMethod);
+
+                        // Namedtuple classes get a synthesized __len__, but use tuple's at runtime.
+                        // TODO: Remove the synthesized method check once namedtuple classes no longer get one.
+                        if (
+                            isTupleClass(lenMethod.classType) ||
+                            (isFunction(lenMethodType) && FunctionType.isSynthesizedMethod(lenMethodType))
+                        ) {
+                            return (
+                                isUnboundedTupleClass(tupleBaseClass) || tupleBaseClass.priv.tupleTypeArgs.length === 0
+                            );
+                        }
+                    }
                 }
 
                 // Handle TypedDicts specially. If one or more entries are required
@@ -151,7 +172,7 @@ export function createEvaluatorNarrowing(context: Context) {
                     return true;
                 }
 
-                const boolMethod = lookUpObjectMember(type, '__bool__');
+                const boolMethod = lookUpObjectMember(type, '__bool__', MemberAccessFlags.SkipInstanceMembers);
                 if (boolMethod) {
                     const boolMethodType = getTypeOfMember(boolMethod);
 
@@ -171,8 +192,7 @@ export function createEvaluatorNarrowing(context: Context) {
                 }
 
                 // Truthiness falls back to __len__ only if __bool__ isn't defined.
-                const lenMethod = lookUpObjectMember(type, '__len__');
-                if (lenMethod) {
+                if (lookUpObjectMember(type, '__len__', MemberAccessFlags.SkipInstanceMembers)) {
                     return true;
                 }
 
