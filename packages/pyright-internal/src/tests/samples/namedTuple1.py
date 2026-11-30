@@ -174,6 +174,24 @@ def func11(kwargs: DefaultsKw):
     NamedTuple16()
 
 
+def func12():
+    NamedTuple17 = namedtuple("NamedTuple17", "a b", defaults=None)
+
+    # This should generate an error.
+    NamedTuple17()
+
+
+class NoDefaultsKw(TypedDict):
+    defaults: None
+
+
+def func13(kwargs: NoDefaultsKw):
+    NamedTuple18 = namedtuple("NamedTuple18", "a b", **kwargs)
+
+    # This should generate an error.
+    NamedTuple18()
+
+
 # This should generate an error because NamedTuple isn't allowed in isinstance.
 if isinstance(1, NamedTuple):
     pass

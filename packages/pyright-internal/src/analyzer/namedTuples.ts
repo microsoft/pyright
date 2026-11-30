@@ -27,6 +27,7 @@ import {
     convertToInstance,
     getTypeVarScopeId,
     isLiteralType,
+    isNoneInstance,
     isTupleClass,
     isUnboundedTupleClass,
     specializeTupleClass,
@@ -129,7 +130,7 @@ export function createNamedTupleType(
         }
     }
 
-    if (defaultsArgType) {
+    if (defaultsArgType && !isNoneInstance(defaultsArgType)) {
         if (
             isClassInstance(defaultsArgType) &&
             isTupleClass(defaultsArgType) &&
