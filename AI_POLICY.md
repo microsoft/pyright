@@ -16,4 +16,10 @@ contribution is responsible for all of it, including any AI-generated material.
   may use AI to explore the codebase or learn how to tackle a `good first issue`, but do not hand the
   issue to a tool and submit its solution without doing the work yourself.
 
+For an issue report prepared with an AI agent, use the
+[AI-assisted issue report form](https://github.com/microsoft/pyright/issues/new?template=agent.yml) and follow the
+[Pyright Report Issue skill](.github/skills/pyright-report-issue/SKILL.md). The reporter must review and own the
+report, clearly label any AI-generated text, and provide their own explanation. The form does not authorize an
+agent to file issues autonomously.
+
 Adapted from [Pyrefly's AI contribution policy](https://github.com/pyrefly-org/pyrefly/blob/main/AI_POLICY.md).
