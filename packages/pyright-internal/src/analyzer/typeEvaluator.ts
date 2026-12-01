@@ -7868,7 +7868,8 @@ export function createTypeEvaluator(
                     errorNode,
                     argList,
                     /* includesTypes */ false,
-                    nodeInfo
+                    nodeInfo,
+                    setSymbolResolutionPartialType
                 ),
             };
 
@@ -8280,7 +8281,8 @@ export function createTypeEvaluator(
                         errorNode,
                         argList,
                         /* includesTypes */ true,
-                        nodeInfo
+                        nodeInfo,
+                        setSymbolResolutionPartialType
                     ),
                 };
 
@@ -18925,7 +18927,6 @@ export function createTypeEvaluator(
         useSpeculativeMode,
         isSpeculativeModeInUse,
         setTypeResultForNode,
-        setSymbolResolutionPartialType,
         getMaxCodeComplexity,
         checkForCancellation,
         printControlFlowGraph,

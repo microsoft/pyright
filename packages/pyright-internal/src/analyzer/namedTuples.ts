@@ -16,7 +16,7 @@ import { LocMessage } from '../localization/localize';
 import { ArgCategory, ExpressionNode, ParamCategory, ParseNodeType } from '../parser/parseNodes';
 import { Tokenizer } from '../parser/tokenizer';
 import { AnalyzerNodeInfoAccessor } from './analyzerNodeInfo';
-import { DeclarationType, VariableDeclaration } from './declaration';
+import { Declaration, DeclarationType, VariableDeclaration } from './declaration';
 import * as ParseTreeUtils from './parseTreeUtils';
 import { evaluateStaticBoolExpression } from './staticExpressions';
 import { Symbol, SymbolFlags } from './symbol';
@@ -57,7 +57,8 @@ export function createNamedTupleType(
     errorNode: ExpressionNode,
     argList: Arg[],
     includesTypes: boolean,
-    nodeInfo: AnalyzerNodeInfoAccessor
+    nodeInfo: AnalyzerNodeInfoAccessor,
+    setSymbolResolutionPartialType: (symbol: Symbol, declaration: Declaration, type: Type) => void
 ): ClassType {
     const fileInfo = nodeInfo.getFileInfo(errorNode);
     let className = 'namedtuple';
@@ -152,7 +153,7 @@ export function createNamedTupleType(
             );
             const targetDecl = symbolWithScope?.symbol.getDeclarations().find((decl) => decl.node === assignmentTarget);
             if (symbolWithScope && targetDecl) {
-                evaluator.setSymbolResolutionPartialType(symbolWithScope.symbol, targetDecl, classType);
+                setSymbolResolutionPartialType(symbolWithScope.symbol, targetDecl, classType);
             }
         }
     }
@@ -292,10 +293,27 @@ export function createNamedTupleType(
                                 entryType = convertToInstance(
                                     evaluator.getTypeOfExpressionExpectingType(entryTypeNode).type
                                 );
+                            } else if (entryTypeNode.nodeType === ParseNodeType.StringList) {
+                                // A quoted field type keeps the lookup it has always had. The
+                                // string-annotation path always adds ForwardRefs, whose name
+                                // lookup prefers the module scope; that is right for a
+                                // deferred annotation but moves a call-site name such as a
+                                // nested class to a module-level one of the same name.
+                                entryType = convertToInstance(
+                                    evaluator.getTypeOfExpressionExpectingType(entryTypeNode).type
+                                );
                             } else {
                                 // The typing spec treats functional NamedTuple field types as
-                                // type expressions, same as class-based annotations.
-                                entryType = evaluator.getTypeOfAnnotation(entryTypeNode);
+                                // type expressions, same as class-based annotations. Unlike a
+                                // deferred annotation, a field type is evaluated at the call
+                                // site, so its names must resolve in the scope where the
+                                // NamedTuple call appears (a function-local class shadows a
+                                // module-level one). Without runtimeTypeExpression, a
+                                // postponed-annotation file adds ForwardRefs and the lookup
+                                // then prefers the module scope.
+                                entryType = evaluator.getTypeOfAnnotation(entryTypeNode, {
+                                    runtimeTypeExpression: true,
+                                });
                             }
                         } else {
                             evaluator.addDiagnostic(
