@@ -895,6 +895,29 @@ export class CompletionProvider {
         const completionMap = new CompletionMap();
 
         let leftType = this.evaluator.getType(leftExprNode);
+
+        // If the leftExpr is a `super()` call, compute the base-class instance type
+        // directly from the enclosing class's MRO rather than relying on the speculative
+        // (incomplete-code) evaluation of the `super()` call node, which can return the
+        // cached `object` fallback instead of the actual base class. This yields stable,
+        // correct member completion after `super().`.
+        if (leftExprNode.nodeType === ParseNodeType.Call) {
+            const callFunc = leftExprNode.d.leftExpr;
+            if (
+                callFunc.nodeType === ParseNodeType.Name &&
+                callFunc.d.value === 'super'
+            ) {
+                const enclosingClass = ParseTreeUtils.getEnclosingClass(callFunc, /* stopAtFunction */ false);
+                const classResults = enclosingClass ? this.evaluator.getTypeOfClass(enclosingClass) : undefined;
+                if (classResults && isInstantiableClass(classResults.classType)) {
+                    const mro = classResults.classType.shared.mro;
+                    if (mro.length >= 2 && isClass(mro[1])) {
+                        leftType = ClassType.cloneAsInstance(mro[1]);
+                    }
+                }
+            }
+        }
+
         if (!leftType) {
             return completionMap;
         }
