@@ -105,6 +105,7 @@ import {
 import {
     addConditionToType,
     combineSameSizedTuples,
+    containsTruthinessNarrowing,
     convertToInstance,
     derivesFromAnyOrUnknown,
     derivesFromClassRecursive,
@@ -1666,9 +1667,13 @@ export function createExpressionEvaluation(context: Context) {
 
         if (!typesMatch) {
             const srcDestTypes = printSrcDestTypes(arg0TypeResult.type, assertedType, { expandTypeAlias: true });
+            const isUnspellableSubtype =
+                containsTruthinessNarrowing(arg0Type) && evaluatorInterface.assignType(assertedType, arg0Type);
 
             addDiagnostic(
-                DiagnosticRule.reportAssertTypeFailure,
+                isUnspellableSubtype
+                    ? DiagnosticRule.reportAssertTypeUnspellableSubtype
+                    : DiagnosticRule.reportAssertTypeFailure,
                 LocMessage.assertTypeTypeMismatch().format({
                     expected: srcDestTypes.destType,
                     received: srcDestTypes.sourceType,
@@ -2081,6 +2086,7 @@ export function createExpressionEvaluation(context: Context) {
             if (
                 isTypeSame(convertToInstance(castToType), castFromType, {
                     ignorePseudoGeneric: true,
+                    ignoreTruthinessNarrowing: true,
                 })
             ) {
                 addDiagnostic(

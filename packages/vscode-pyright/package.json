@@ -463,6 +463,22 @@
                                 false
                             ]
                         },
+                        "reportAssertTypeUnspellableSubtype": {
+                            "type": [
+                                "string",
+                                "boolean"
+                            ],
+                            "description": "Diagnostics for a typing.assert_type call whose argument type is a subtype of the asserted type that can't be spelled in a type annotation.",
+                            "default": "none",
+                            "enum": [
+                                "none",
+                                "information",
+                                "warning",
+                                "error",
+                                true,
+                                false
+                            ]
+                        },
                         "reportAssignmentType": {
                             "type": [
                                 "string",

@@ -54,7 +54,7 @@ is_a1 = maybe_a1
 if is_a1:
     reveal_type(maybe_a1, expected_text="A")
 else:
-    reveal_type(maybe_a1, expected_text="None")
+    reveal_type(maybe_a1, expected_text="A | None")
 
 maybe_a2 = func4()
 

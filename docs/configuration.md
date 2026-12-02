@@ -113,6 +113,8 @@ The following settings allow more fine grained control over the **typeCheckingMo
 
 - <a name="reportAssertTypeFailure"></a> **reportAssertTypeFailure** [boolean or string, optional]: Generate or suppress diagnostics for a type mismatch detected by the `typing.assert_type` call. The default value for this setting is `"error"`.
 
+- <a name="reportAssertTypeUnspellableSubtype"></a> **reportAssertTypeUnspellableSubtype** [boolean or string, optional]: Generate or suppress diagnostics for a `typing.assert_type` call whose argument type is a subtype of the asserted type that can't be spelled in a type annotation, such as a type narrowed by a truthiness check. The default value for this setting is `"none"`.
+
 - <a name="reportAssignmentType"></a> **reportAssignmentType** [boolean or string, optional]: Generate or suppress diagnostics for assignment type incompatibility. The default value for this setting is `"error"`.
 
 - <a name="reportAttributeAccessIssue"></a> **reportAttributeAccessIssue** [boolean or string, optional]: Generate or suppress diagnostics related to attribute accesses. The default value for this setting is `"error"`.
@@ -434,6 +436,7 @@ The following table lists the default severity levels for each diagnostic rule w
 | reportUntypedClassDecorator               | "none"     | "none"     | "none"     | "error"    |
 | reportUntypedFunctionDecorator            | "none"     | "none"     | "none"     | "error"    |
 | reportUntypedNamedTuple                   | "none"     | "none"     | "none"     | "error"    |
+| reportAssertTypeUnspellableSubtype        | "none"     | "none"     | "none"     | "none"     |
 | reportCallInDefaultInitializer            | "none"     | "none"     | "none"     | "none"     |
 | reportImplicitOverride                    | "none"     | "none"     | "none"     | "none"     |
 | reportImplicitStringConcatenation         | "none"     | "none"     | "none"     | "none"     |

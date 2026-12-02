@@ -33,6 +33,7 @@ import {
     maxTypeRecursionCount,
     OverloadedType,
     SentinelLiteral,
+    TruthinessNarrowingFlags,
     TupleTypeArg,
     Type,
     TypeBase,
@@ -101,6 +102,9 @@ export const enum PrintTypeFlags {
 
     // Omit TypeVar scopes.
     OmitTypeVarScope = 1 << 13,
+
+    // Include a parentheses around an intersection.
+    ParenthesizeIntersection = 1 << 14,
 }
 
 export type FunctionReturnTypeCallback = (type: FunctionType) => Type;
@@ -148,6 +152,22 @@ export function isLiteralValueTruncated(type: ClassType): boolean {
     }
 
     return false;
+}
+
+function printTruthinessNarrowing(type: ClassType, printTypeFlags: PrintTypeFlags): string {
+    if (printTypeFlags & PrintTypeFlags.PythonSyntax) {
+        return '';
+    }
+
+    const flags = type.priv.truthinessNarrowingFlags ?? TruthinessNarrowingFlags.None;
+    let text = '';
+    if (flags & TruthinessNarrowingFlags.FalsinessRemoved) {
+        text += ' & ~AlwaysFalsy';
+    }
+    if (flags & TruthinessNarrowingFlags.TruthinessRemoved) {
+        text += ' & ~AlwaysTruthy';
+    }
+    return text;
 }
 
 export function printLiteralValueTruncated(type: ClassType): string {
@@ -213,7 +233,12 @@ function printTypeInternal(
 
     const originalPrintTypeFlags = printTypeFlags;
     const parenthesizeUnion = (printTypeFlags & PrintTypeFlags.ParenthesizeUnion) !== 0;
-    printTypeFlags &= ~(PrintTypeFlags.ParenthesizeUnion | PrintTypeFlags.ParenthesizeCallable);
+    const parenthesizeIntersection = (printTypeFlags & PrintTypeFlags.ParenthesizeIntersection) !== 0;
+    printTypeFlags &= ~(
+        PrintTypeFlags.ParenthesizeUnion |
+        PrintTypeFlags.ParenthesizeCallable |
+        PrintTypeFlags.ParenthesizeIntersection
+    );
 
     // If this is a type alias, see if we should use its name rather than
     // the type it represents.
@@ -430,7 +455,7 @@ function printTypeInternal(
                         }
                     }
 
-                    return `${printObjectTypeForClassInternal(
+                    const objectTypeString = `${printObjectTypeForClassInternal(
                         type,
                         printTypeFlags,
                         returnTypeCallback,
@@ -438,6 +463,14 @@ function printTypeInternal(
                         recursionTypes,
                         recursionCount
                     )}${getConditionalIndicator(type)}`;
+                    const truthinessNarrowingString = printTruthinessNarrowing(type, printTypeFlags);
+
+                    if (!truthinessNarrowingString) {
+                        return objectTypeString;
+                    }
+
+                    const intersectionString = objectTypeString + truthinessNarrowingString;
+                    return parenthesizeIntersection ? `(${intersectionString})` : intersectionString;
                 } else {
                     let typeToWrap: string;
 
@@ -566,10 +599,10 @@ function printTypeInternal(
                     return specialFormText;
                 }
 
-                // If we're using "|" notation, enclose callable subtypes in parens.
+                // If we're using "|" notation, enclose callable and intersection subtypes in parens.
                 const updatedPrintTypeFlags =
                     printTypeFlags & PrintTypeFlags.PEP604
-                        ? printTypeFlags | PrintTypeFlags.ParenthesizeCallable
+                        ? printTypeFlags | PrintTypeFlags.ParenthesizeCallable | PrintTypeFlags.ParenthesizeIntersection
                         : printTypeFlags;
 
                 return printUnionType(
