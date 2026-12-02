@@ -23,8 +23,11 @@ Select dimensions for each concrete hypothesis using [discovery-coverage.md](dis
 
 ## Boundary recipes
 
-Use these recipes only when the changed decision reaches the relevant boundary. Derive the expectation and reachable
-forms from the implementation and language semantics; a recipe is not a requirement to test every syntax.
+Review feedback on open PRs repeatedly found defects at these boundaries after the motivating case passed. Use a recipe
+only when the changed decision reaches its boundary. Derive the expectation and reachable forms from the implementation
+and language semantics; a recipe is not a requirement to test every syntax.
+
+### Analysis boundaries
 
 - **Flow-fact lifetime:** Identify where a fact is established, which reads it applies to, and where paths join or
   execution is deferred. Pair a read on an executed path with a later consumer after a potentially skipped path.
@@ -39,6 +42,36 @@ forms from the implementation and language semantics; a recipe is not a requirem
   right-hand or inherited implementations, and a nearby unrelated-operand control. Test the consumer that uses the
   dispatch result for narrowing or diagnostics. Do not assume every successful comparison returns `bool` or that
   all operators follow the same fallback rules.
+- **Effective binding:** When a change recognizes a name, import, or declaration, verify the binding in effect at the
+  use site rather than a matching spelling or a declaration elsewhere. Pair the recognized form with an equivalent
+  spelling that must also qualify, such as a qualified builtin or an import alias, and a rebinding that must not:
+  reassignment, a shadowing parameter, or a conditional or never-executed declaration. Include nested and type-parameter
+  scopes when lookup crosses scopes. Where state can change the value, include a mutable value mutated before use.
+- **Class objects and metaclasses:** When behavior depends on special-method lookup, such as truthiness, comparison,
+  or calls, distinguish class-object receivers from instances. Include a metaclass that defines the method, an instance
+  attribute or annotation-only declaration that Python does not use for dispatch, and a `type[T]` or TypeVar-bound
+  receiver when reachable. A rule correct for instances may be unsound for class objects.
+- **Absent, empty, and placeholder values:** When a change treats a value as known, missing, or default, separate
+  "not present" from an explicit empty value, `...`, a gradual form, and `Unknown`. Check that each keeps its existing
+  meaning, including inherited fallbacks and preserved gradual flags in synthesized types. An absent-value fallback
+  must not replace an explicit value.
+- **Inference gates and fallbacks:** When a change alters whether inference proceeds, completes, or falls back, such as
+  complexity limits, caching, or incomplete-type handling, include generic and nested-scope consumers as well as the
+  motivating concrete case. Treat changed ecosystem or `mypy_primer` diagnostics as hypotheses. Reduce each material
+  difference to an explained intended change or a standalone repro; do not dismiss it as noise without evidence.
+- **Import resolution:** When a change merges or prioritizes import results, include stub and runtime files for the same
+  module, namespace-package portions in different orders, wildcard imports, and custom `__builtins__`. Check that stubs
+  still take precedence and that an invalid use through the import keeps its diagnostic.
+
+### Service and tooling boundaries
+
+- **Language-server lifecycle:** Test what a client observes through completion. Include open unsaved buffers, a pending
+  `didOpen` or settings refresh, cancellation during a wait, initialization replaced before it resolves, and the end of
+  progress reporting. Check list completeness flags such as `isIncomplete` against a client that does not re-query.
+  Include every server entry point that shares the changed path.
+- **Reports and generated artifacts:** When a producer changes an output schema, check its existing consumers and stored
+  history, including older or unversioned results. Test failure and missing-data paths as well as successful output,
+  and confirm the documented fields appear.
 
 For tuple-related changes, use the [tuple navigation map](../../../../docs/type-evaluator-architecture.md#tuple-navigation)
 to find the relevant owner and downstream consumers. This is a starting point, not a claim that all tuple operations
@@ -73,7 +106,8 @@ another agent, a new reviewer panel, an exhaustive matrix, or repeating compatib
 
 For a claimed regression test, compare the exact assertion, diagnostic rule and location, or revealed type on the
 pre-change and candidate snapshots with matching settings. The relevant obligation should fail before and pass after;
-an unrelated error elsewhere in the sample is not a failing-before result. If it passes on both, retain it as an
+an unrelated error elsewhere in the sample, or an aggregate error count that matches on both revisions, is not a
+failing-before result. If it passes on both, retain it as an
 unchanged-behavior control rather than evidence for the fix. Report an unavailable comparison explicitly.
 
 For assertions in conditionally reachable code, verify that the checker actually reaches the assertion on each

@@ -169,8 +169,9 @@ handoff. This is a focused self-review, not a request to run the coordinated fiv
 
 1. Inventory the changed semantic decisions and their callers or consumers. Verify that each new predicate supports
    the conclusion drawn from it, that the change belongs in the layer owning the behavior, and that existing helpers
-   or a simpler localized alternative were considered. For flow facts, shared metadata, or operator dispatch, select
-   applicable [boundary recipes](../pyright-pr-typespec-review/references/probe-design.md#boundary-recipes).
+   or a simpler localized alternative were considered. When the change reaches a listed boundary, such as flow facts,
+   shared state, dispatch, bindings, class objects, or inference fallbacks, select the applicable
+   [boundary recipes](../pyright-pr-typespec-review/references/probe-design.md#boundary-recipes).
 2. Exercise the motivating case, a nearby invalid case that must remain an error, and an unaffected neighboring
    control. Assert exact revealed types and diagnostic rules/locations when relevant, not just aggregate error counts.
 3. When feasible, run the same focused probes on the pre-change baseline and fixed checkout using isolated builds or
