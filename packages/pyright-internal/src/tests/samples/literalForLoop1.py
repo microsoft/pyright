@@ -102,6 +102,17 @@ def test_non_empty_set_literal():
     del f
 
 
+def test_comp_walrus_expr(values: list[int]):
+    [(y := v) for v in values]
+    # This should generate an error.
+    del y
+
+
+def test_comp_walrus_expr_non_empty_literal():
+    [(y := v) for v in [1]]
+    del y
+
+
 def test_starred_expression():
     """Variable assigned in for loop over starred expression should be reported as possibly unbound."""
     empty: list[int] = []
