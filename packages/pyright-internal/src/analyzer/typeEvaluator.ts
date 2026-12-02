@@ -2629,7 +2629,7 @@ export function createTypeEvaluator(
 
         const resultToCache: TypeResult = {
             type: setTypeResult.narrowedTypeForSet ?? typeResult.type,
-            isIncomplete: typeResult.isIncomplete,
+            isIncomplete: typeResult.isIncomplete || setTypeResult.isIncomplete,
             memberAccessDeprecationInfo: setTypeResult.memberAccessDeprecationInfo,
         };
         writeTypeCache(target, resultToCache, EvalFlags.None);
@@ -4063,7 +4063,7 @@ export function createTypeEvaluator(
 
                 if (classMemberInfo) {
                     typeAtStart = getTypeOfMember(classMemberInfo);
-                    isTypeAtStartIncomplete = false;
+                    isTypeAtStartIncomplete = !!getEffectiveTypeOfSymbolForUsage(classMemberInfo.symbol).isIncomplete;
                 }
             }
 
@@ -4532,6 +4532,9 @@ export function createTypeEvaluator(
                         /* useLastDecl */ true
                     );
                     type = typeResult.type;
+                    if (typeResult.isIncomplete) {
+                        isIncomplete = true;
+                    }
 
                     if ((flags & EvalFlags.TypeExpression) !== 0) {
                         type = validateSymbolIsTypeExpression(node, type, !!typeResult.includesVariableDecl);
@@ -4849,7 +4852,7 @@ export function createTypeEvaluator(
                     return {
                         symbol: undefined,
                         type: generalAttrType.type,
-                        isTypeIncomplete: false,
+                        isTypeIncomplete: !!generalAttrType.isIncomplete,
                         isDescriptorError: false,
                         isClassMember: false,
                         isClassVar: false,
@@ -5007,6 +5010,10 @@ export function createTypeEvaluator(
 
                     if (descResult.isAsymmetricAccessor) {
                         isAsymmetricAccessor = true;
+                    }
+
+                    if (descResult.isIncomplete) {
+                        isTypeIncomplete = true;
                     }
 
                     if (descResult.memberAccessDeprecationInfo) {
@@ -5224,6 +5231,10 @@ export function createTypeEvaluator(
                 return { type: methodType };
             }
 
+            if (methodTypeResult?.isIncomplete) {
+                return { type: UnknownType.create(/* isIncomplete */ true), isIncomplete: true };
+            }
+
             // TODO - emit an error for this condition.
             return { type: memberType, typeErrors: true };
         }
@@ -5287,8 +5298,12 @@ export function createTypeEvaluator(
 
         // Determine if we're calling __set__ on an asymmetric descriptor or property.
         let isAsymmetricAccessor = false;
+        let isIncomplete = false;
         if (usage.method === 'set') {
-            if (isAsymmetricDescriptorClass(concreteMemberType)) {
+            const isAsymmetric = isAsymmetricDescriptorClass(concreteMemberType);
+            if (isAsymmetric === undefined) {
+                isIncomplete = true;
+            } else if (isAsymmetric) {
                 isAsymmetricAccessor = true;
             }
         }
@@ -5306,6 +5321,7 @@ export function createTypeEvaluator(
                 typeErrors: true,
                 isDescriptorApplied: true,
                 isAsymmetricAccessor,
+                isIncomplete,
             };
         }
 
@@ -5397,6 +5413,7 @@ export function createTypeEvaluator(
                 isDescriptorApplied: true,
                 isAsymmetricAccessor,
                 memberAccessDeprecationInfo: deprecationInfo,
+                isIncomplete,
             };
         }
 
@@ -5406,6 +5423,7 @@ export function createTypeEvaluator(
             isDescriptorApplied: true,
             isAsymmetricAccessor,
             memberAccessDeprecationInfo: deprecationInfo,
+            isIncomplete,
         };
     }
 
@@ -5516,7 +5534,7 @@ export function createTypeEvaluator(
         );
     }
 
-    function isAsymmetricDescriptorClass(classType: ClassType): boolean {
+    function isAsymmetricDescriptorClass(classType: ClassType): boolean | undefined {
         return memberResolution.isAsymmetricDescriptorClass(classType);
     }
 

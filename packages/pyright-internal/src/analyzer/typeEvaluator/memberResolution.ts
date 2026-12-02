@@ -72,6 +72,7 @@ import {
     isModule,
     isOverloaded,
     isTypeSame,
+    isUnbound,
     isUnknown,
     ModuleType,
     OverloadedType,
@@ -455,7 +456,7 @@ export function createMemberResolution(context: Context) {
         return { type: boundType ?? UnknownType.create(), typeErrors: !boundType };
     }
 
-    function isAsymmetricDescriptorClass(classType: ClassType): boolean {
+    function isAsymmetricDescriptorClass(classType: ClassType): boolean | undefined {
         // If the value has already been cached in this type, return the cached value.
         if (classType.priv.isAsymmetricDescriptor !== undefined) {
             return classType.priv.isAsymmetricDescriptor;
@@ -494,6 +495,11 @@ export function createMemberResolution(context: Context) {
                     getTypeClassType(),
                     classType
                 );
+            }
+
+            // If either accessor is still being evaluated, the result isn't known yet.
+            if (isUnbound(getterType) || isUnbound(setterType)) {
+                return undefined;
             }
 
             // If this is an overload, find the appropriate overload.
@@ -546,7 +552,7 @@ export function createMemberResolution(context: Context) {
         selfType?: ClassType | TypeVarType
     ): MemberAccessTypeResult | undefined {
         const getAttributeAccessMember = (name: string) => {
-            return getTypeOfBoundMember(
+            const memberResult = getTypeOfBoundMember(
                 errorNode,
                 classType,
                 name,
@@ -557,9 +563,16 @@ export function createMemberResolution(context: Context) {
                     MemberAccessFlags.SkipTypeBaseClass |
                     MemberAccessFlags.SkipAttributeAccessOverride,
                 selfType
-            )?.type;
+            );
+
+            if (memberResult?.isIncomplete) {
+                isAccessMemberIncomplete = true;
+            }
+
+            return memberResult?.type;
         };
 
+        let isAccessMemberIncomplete = false;
         let accessMemberType: Type | undefined;
         if (usage.method === 'get') {
             accessMemberType = getAttributeAccessMember('__getattribute__') ?? getAttributeAccessMember('__getattr__');
@@ -603,6 +616,10 @@ export function createMemberResolution(context: Context) {
                 return { type: accessMemberType };
             }
 
+            if (isAccessMemberIncomplete) {
+                return { type: UnknownType.create(/* isIncomplete */ true), isIncomplete: true };
+            }
+
             // TODO - emit an error for this condition.
             return undefined;
         }
@@ -616,7 +633,7 @@ export function createMemberResolution(context: Context) {
             /* inferenceContext */ undefined
         );
 
-        let isAsymmetricAccessor = false;
+        let isAsymmetricAccessor: boolean | undefined = false;
         if (usage.method === 'set') {
             isAsymmetricAccessor = isClassWithAsymmetricAttributeAccessor(classType);
         }
@@ -624,7 +641,8 @@ export function createMemberResolution(context: Context) {
         return {
             type: callResult.returnType ?? UnknownType.create(),
             typeErrors: callResult.argumentErrors,
-            isAsymmetricAccessor,
+            isAsymmetricAccessor: !!isAsymmetricAccessor,
+            isIncomplete: isAccessMemberIncomplete || callResult.isTypeIncomplete || isAsymmetricAccessor === undefined,
         };
     }
 
@@ -1432,7 +1450,7 @@ export function createMemberResolution(context: Context) {
         return isLegal;
     }
 
-    function isClassWithAsymmetricAttributeAccessor(classType: ClassType): boolean {
+    function isClassWithAsymmetricAttributeAccessor(classType: ClassType): boolean | undefined {
         // If the value has already been cached in this type, return the cached value.
         if (classType.priv.isAsymmetricAttributeAccessor !== undefined) {
             return classType.priv.isAsymmetricAttributeAccessor;
@@ -1448,6 +1466,11 @@ export function createMemberResolution(context: Context) {
         } else {
             const getterType = getEffectiveTypeOfSymbol(getterSymbolResult.symbol);
             const setterType = getEffectiveTypeOfSymbol(setterSymbolResult.symbol);
+
+            // If either accessor is still being evaluated, the result isn't known yet.
+            if (isUnbound(getterType) || isUnbound(setterType)) {
+                return undefined;
+            }
 
             // If either the setter or getter is an overload (or some other non-function type),
             // conservatively assume that it's not asymmetric.
