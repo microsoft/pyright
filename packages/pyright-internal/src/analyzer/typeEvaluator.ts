@@ -8035,7 +8035,8 @@ export function createTypeEvaluator(
                     errorNode,
                     argList,
                     /* includesTypes */ false,
-                    nodeInfo
+                    nodeInfo,
+                    setSymbolResolutionPartialType
                 ),
             };
 
@@ -8447,7 +8448,8 @@ export function createTypeEvaluator(
                         errorNode,
                         argList,
                         /* includesTypes */ true,
-                        nodeInfo
+                        nodeInfo,
+                        setSymbolResolutionPartialType
                     ),
                 };
 
@@ -16896,6 +16898,14 @@ export function createTypeEvaluator(
                     const classTypeInfo = getTypeOfClass(decl.node);
                     if (classTypeInfo?.decoratedType) {
                         typesToCombine.push(classTypeInfo.decoratedType);
+                    }
+                } else {
+                    // Use a partially-constructed type (such as a class synthesized
+                    // by a functional NamedTuple call) if one was registered for
+                    // this declaration while it is being resolved.
+                    const partialType = getSymbolResolutionPartialType(symbol, decl);
+                    if (partialType) {
+                        typesToCombine.push(partialType);
                     }
                 }
 
