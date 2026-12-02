@@ -926,6 +926,9 @@ export interface ClassDetailsPriv {
     // The callable object wrapped by a built-in method decorator.
     decoratedCallableType?: ClassType | undefined;
 
+    // The original object for attributes forwarded by a bound classmethod.
+    classMethodWrapper?: ClassType | undefined;
+
     // Additional classmethod layers that replace the owner with its metaclass in Python 3.9.
     classMethodNestingDepth?: number | undefined;
 }
@@ -3616,6 +3619,17 @@ export function isTypeSame(type1: Type, type2: Type, options: TypeSameOptions = 
             }
 
             if (!options.ignoreConditions && !TypeCondition.isSame(type1.props?.condition, type2.props?.condition)) {
+                return false;
+            }
+
+            // These instances can have the same nominal type but different call signatures.
+            const callType1 = type1.priv.partialCallType;
+            const callType2 = classType2.priv.partialCallType;
+            if (
+                (type1.priv.classMethodWrapper || classType2.priv.classMethodWrapper) &&
+                callType1 !== callType2 &&
+                (!callType1 || !callType2 || !isTypeSame(callType1, callType2, recursiveOptions, recursionCount))
+            ) {
                 return false;
             }
 

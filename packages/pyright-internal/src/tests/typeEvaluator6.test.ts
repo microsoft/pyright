@@ -1522,6 +1522,26 @@ test.each([
     TestUtils.validateResults(analysisResults, errorCount);
 });
 
+test('Decorator12', () => {
+    const configOptions = new ConfigOptions(Uri.empty());
+    configOptions.defaultPythonVersion = pythonVersion3_13;
+    configOptions.diagnosticRuleSet.reportIncompatibleVariableOverride = 'error';
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['decorator12.py'], configOptions);
+
+    TestUtils.validateResults(analysisResults, 6);
+    assert.deepStrictEqual(
+        analysisResults[0].errors.map((diagnostic) => [diagnostic.range.start.line + 1, diagnostic.getRule()]),
+        [
+            [40, DiagnosticRule.reportAttributeAccessIssue],
+            [78, DiagnosticRule.reportCallIssue],
+            [79, DiagnosticRule.reportCallIssue],
+            [119, DiagnosticRule.reportIncompatibleVariableOverride],
+            [124, DiagnosticRule.reportIncompatibleVariableOverride],
+            [131, DiagnosticRule.reportIncompatibleVariableOverride],
+        ]
+    );
+});
+
 test('DisjointBase1', () => {
     const analysisResults = TestUtils.typeAnalyzeSampleFiles(['disjointBase1.py']);
     TestUtils.validateResults(analysisResults, 15);

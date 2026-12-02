@@ -1769,6 +1769,11 @@ export function createTypeEvaluator(
         selfType?: ClassType | TypeVarType,
         recursionCount = 0
     ): TypeResult | undefined {
+        if (objectType.priv.classMethodWrapper && usage.method === 'get' && memberName !== '__call__') {
+            // The bound method forwards other attributes to the original wrapper.
+            objectType = objectType.priv.classMethodWrapper;
+        }
+
         if (ClassType.isPartiallyEvaluated(objectType)) {
             if (errorNode) {
                 addDiagnostic(
@@ -5249,20 +5254,21 @@ export function createTypeEvaluator(
                         : isInstantiableClass(classType)
                         ? classType
                         : ClassType.cloneAsInstantiable(classType);
-                    const concreteOwner = makeTopLevelTypeVarsConcrete(owner);
-                    if (isInstantiableClass(concreteOwner)) {
+                    if (isInstantiableClass(owner) || isTypeVar(owner)) {
                         const callType = mapSignatures(callMember.type, (signature) =>
                             partiallySpecializeBoundMethod(
                                 wrappedCallableType,
                                 signature,
                                 isOverloaded(callMember.type) ? new DiagnosticAddendum() : diag,
                                 0,
-                                concreteOwner
+                                owner
                             )
                         );
                         if (callType) {
+                            const boundWrapper = ClassType.cloneForPartial(wrappedCallableType, callType);
+                            boundWrapper.priv.classMethodWrapper = wrappedCallableType;
                             return {
-                                type: ClassType.cloneForPartial(wrappedCallableType, callType),
+                                type: boundWrapper,
                                 isDescriptorApplied: true,
                             };
                         }
