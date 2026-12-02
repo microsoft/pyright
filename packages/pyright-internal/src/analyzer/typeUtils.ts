@@ -447,6 +447,10 @@ export function mapSubtypes(
                     }
                 }
 
+                if (isUnion(newType) && UnionType.isOrIncludesSpecialForm(type)) {
+                    newType.priv.includesSpecialForm = true;
+                }
+
                 return newType;
             }
         }
@@ -2489,6 +2493,11 @@ export function convertToInstance(type: Type, includeSubclasses = true): Type {
             skipElideRedundantLiterals: true,
         }
     );
+
+    // An instance of a union special form isn't a special form.
+    if (isUnion(result) && type !== result) {
+        result.priv.includesSpecialForm = false;
+    }
 
     // Copy over any type alias information.
     const aliasInfo = type.props?.typeAliasInfo;
