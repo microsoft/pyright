@@ -105,3 +105,22 @@ def func13(td: TD1 | TD2):
     # This should generate an error because "x" is not required in TD1.
     td["x"] += "hi"
     v1 = td["x"]
+
+
+def func14(td: TD1 | TD2, values: list[str]):
+    v1 = [0 for td["x"] in values]
+
+    # This should generate an error because "x" is not required in TD1.
+    v2 = td["x"]
+
+
+def func15(td: TD1 | TD2):
+    v1 = [0 for td["x"] in ("a",)]
+    v2 = td["x"]
+
+
+def func16(td: TD1 | TD2):
+    v1 = (0 for td["x"] in ("a",))
+
+    # This should generate an error because "x" is not required in TD1.
+    v2 = td["x"]

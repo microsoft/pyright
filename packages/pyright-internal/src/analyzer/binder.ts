@@ -2481,6 +2481,12 @@ export class Binder extends ParseTreeWalker {
                             this.walk(compr.d.iterableExpr);
                         }
 
+                        // Execution of generator expressions is deferred, and only a non-empty
+                        // container literal guarantees the target is bound after the comprehension.
+                        if (node.d.isGenerator || !this._isNonEmptyContainerLiteral(compr.d.iterableExpr)) {
+                            this._addAntecedent(falseLabel, this._currentFlowNode!);
+                        }
+
                         this._createAssignmentTargetFlowNodes(
                             compr.d.targetExpr,
                             /* walkTargets */ true,
