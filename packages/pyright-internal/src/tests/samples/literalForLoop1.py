@@ -1,4 +1,4 @@
-# This sample tests that for loops over non-empty literal list or tuple
+# This sample tests that for loops over non-empty container literal
 # expressions are treated as executing at least once for definite assignment
 # analysis.
 
@@ -63,10 +63,42 @@ def test_non_literal_iterable():
 
 
 def test_string_literal():
-    """Variable assigned in for loop over string literal should still be reported as possibly unbound (not implemented)."""
+    """Variable assigned in for loop over non-empty string literal should not be reported as possibly unbound."""
     for x in "abc":
         f = "string"
-    # This should generate an error because string literals are not yet supported
+    del f
+
+
+def test_empty_string_literal():
+    for x in "":
+        f = "string"
+    # This should generate an error.
+    del f
+
+
+def test_format_string_literal(s: str):
+    for x in f"{s}":
+        f = "string"
+    # This should generate an error.
+    del f
+
+
+def test_non_empty_dict_literal():
+    for x in {"a": 1}:
+        f = "string"
+    del f
+
+
+def test_dict_expand_entry(d: dict[str, int]):
+    for x in {**d}:
+        f = "string"
+    # This should generate an error.
+    del f
+
+
+def test_non_empty_set_literal():
+    for x in {1}:
+        f = "string"
     del f
 
 

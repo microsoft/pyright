@@ -1394,7 +1394,7 @@ export class Binder extends ParseTreeWalker {
         const postForLabel = this._createBranchLabel();
 
         // Determine if this loop is guaranteed to execute at least once
-        const isGuaranteedToExecute = this._isNonEmptyListOrTupleLiteral(node.d.iterableExpr);
+        const isGuaranteedToExecute = this._isNonEmptyContainerLiteral(node.d.iterableExpr);
 
         this._addAntecedent(preForLabel, this._currentFlowNode!);
         this._currentFlowNode = preForLabel;
@@ -2697,21 +2697,32 @@ export class Binder extends ParseTreeWalker {
         }
     }
 
-    // Helper method to determine if an expression is a non-empty list or tuple literal.
+    // Helper method to determine if an expression is a non-empty container literal.
     // This is a syntactic check, not a semantic one, so it's very fast.
     // Guards against starred expressions ([*empty_list]) and comprehensions ([v for v in []]).
-    private _isNonEmptyListOrTupleLiteral(expr: ExpressionNode): boolean {
-        if (expr.nodeType === ParseNodeType.List) {
-            return (
-                expr.d.items.length > 0 &&
-                expr.d.items.every(
-                    (item) => item.nodeType !== ParseNodeType.Unpack && item.nodeType !== ParseNodeType.Comprehension
-                )
-            );
+    private _isNonEmptyContainerLiteral(expr: ExpressionNode): boolean {
+        switch (expr.nodeType) {
+            case ParseNodeType.List:
+            case ParseNodeType.Set:
+                return (
+                    expr.d.items.length > 0 &&
+                    expr.d.items.every(
+                        (item) =>
+                            item.nodeType !== ParseNodeType.Unpack && item.nodeType !== ParseNodeType.Comprehension
+                    )
+                );
+
+            case ParseNodeType.Tuple:
+                return expr.d.items.length > 0 && expr.d.items.every((item) => item.nodeType !== ParseNodeType.Unpack);
+
+            case ParseNodeType.Dictionary:
+                return expr.d.items.some((item) => item.nodeType === ParseNodeType.DictionaryKeyEntry);
+
+            case ParseNodeType.StringList:
+                // Format and template strings may be empty.
+                return expr.d.strings.some((str) => str.nodeType === ParseNodeType.String && str.d.value.length > 0);
         }
-        if (expr.nodeType === ParseNodeType.Tuple) {
-            return expr.d.items.length > 0 && expr.d.items.every((item) => item.nodeType !== ParseNodeType.Unpack);
-        }
+
         return false;
     }
 

@@ -456,11 +456,12 @@ test('LiteralForLoop1', () => {
 
     // Expected errors:
     // 2 errors for empty list/tuple literals (c and d are possibly unbound)
-    // 2 errors for non-literal iterable and string literal (e and f are possibly unbound)
+    // 1 error for non-literal iterable (e is possibly unbound)
+    // 3 errors for empty string, f-string and dict with only expand entries (f is possibly unbound)
     // 2 errors for starred expression and list comprehension (g and h are possibly unbound)
     // 1 error for all-continue loop (x is possibly unbound in this degenerate case)
     // 1 error for for-else with unconditional break (z is possibly unbound — else skipped)
-    TestUtils.validateResults(analysisResults, 8);
+    TestUtils.validateResults(analysisResults, 10);
 });
 
 test('Assert1', () => {
