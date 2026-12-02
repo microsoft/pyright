@@ -1396,6 +1396,14 @@ test('StaticExpression3', () => {
     TestUtils.validateResults(analysisResults, 1);
 });
 
+test('StaticExpression4', () => {
+    const configOptions = new ConfigOptions(Uri.empty());
+    configOptions.defaultPythonVersion = pythonVersion3_13;
+
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['staticExpression4.py'], configOptions);
+    TestUtils.validateResults(analysisResults, 1);
+});
+
 test('StaticExpressionLiteral1', () => {
     const analysisResults = TestUtils.typeAnalyzeSampleFiles(['staticExpressionLiteral1.py']);
 

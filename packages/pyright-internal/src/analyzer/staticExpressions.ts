@@ -10,18 +10,21 @@
 
 import { ExecutionEnvironment, PythonPlatform } from '../common/configOptions';
 import { PythonVersion } from '../common/pythonVersion';
+import { TextRange } from '../common/textRange';
 import {
     ArgCategory,
     DictionaryEntryNode,
     ExpressionNode,
     NameNode,
     NumberNode,
+    ParseNode,
     ParseNodeType,
     StringListNode,
     TupleNode,
 } from '../parser/parseNodes';
 import { KeywordType, OperatorType, StringTokenFlags } from '../parser/tokenizerTypes';
-import { DeclarationType } from './declaration';
+import { Declaration, DeclarationType } from './declaration';
+import { getParentNodeOfType, isNodeContainedWithin } from './parseTreeUtils';
 import { Scope } from './scope';
 
 const _mirroredComparisonOperators: Map<OperatorType, OperatorType> = new Map([
@@ -486,14 +489,75 @@ function _isOsNameInfoExpression(node: ExpressionNode, scope: Scope | undefined)
 }
 
 function _isImportedModuleName(node: NameNode, moduleName: string, scope: Scope | undefined): boolean {
-    const declarations = scope?.lookUpSymbolRecursive(node.d.value)?.symbol.getDeclarations() ?? [];
+    const symbolWithScope = scope?.lookUpSymbolRecursive(node.d.value, { useProxyScope: true });
+    if (!symbolWithScope) {
+        return false;
+    }
 
-    return (
-        declarations.length > 0 &&
-        declarations.every(
-            (decl) => decl.type === DeclarationType.Alias && decl.moduleName === moduleName && !decl.symbolName
-        )
+    const declarations = symbolWithScope.symbol.getDeclarations();
+    const isModuleImport = (decl: Declaration) =>
+        decl.type === DeclarationType.Alias && decl.moduleName === moduleName && !decl.symbolName;
+
+    const importDecls = declarations.filter(isModuleImport);
+    if (importDecls.length === 0) {
+        return false;
+    }
+
+    // Other declarations are allowed only if they can't rebind the name
+    // before the expression is evaluated.
+    return declarations.every(
+        (decl) =>
+            isModuleImport(decl) ||
+            (decl.type === DeclarationType.Variable && !!decl.typeAnnotationNode && !decl.inferredTypeSource) ||
+            (!symbolWithScope.isBeyondExecutionScope && !_canRebindBefore(decl.node, node, importDecls))
     );
+}
+
+// Determines whether a declaration can rebind the name before the node is
+// evaluated. One that follows the node can only in a loop that contains both.
+// One that precedes it can unless it runs in the node's execution scope and
+// an import in a statement list that contains the node rebinds the name.
+function _canRebindBefore(declNode: ParseNode, node: ParseNode, importDecls: Declaration[]): boolean {
+    if (declNode.start > node.start) {
+        let curNode = node.parent;
+        while (curNode) {
+            if (
+                (curNode.nodeType === ParseNodeType.For ||
+                    curNode.nodeType === ParseNodeType.While ||
+                    curNode.nodeType === ParseNodeType.Comprehension) &&
+                isNodeContainedWithin(declNode, curNode)
+            ) {
+                return true;
+            }
+
+            curNode = curNode.parent;
+        }
+
+        return false;
+    }
+
+    let ancestorNode = declNode.parent;
+    while (ancestorNode && !isNodeContainedWithin(node, ancestorNode)) {
+        if (
+            ancestorNode.nodeType === ParseNodeType.Function ||
+            ancestorNode.nodeType === ParseNodeType.Lambda ||
+            (ancestorNode.nodeType === ParseNodeType.Comprehension && ancestorNode.d.isGenerator)
+        ) {
+            return true;
+        }
+
+        ancestorNode = ancestorNode.parent;
+    }
+
+    return !importDecls.some((importDecl) => {
+        const statementList = getParentNodeOfType(importDecl.node, ParseNodeType.StatementList);
+        return (
+            TextRange.getEnd(declNode) <= importDecl.node.start &&
+            TextRange.getEnd(importDecl.node) <= node.start &&
+            !!statementList?.parent &&
+            isNodeContainedWithin(node, statementList.parent)
+        );
+    });
 }
 
 function _getExpectedPlatformNameFromPlatform(execEnv: ExecutionEnvironment): string | undefined {

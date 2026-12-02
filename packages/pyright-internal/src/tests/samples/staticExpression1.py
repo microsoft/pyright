@@ -4,6 +4,7 @@
 import sys
 import os
 import typing
+from types import ModuleType
 
 x: int
 
@@ -190,3 +191,74 @@ def func6(typing: FakeTyping) -> None:
     if not typing.TYPE_CHECKING:
         # This should generate an error.
         y: int = "error!"
+
+
+def func7() -> None:
+    import sys
+
+    sys: ModuleType
+    reveal_type(1 if sys.version_info >= (3, 0) else "", expected_text="Literal[1]")
+
+
+def func8() -> None:
+    import sys
+
+    reveal_type(1 if sys.version_info >= (3, 0) else "", expected_text="Literal[1]")
+    sys = FakeSys()
+
+
+def func9() -> None:
+    import os as env
+
+    env = FakeOs()
+    reveal_type(1 if env.name == "java" else "", expected_text="Literal[1, '']")
+
+
+def func10(flag: bool) -> None:
+    import os as env
+
+    if flag:
+        env = FakeOs()
+    reveal_type(1 if env.name == "java" else "", expected_text="Literal[1, '']")
+
+
+def func11(flag: bool) -> None:
+    import sys
+
+    while flag:
+        reveal_type(1 if sys.version_info >= (3, 0) else "", expected_text="Literal[1, '']")
+        sys = FakeSys()
+
+
+def func12() -> None:
+    sys = FakeSys()
+    import sys
+
+    reveal_type(1 if sys.version_info >= (3, 0) else "", expected_text="Literal[1]")
+
+
+def func13(flag: bool) -> None:
+    sys = FakeSys()
+    if flag:
+        import sys
+
+    reveal_type(1 if sys.version_info >= (3, 0) else "", expected_text="Literal[1, '']")
+
+
+def func14() -> None:
+    def rebind() -> None:
+        nonlocal sys
+        sys = FakeSys()
+
+    import sys
+
+    rebind()
+    reveal_type(1 if sys.version_info >= (3, 0) else "", expected_text="Literal[1, '']")
+
+
+def func15() -> None:
+    rebind = ((sys := FakeSys()) for _ in range(1))
+    import sys
+
+    next(rebind)
+    reveal_type(1 if sys.version_info >= (3, 0) else "", expected_text="Literal[1, '']")
