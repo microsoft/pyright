@@ -21,6 +21,29 @@ Select dimensions for each concrete hypothesis using [discovery-coverage.md](dis
 | Parser/diagnostic changes | Adjacent syntax forms; implicit versus explicit operations; supported language versions; valid neighboring constructs | Wrong diagnostic category/range, duplicate errors, accepting syntax CPython rejects |
 | Metadata flags | Construction by each syntax; clone/specialization paths; reset/replacement of underlying data; recursion | Stale or absent flag changes behavior far from the declaration |
 
+## Boundary recipes
+
+Use these recipes only when the changed decision reaches the relevant boundary. Derive the expectation and reachable
+forms from the implementation and language semantics; a recipe is not a requirement to test every syntax.
+
+- **Flow-fact lifetime:** Identify where a fact is established, which reads it applies to, and where paths join or
+  execution is deferred. Pair a read on an executed path with a later consumer after a potentially skipped path.
+  When applicable, check zero iterations and a generator before it is advanced as well as a nonempty or consumed
+  control. Assert the post-boundary diagnostic or reachable branch, not just the type inside the body.
+- **Shared state and metadata:** Identify the owner, mutation and restoration paths, and whether clones or caches share
+  the changed object. Compare an independent later consumer with and without the triggering evaluation under the same
+  configuration. When state can cross files, include that form; vary evaluation order if it can change the result.
+  Do not assume a standalone consumer or a fresh evaluator exposes a leak.
+- **Operator dispatch:** Trace the actual direct and reflected operations, including their result types and the
+  conditions under which a fallback is attempted. Where Python permits it, include refusal via `NotImplemented`,
+  right-hand or inherited implementations, and a nearby unrelated-operand control. Test the consumer that uses the
+  dispatch result for narrowing or diagnostics. Do not assume every successful comparison returns `bool` or that
+  all operators follow the same fallback rules.
+
+For tuple-related changes, use the [tuple navigation map](../../../../docs/type-evaluator-architecture.md#tuple-navigation)
+to find the relevant owner and downstream consumers. This is a starting point, not a claim that all tuple operations
+share one implementation or that every mapped module needs a probe.
+
 ## Repair completion checkpoint
 
 Apply this bounded check as part of the existing repair self-review, not as a second review workflow. It does not require
@@ -34,7 +57,10 @@ another agent, a new reviewer panel, an exhaustive matrix, or repeating compatib
    Include a valid consumer, a nearby invalid consumer that must retain its diagnostic, and an unaffected control.
 3. Derive expectations independently of the repaired output. Compare exact revealed types and diagnostic identities on
    the pre-repair and repaired snapshots; also use the pre-PR baseline when needed to attribute a change to the PR.
-   Reuse existing comparisons when revisions, configuration, and affected paths remain compatible. State missing evidence.
+   Carry forward relevant findings and controls using the
+   [regression ledger](discovery-coverage.md#carry-evidence-across-repair-rounds); replay cases affected by the new
+   repair and reuse existing comparisons when revisions, configuration, and affected paths remain compatible.
+   State missing evidence.
 4. Reuse or maintain the compact [coverage record](discovery-coverage.md#coverage-belongs-to-a-hypothesis-and-a-combination).
    Link each selected decision/combination to its expected consumer behavior and actual execution evidence. Mark it
    executed, excluded with a code-based reason, or untested; a case count or passing suite is not evidence for a missing
@@ -42,6 +68,21 @@ another agent, a new reviewer panel, an exhaustive matrix, or repeating compatib
 5. Before reporting completion, reconcile that record against the original change and repair. Report remaining failures,
    material coverage gaps, and precision or policy tradeoffs rather than treating them as passing. New findings do not
    authorize expanding the repair scope or weakening existing expectations.
+
+## Verify that a test demonstrates its claim
+
+For a claimed regression test, compare the exact assertion, diagnostic rule and location, or revealed type on the
+pre-change and candidate snapshots with matching settings. The relevant obligation should fail before and pass after;
+an unrelated error elsewhere in the sample is not a failing-before result. If it passes on both, retain it as an
+unchanged-behavior control rather than evidence for the fix. Report an unavailable comparison explicitly.
+
+For assertions in conditionally reachable code, verify that the checker actually reaches the assertion on each
+revision. Inspect a reveal or diagnostic at that location, or use an isolated scratch probe with a deliberately
+incorrect type assertion and confirm its diagnostic appears there. Do not alter the checked-in expectation merely to
+prove reachability. If the baseline incorrectly considers the branch unreachable, record that observation and use a
+reachability-specific diagnostic or an independently reachable consumer to demonstrate the change; the missing
+assertion diagnostic alone is not a pass. If the intended behavior is that the branch is unreachable, use a
+reachability-specific check instead; do not make a deliberately bad assertion in that branch the success criterion.
 
 ## Narrowing and union interactions
 
