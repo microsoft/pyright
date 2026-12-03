@@ -247,6 +247,10 @@ export interface TypeResult<T extends Type = Type> {
     // Type consistency errors detected when evaluating this type.
     typeErrors?: boolean | undefined;
 
+    // A list literal fell back to Unknown when it inferred mixed element types.
+    // This also covers direct nested list literals, but does not follow variables.
+    containsRelaxedListInference?: boolean;
+
     // For inlined TypedDict definitions.
     inlinedTypeDict?: ClassType;
 
@@ -464,6 +468,7 @@ export interface ArgResult {
     isTypeIncomplete?: boolean | undefined;
     condition?: TypeCondition[];
     skippedBareTypeVarExpectedType?: boolean;
+    containsRelaxedListInference?: boolean | undefined;
 }
 
 export interface CallResult {

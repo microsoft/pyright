@@ -10382,53 +10382,6 @@ export function createTypeEvaluator(
         return errorNode;
     }
 
-    // Only look at element types of nested lists. Unknowns in other types, such as
-    // the parameter of a lambda inside a list, don't make a match provisional.
-    function getNestedListElementUnknown(
-        expression: ExpressionNode,
-        type: Type,
-        listDepth = 0
-    ): UnknownType | undefined {
-        if (expression.nodeType === ParseNodeType.Unpack) {
-            return getNestedListElementUnknown(expression.d.expr, type, listDepth);
-        }
-        if (expression.nodeType === ParseNodeType.Comprehension && isExpressionNode(expression.d.expr)) {
-            return getNestedListElementUnknown(expression.d.expr, type, listDepth);
-        }
-        if (isUnknown(type) && listDepth > 1) {
-            return expression.nodeType !== ParseNodeType.Name && expression.nodeType !== ParseNodeType.List
-                ? type
-                : undefined;
-        }
-        if (listDepth >= maxTypeRecursionCount) {
-            return undefined;
-        }
-        if (isUnion(type)) {
-            for (const subtype of type.priv.subtypes) {
-                const unknown = getNestedListElementUnknown(expression, subtype, listDepth);
-                if (unknown) {
-                    return unknown;
-                }
-            }
-        } else if (
-            expression.nodeType === ParseNodeType.List &&
-            expression.d.items.length > 0 &&
-            isClassInstance(type) &&
-            ClassType.isBuiltIn(type, 'list')
-        ) {
-            const elementType = type.priv.typeArgs?.[0];
-            if (elementType) {
-                for (const item of expression.d.items) {
-                    const unknown = getNestedListElementUnknown(item, elementType, listDepth + 1);
-                    if (unknown) {
-                        return unknown;
-                    }
-                }
-            }
-        }
-        return undefined;
-    }
-
     // Attempts to find an overloaded function for each set of argument
     // types in the expandedArgTypes list. If an argument type is undefined,
     // its type is evaluated from the argument's expression using the
@@ -10510,13 +10463,11 @@ export function createTypeEvaluator(
                             if (
                                 isUnion(paramType) &&
                                 expression?.nodeType === ParseNodeType.List &&
-                                expression.d.items.some((item) => item.nodeType === ParseNodeType.List)
+                                argResult.containsRelaxedListInference
                             ) {
-                                anyOrUnknownArg = getNestedListElementUnknown(expression, argResult.argType);
-                                if (anyOrUnknownArg) {
-                                    sawProvisionalNestedListMatch = true;
-                                    break;
-                                }
+                                anyOrUnknownArg = UnknownType.create();
+                                sawProvisionalNestedListMatch = true;
+                                break;
                             }
                         }
                     }
@@ -14249,6 +14200,7 @@ export function createTypeEvaluator(
         let isCompatible = true;
         const functionName = typeResult?.type.shared.name;
         let skippedBareTypeVarExpectedType = false;
+        let containsRelaxedListInference: boolean | undefined;
 
         if (argParam.argument.valueExpression) {
             let expectedType: Type | undefined;
@@ -14338,6 +14290,7 @@ export function createTypeEvaluator(
                 }
 
                 expectedTypeDiag = exprTypeResult.expectedTypeDiagAddendum;
+                containsRelaxedListInference = exprTypeResult.containsRelaxedListInference;
             }
 
             if (argParam.argument && argParam.argument.name && !isSpeculativeModeInUse(argParam.errorNode)) {
@@ -14535,7 +14488,14 @@ export function createTypeEvaluator(
             }
         }
 
-        return { isCompatible, argType, isTypeIncomplete, skippedBareTypeVarExpectedType, condition };
+        return {
+            isCompatible,
+            argType,
+            isTypeIncomplete,
+            skippedBareTypeVarExpectedType,
+            condition,
+            containsRelaxedListInference,
+        };
     }
 
     function createTypeVarType(errorNode: ExpressionNode, classType: ClassType, argList: Arg[]): Type | undefined {
@@ -16351,6 +16311,7 @@ export function createTypeEvaluator(
         let typeErrors = false;
 
         let entryTypes: Type[] = [];
+        let containsRelaxedListInference = false;
         node.d.items.forEach((entry, index) => {
             let entryTypeResult: TypeResult;
 
@@ -16374,6 +16335,9 @@ export function createTypeEvaluator(
 
             if (hasExpectedType || index < maxEntriesToUseForInference) {
                 entryTypes.push(entryTypeResult.type);
+                if (entry.nodeType === ParseNodeType.List && entryTypeResult.containsRelaxedListInference) {
+                    containsRelaxedListInference = true;
+                }
             }
 
             if (verifyHashable && !entryTypeResult.isIncomplete && !entryTypeResult.typeErrors) {
@@ -16396,9 +16360,12 @@ export function createTypeEvaluator(
                 inferredEntryType = combineTypes(entryTypes, { maxSubtypeCount: maxSubtypesForInferredType });
             } else {
                 // Is the list or set homogeneous? If so, use stricter rules. Otherwise relax the rules.
-                inferredEntryType = areTypesSame(entryTypes, { ignorePseudoGeneric: true })
-                    ? entryTypes[0]
-                    : inferredEntryType;
+                if (areTypesSame(entryTypes, { ignorePseudoGeneric: true })) {
+                    inferredEntryType = entryTypes[0];
+                } else if (node.nodeType === ParseNodeType.List && !isIncomplete) {
+                    // Remember when inference introduces Unknown by combining mixed element types.
+                    containsRelaxedListInference ||= entryTypes.every((type) => !isAnyOrUnknown(type));
+                }
             }
         } else {
             isEmptyContainer = true;
@@ -16424,7 +16391,7 @@ export function createTypeEvaluator(
             }
         }
 
-        return { type, isIncomplete, typeErrors };
+        return { type, isIncomplete, typeErrors, containsRelaxedListInference };
     }
 
     function verifySetEntryOrDictKeyIsHashable(entry: ExpressionNode, type: Type, isDictKey: boolean) {

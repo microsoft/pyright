@@ -89,6 +89,8 @@ def choose_deep_unknown_list(value: object) -> object:
 def check_unknown_list(row: list[str] | list, value) -> None:
     assert_type(choose_unknown_list([row, []]), str)
     assert_type(choose_unknown_list([[], row]), str)
+    assert_type(choose_unknown_list([row, ["a"]]), str)
+    assert_type(choose_unknown_list([["a"], row]), str)
     assert_type(choose_unknown_list([[value]]), str)
     assert_type(choose_unknown_list([[x for x in row]]), str)
     assert_type(choose_unknown_list([[*row]]), str)
