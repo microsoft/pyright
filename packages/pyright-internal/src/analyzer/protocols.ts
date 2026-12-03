@@ -889,7 +889,18 @@ function assignToProtocolInternal(
                 }
 
                 if (isInstantiableClass(srcMemberInfo.classType)) {
-                    const symbolType = evaluator.getEffectiveTypeOfSymbol(srcMemberInfo.symbol);
+                    let symbolType = evaluator.getEffectiveTypeOfSymbol(srcMemberInfo.symbol);
+
+                    if (
+                        !srcMemberInfo.isInstanceMember &&
+                        isClassInstance(symbolType) &&
+                        ClassType.isBuiltIn(symbolType, 'staticmethod') &&
+                        symbolType.priv.decoratedCallableType
+                    ) {
+                        // Accessing a staticmethod descriptor returns the original callable.
+                        // Its overloads may have been lost in the descriptor's type arguments.
+                        symbolType = symbolType.priv.decoratedCallableType;
+                    }
 
                     // If this is a function, infer its return type prior to specializing it.
                     if (isFunction(symbolType)) {

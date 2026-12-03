@@ -1542,6 +1542,18 @@ test('Decorator12', () => {
     );
 });
 
+test('Decorator13', () => {
+    const configOptions = new ConfigOptions(Uri.empty());
+    configOptions.defaultPythonVersion = pythonVersion3_13;
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['decorator13.py'], configOptions);
+
+    TestUtils.validateResults(analysisResults, 1);
+    assert.deepStrictEqual(
+        analysisResults[0].errors.map((diagnostic) => [diagnostic.range.start.line + 1, diagnostic.getRule()]),
+        [[54, DiagnosticRule.reportArgumentType]]
+    );
+});
+
 test('DisjointBase1', () => {
     const analysisResults = TestUtils.typeAnalyzeSampleFiles(['disjointBase1.py']);
     TestUtils.validateResults(analysisResults, 15);
