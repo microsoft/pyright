@@ -21,6 +21,7 @@ import {
     pythonVersion3_13,
     pythonVersion3_15,
     pythonVersion3_8,
+    pythonVersion3_9,
 } from '../common/pythonVersion';
 import { Uri } from '../common/uri/uri';
 import * as TestUtils from './testUtils';
@@ -1469,6 +1470,88 @@ test('Decorator7', () => {
     const analysisResults = TestUtils.typeAnalyzeSampleFiles(['decorator7.py']);
 
     TestUtils.validateResults(analysisResults, 0);
+});
+
+test('Decorator8', () => {
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['decorator8.py']);
+
+    TestUtils.validateResults(analysisResults, 12);
+});
+
+test.each([
+    ['3.8', pythonVersion3_8],
+    ['3.9', pythonVersion3_9],
+    ['3.10', pythonVersion3_10],
+    ['3.11', pythonVersion3_11],
+    ['3.12', pythonVersion3_12],
+    ['3.13', pythonVersion3_13],
+])('Decorator9 (Python %s)', (_version, pythonVersion) => {
+    const configOptions = new ConfigOptions(Uri.empty());
+    configOptions.defaultPythonVersion = pythonVersion;
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['decorator9.py'], configOptions);
+
+    TestUtils.validateResults(analysisResults, 2);
+});
+
+test.each([
+    ['3.8', pythonVersion3_8, 1],
+    ['3.9', pythonVersion3_9, 4],
+    ['3.10', pythonVersion3_10, 4],
+    ['3.11', pythonVersion3_11, 4],
+    ['3.12', pythonVersion3_12, 4],
+    ['3.13', pythonVersion3_13, 1],
+])('Decorator10 (Python %s)', (_version, pythonVersion, errorCount) => {
+    const configOptions = new ConfigOptions(Uri.empty());
+    configOptions.defaultPythonVersion = pythonVersion;
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['decorator10.py'], configOptions);
+
+    TestUtils.validateResults(analysisResults, errorCount);
+});
+
+test.each([
+    ['3.8', pythonVersion3_8, 5],
+    ['3.9', pythonVersion3_9, 4],
+    ['3.11', pythonVersion3_11, 4],
+    ['3.13', pythonVersion3_13, 4],
+])('Decorator11 (Python %s)', (_version, pythonVersion, errorCount) => {
+    const configOptions = new ConfigOptions(Uri.empty());
+    configOptions.defaultPythonVersion = pythonVersion;
+    configOptions.diagnosticRuleSet.reportIncompatibleVariableOverride = 'error';
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['decorator11.py'], configOptions);
+
+    TestUtils.validateResults(analysisResults, errorCount);
+});
+
+test('Decorator12', () => {
+    const configOptions = new ConfigOptions(Uri.empty());
+    configOptions.defaultPythonVersion = pythonVersion3_13;
+    configOptions.diagnosticRuleSet.reportIncompatibleVariableOverride = 'error';
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['decorator12.py'], configOptions);
+
+    TestUtils.validateResults(analysisResults, 6);
+    assert.deepStrictEqual(
+        analysisResults[0].errors.map((diagnostic) => [diagnostic.range.start.line + 1, diagnostic.getRule()]),
+        [
+            [40, DiagnosticRule.reportAttributeAccessIssue],
+            [78, DiagnosticRule.reportCallIssue],
+            [79, DiagnosticRule.reportCallIssue],
+            [119, DiagnosticRule.reportIncompatibleVariableOverride],
+            [124, DiagnosticRule.reportIncompatibleVariableOverride],
+            [131, DiagnosticRule.reportIncompatibleVariableOverride],
+        ]
+    );
+});
+
+test('Decorator13', () => {
+    const configOptions = new ConfigOptions(Uri.empty());
+    configOptions.defaultPythonVersion = pythonVersion3_13;
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['decorator13.py'], configOptions);
+
+    TestUtils.validateResults(analysisResults, 1);
+    assert.deepStrictEqual(
+        analysisResults[0].errors.map((diagnostic) => [diagnostic.range.start.line + 1, diagnostic.getRule()]),
+        [[54, DiagnosticRule.reportArgumentType]]
+    );
 });
 
 test('DisjointBase1', () => {
