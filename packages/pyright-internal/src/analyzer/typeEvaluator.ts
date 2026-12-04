@@ -1281,15 +1281,12 @@ export function createTypeEvaluator(
                 inferenceContext.expectedType,
                 flags
             );
-            if (
-                contextIndependentSpecEntry &&
-                (!contextIndependentSpecEntry.typeResult.isIncomplete ||
-                    contextIndependentSpecEntry.incompleteGenerationCount === incompleteGenCount)
-            ) {
+            if (contextIndependentSpecEntry && !contextIndependentSpecEntry.typeResult.isIncomplete) {
                 // For context-independent speculative cache hits with a different
                 // expectedType, skip re-evaluating the expression core, but still
-                // run post-evaluation checks (TypeForm conversion, unique signature
-                // tracking, expected-type assignability) for the caller's context.
+                // populate the cache and run post-evaluation checks (TypeForm
+                // conversion, unique signature tracking, expected-type assignability)
+                // for the caller's context.
                 typeResult = { ...contextIndependentSpecEntry.typeResult };
                 usedContextIndependentSpecCache = true;
             }
@@ -1390,11 +1387,21 @@ export function createTypeEvaluator(
                 flags,
                 inferenceContext,
                 allowSpeculativeCaching,
-                canTrackInferenceContext && !inferenceContextRead
+                canTrackInferenceContext && !inferenceContextRead && !typeResult.isIncomplete
             );
         } else if (inferenceContext) {
-            // Handle TypeForm assignments for context-independent speculative cache hits.
+            // Handle TypeForm assignments and cache population for context-independent
+            // speculative cache hits so subsequent lookups see the same cache state.
             typeResult.type = convertToTypeFormType(inferenceContext.expectedType, typeResult.type);
+            const allowSpeculativeCaching = node.nodeType !== ParseNodeType.AssignmentExpression;
+            writeTypeCache(
+                node,
+                typeResult,
+                flags,
+                inferenceContext,
+                allowSpeculativeCaching,
+                /* isSpeculativeContextIndependent */ false
+            );
         }
 
         if (node.nodeType === ParseNodeType.Name || node.nodeType === ParseNodeType.MemberAccess) {
