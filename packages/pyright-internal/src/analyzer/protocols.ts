@@ -267,7 +267,7 @@ export function assignClassToProtocol(
         // any detailed diagnostic information or we've already exceeded the
         // depth of diagnostic information that will be displayed, we can
         // return false immediately.
-        if ((!diag && !evaluator.isDiagDeferred()) || (diag && diag.getNestLevel() > defaultMaxDiagnosticDepth)) {
+        if (!diag || diag.getNestLevel() > defaultMaxDiagnosticDepth) {
             return false;
         }
     }

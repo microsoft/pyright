@@ -1256,7 +1256,7 @@ export function assignTypedDictToTypedDict(
         : undefined;
     // Raw addendum nesting does not determine rendered depth. Rebuild failures
     // whenever their diagnostic details are requested.
-    if (cached && (cached.isCompatible || (!diag && !evaluator.isDiagDeferred()))) {
+    if (cached && (cached.isCompatible || !diag)) {
         if (cached.postConstraints) {
             constraints?.copyFromClone(cached.postConstraints);
         }
