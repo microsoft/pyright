@@ -1522,9 +1522,17 @@ export function partiallySpecializeType(
     typeClassType: ClassType | undefined,
     selfClass?: ClassType | TypeVarType
 ): Type {
-    // If the context class is not specialized (or doesn't need specialization),
-    // then there's no need to do any more work.
-    if (ClassType.isUnspecialized(contextClassType) && !selfClass) {
+    // If the context class has no type arguments to substitute (non-generic or
+    // unspecialized) and no Self replacement is needed, there is no work to do.
+    // Check this before calling requiresSpecialization(type) so we never cache
+    // type.cached.requiresSpecialization on types whose inferred return type
+    // has not been computed yet.
+    const hasClassTypeArgs =
+        ClassType.getTypeParams(contextClassType).length > 0 &&
+        (contextClassType.priv.tupleTypeArgs !== undefined ||
+            (contextClassType.priv.typeArgs !== undefined && contextClassType.priv.typeArgs.length > 0));
+
+    if (!hasClassTypeArgs && !selfClass) {
         return type;
     }
 
