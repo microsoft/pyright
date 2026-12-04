@@ -110,34 +110,65 @@ export interface AnalyzerNodeInfoWriter extends AnalyzerNodeInfoReader {
 }
 
 export class AnalyzerNodeInfoStore implements AnalyzerNodeInfoWriter {
-    private readonly _infoByTree = new WeakMap<object, WeakMap<ParseNode, AnalyzerNodeInfo>>();
+    private readonly _infoByTree = new WeakMap<object, Map<number, AnalyzerNodeInfo>>();
     private readonly _fileInfoByTree = new WeakMap<object, AnalyzerFileInfo>();
+    private _lastInfoTree: object | undefined;
+    private _lastTreeInfo: Map<number, AnalyzerNodeInfo> | undefined;
+    private _lastFileTree: object | undefined;
+    private _lastFileInfo: AnalyzerFileInfo | undefined;
 
     get(node: ParseNode): AnalyzerNodeInfo | undefined {
-        return this._infoByTree.get(node.a)?.get(node);
+        let treeInfo: Map<number, AnalyzerNodeInfo> | undefined;
+        if (node.a === this._lastInfoTree) {
+            treeInfo = this._lastTreeInfo;
+        } else {
+            treeInfo = this._infoByTree.get(node.a);
+            if (treeInfo !== undefined) {
+                this._lastInfoTree = node.a;
+                this._lastTreeInfo = treeInfo;
+            }
+        }
+        return treeInfo?.get(node.id);
     }
 
     getFileInfo(node: ParseNode): AnalyzerFileInfo | undefined {
-        return this._fileInfoByTree.get(node.a);
+        if (node.a === this._lastFileTree) {
+            return this._lastFileInfo;
+        }
+        const fileInfo = this._fileInfoByTree.get(node.a);
+        if (fileInfo !== undefined) {
+            this._lastFileTree = node.a;
+            this._lastFileInfo = fileInfo;
+        }
+        return fileInfo;
     }
 
     getOrCreate(node: ParseNode): AnalyzerNodeInfo {
-        let treeInfo = this._infoByTree.get(node.a);
-        if (!treeInfo) {
-            treeInfo = new WeakMap<ParseNode, AnalyzerNodeInfo>();
-            this._infoByTree.set(node.a, treeInfo);
+        let treeInfo: Map<number, AnalyzerNodeInfo> | undefined;
+        if (node.a === this._lastInfoTree) {
+            treeInfo = this._lastTreeInfo;
+        } else {
+            treeInfo = this._infoByTree.get(node.a);
+            if (!treeInfo) {
+                treeInfo = new Map<number, AnalyzerNodeInfo>();
+                this._infoByTree.set(node.a, treeInfo);
+            }
+            this._lastInfoTree = node.a;
+            this._lastTreeInfo = treeInfo;
         }
 
-        let info = treeInfo.get(node);
+        let info = treeInfo!.get(node.id);
         if (!info) {
             info = {};
-            treeInfo.set(node, info);
+            treeInfo!.set(node.id, info);
         }
         return info;
     }
 
     setFileInfo(root: ModuleNode, fileInfo: AnalyzerFileInfo): void {
         this._fileInfoByTree.set(root.a, fileInfo);
+        this._lastFileTree = root.a;
+        this._lastFileInfo = fileInfo;
     }
 }
 
@@ -229,6 +260,8 @@ class AnalyzerNodeInfoBindingSessionImpl implements AnalyzerNodeInfoBindingSessi
 export class AnalyzerNodeInfoContextImpl implements AnalyzerNodeInfoContext {
     private _layers: AnalyzerNodeInfoContextLayer[] = [this._createLayer()];
     private _disposed = false;
+    private _lastTree: object | undefined;
+    private _lastStore: AnalyzerNodeInfoStore | undefined;
     private readonly _currentLayerReader: AnalyzerNodeInfoReader = {
         get: (node) => this._getFromCurrentLayer(node),
         getFileInfo: (node) => this._getFileInfoFromCurrentLayer(node),
@@ -245,7 +278,16 @@ export class AnalyzerNodeInfoContextImpl implements AnalyzerNodeInfoContext {
         // tree that remains reachable after its source file drops it.
         const layers = this._layers;
         if (layers.length === 1) {
-            return (layers[0].stores.get(node.a) ?? this._getRetiredStore(node.a))?.get(node);
+            if (node.a === this._lastTree) {
+                return this._lastStore!.get(node);
+            }
+            const store = layers[0].stores.get(node.a) ?? this._getRetiredStore(node.a);
+            if (store) {
+                this._lastTree = node.a;
+                this._lastStore = store;
+                return store.get(node);
+            }
+            return undefined;
         }
 
         for (let index = layers.length - 1; index >= 0; index--) {
@@ -270,7 +312,16 @@ export class AnalyzerNodeInfoContextImpl implements AnalyzerNodeInfoContext {
 
         const layers = this._layers;
         if (layers.length === 1) {
-            return (layers[0].stores.get(node.a) ?? this._getRetiredStore(node.a))?.getFileInfo(node);
+            if (node.a === this._lastTree) {
+                return this._lastStore!.getFileInfo(node);
+            }
+            const store = layers[0].stores.get(node.a) ?? this._getRetiredStore(node.a);
+            if (store) {
+                this._lastTree = node.a;
+                this._lastStore = store;
+                return store.getFileInfo(node);
+            }
+            return undefined;
         }
 
         for (let index = layers.length - 1; index >= 0; index--) {
@@ -310,6 +361,10 @@ export class AnalyzerNodeInfoContextImpl implements AnalyzerNodeInfoContext {
 
     registerStore(root: ModuleNode, store: AnalyzerNodeInfoStore): void {
         this._throwIfDisposed();
+        if (this._lastTree === root.a) {
+            this._lastTree = undefined;
+            this._lastStore = undefined;
+        }
         const layer = this._layers[this._layers.length - 1];
         layer.removedKeys.delete(root.a);
         layer.stores.set(root.a, store);
@@ -318,6 +373,10 @@ export class AnalyzerNodeInfoContextImpl implements AnalyzerNodeInfoContext {
 
     remove(root: ModuleNode): void {
         this._throwIfDisposed();
+        if (this._lastTree === root.a) {
+            this._lastTree = undefined;
+            this._lastStore = undefined;
+        }
         const layer = this._layers[this._layers.length - 1];
         layer.stores.delete(root.a);
         layer.removedKeys.add(root.a);
@@ -326,6 +385,10 @@ export class AnalyzerNodeInfoContextImpl implements AnalyzerNodeInfoContext {
 
     retainRemovedStore(root: ModuleNode): void {
         this._throwIfDisposed();
+        if (this._lastTree === root.a) {
+            this._lastTree = undefined;
+            this._lastStore = undefined;
+        }
         const layer = this._layers[this._layers.length - 1];
         const store = layer.stores.get(root.a);
         if (store) {
@@ -339,6 +402,8 @@ export class AnalyzerNodeInfoContextImpl implements AnalyzerNodeInfoContext {
 
     enterOverlay(): void {
         this._throwIfDisposed();
+        this._lastTree = undefined;
+        this._lastStore = undefined;
         this._layers.push(this._createLayer());
     }
 
@@ -346,6 +411,11 @@ export class AnalyzerNodeInfoContextImpl implements AnalyzerNodeInfoContext {
         this._throwIfDisposed();
         if (this._layers.length < 2) {
             return;
+        }
+
+        if (this._lastTree === root.a) {
+            this._lastTree = undefined;
+            this._lastStore = undefined;
         }
 
         const top = this._layers[this._layers.length - 1];
@@ -366,11 +436,15 @@ export class AnalyzerNodeInfoContextImpl implements AnalyzerNodeInfoContext {
             throw new Error('Cannot discard the base analyzer information context layer');
         }
 
+        this._lastTree = undefined;
+        this._lastStore = undefined;
         this._layers.pop();
     }
 
     dispose(): void {
         this._layers = [];
+        this._lastTree = undefined;
+        this._lastStore = undefined;
         this._disposed = true;
     }
 
