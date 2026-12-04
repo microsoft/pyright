@@ -44,6 +44,7 @@ export interface SpeculativeTypeEntry extends ContextualTypeCacheEntry {
     typeResult: TypeResult;
     incompleteGenerationCount: number;
     dependentTypes?: DependentType[];
+    isContextIndependent?: boolean;
 }
 
 export interface SpeculativeModeOptions {
@@ -275,14 +276,16 @@ export class SpeculativeTypeTracker {
         node: ParseNode,
         typeResult: TypeResult,
         incompleteGenerationCount: number,
-        expectedType: Type | undefined
+        expectedType: Type | undefined,
+        isContextIndependent = false
     ) {
         assert(this._speculativeContextStack.length > 0);
 
         const newEntry: SpeculativeTypeEntry = {
             typeResult,
-            expectedType,
+            expectedType: isContextIndependent ? undefined : expectedType,
             incompleteGenerationCount,
+            isContextIndependent: isContextIndependent || undefined,
         };
 
         if (this._activeDependentTypes.length > 0) {
@@ -298,17 +301,26 @@ export class SpeculativeTypeTracker {
     }
 
     getSpeculativeType(node: ParseNode, expectedType: Type | undefined): SpeculativeTypeEntry | undefined {
+        if (this._speculativeContextStack.length === 0) {
+            return undefined;
+        }
+
+        const entries = this._speculativeTypeCache.get(node.id);
+        if (!entries) {
+            return undefined;
+        }
+
         if (
             this._speculativeContextStack.some((context) =>
                 ParseTreeUtils.isNodeContainedWithin(node, context.speculativeRootNode)
             )
         ) {
-            const entries = this._speculativeTypeCache.get(node.id);
-            if (entries) {
-                for (const entry of entries) {
-                    if (contextualTypeCacheEntryMatches(entry, expectedType) && this._dependentTypesMatch(entry)) {
-                        return entry;
-                    }
+            for (const entry of entries) {
+                if (
+                    (entry.isContextIndependent || contextualTypeCacheEntryMatches(entry, expectedType)) &&
+                    this._dependentTypesMatch(entry)
+                ) {
+                    return entry;
                 }
             }
         }
