@@ -1528,6 +1528,13 @@ export function getCodeFlowEngine(
         sourceFlowNode?: FlowNode,
         ignoreNoReturn = false
     ): Reachability {
+        // Protect against infinite recursion before consulting reachabilityCache
+        // so re-entrant calls for the same flow node return Reachable even if a
+        // cached entry already exists.
+        if (isReachableRecursionSet.has(flowNode.id)) {
+            return Reachability.Reachable;
+        }
+
         if (!enablePrintControlFlowGraph) {
             const cacheEntry = reachabilityCache.get(flowNode.id);
             if (cacheEntry !== undefined) {
@@ -1810,10 +1817,6 @@ export function getCodeFlowEngine(
             }
         }
 
-        // Protect against infinite recursion.
-        if (isReachableRecursionSet.has(flowNode.id)) {
-            return Reachability.Reachable;
-        }
         isReachableRecursionSet.add(flowNode.id);
 
         try {
