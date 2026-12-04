@@ -169,7 +169,7 @@ export interface IncompleteType {
 
 interface ReachabilityCacheEntry {
     reachability: Reachability | undefined;
-    reachabilityFrom: Map<number, Reachability>;
+    reachabilityFrom?: Map<number, Reachability>;
 }
 
 // Define a user type guard function for IncompleteType.
@@ -1528,29 +1528,48 @@ export function getCodeFlowEngine(
         sourceFlowNode?: FlowNode,
         ignoreNoReturn = false
     ): Reachability {
+        if (!ignoreNoReturn && !enablePrintControlFlowGraph) {
+            const cacheEntry = reachabilityCache.get(flowNode.id);
+            if (cacheEntry !== undefined) {
+                if (!sourceFlowNode) {
+                    if (cacheEntry.reachability !== undefined) {
+                        return cacheEntry.reachability;
+                    }
+                } else {
+                    const reachabilityFrom = cacheEntry.reachabilityFrom?.get(sourceFlowNode.id);
+                    if (reachabilityFrom !== undefined) {
+                        return reachabilityFrom;
+                    }
+                }
+            }
+        }
+
         const visitedFlowNodeSet = new Set<number>();
-        const closedFinallyGateSet = new Set<number>();
+        let closedFinallyGateSet: Set<number> | undefined;
 
         if (enablePrintControlFlowGraph) {
             printControlFlowGraph(flowNode, /* reference */ undefined, 'getFlowNodeReachability');
         }
 
         function cacheReachabilityResult(reachability: Reachability): Reachability {
-            // If there is a finally gate set, we will not cache the results
-            // because this can affect the reachability.
-            if (closedFinallyGateSet.size > 0) {
+            // If there is a finally gate set or NoReturn calls are being ignored,
+            // we will not cache the results because this can affect the reachability.
+            if ((closedFinallyGateSet && closedFinallyGateSet.size > 0) || ignoreNoReturn) {
                 return reachability;
             }
 
             let cacheEntry = reachabilityCache.get(flowNode.id);
             if (!cacheEntry) {
-                cacheEntry = { reachability: undefined, reachabilityFrom: new Map<number, Reachability>() };
+                cacheEntry = { reachability: undefined };
                 reachabilityCache.set(flowNode.id, cacheEntry);
             }
 
             if (!sourceFlowNode) {
                 cacheEntry.reachability = reachability;
             } else {
+                if (!cacheEntry.reachabilityFrom) {
+                    cacheEntry.reachabilityFrom = new Map<number, Reachability>();
+                }
                 cacheEntry.reachabilityFrom.set(sourceFlowNode.id, reachability);
             }
 
@@ -1569,16 +1588,18 @@ export function getCodeFlowEngine(
 
             while (true) {
                 // See if we've already cached this result.
-                const cacheEntry = reachabilityCache.get(flowNode.id);
-                if (cacheEntry !== undefined && closedFinallyGateSet.size === 0) {
-                    if (!sourceFlowNode) {
-                        if (cacheEntry.reachability !== undefined) {
-                            return cacheEntry.reachability;
-                        }
-                    } else {
-                        const reachabilityFrom = cacheEntry.reachabilityFrom.get(sourceFlowNode.id);
-                        if (reachabilityFrom !== undefined) {
-                            return reachabilityFrom;
+                if ((!closedFinallyGateSet || closedFinallyGateSet.size === 0) && !ignoreNoReturn) {
+                    const cacheEntry = reachabilityCache.get(curFlowNode.id);
+                    if (cacheEntry !== undefined) {
+                        if (!sourceFlowNode) {
+                            if (cacheEntry.reachability !== undefined) {
+                                return cacheEntry.reachability;
+                            }
+                        } else {
+                            const reachabilityFrom = cacheEntry.reachabilityFrom?.get(sourceFlowNode.id);
+                            if (reachabilityFrom !== undefined) {
+                                return reachabilityFrom;
+                            }
                         }
                     }
                 }
@@ -1756,7 +1777,7 @@ export function getCodeFlowEngine(
 
                 if (curFlowNode.flags & FlowFlags.PreFinallyGate) {
                     const preFinallyFlowNode = curFlowNode as FlowPreFinallyGate;
-                    if (closedFinallyGateSet.has(preFinallyFlowNode.id)) {
+                    if (closedFinallyGateSet?.has(preFinallyFlowNode.id)) {
                         return cacheReachabilityResult(Reachability.UnreachableByAnalysis);
                     }
 
@@ -1766,6 +1787,9 @@ export function getCodeFlowEngine(
 
                 if (curFlowNode.flags & FlowFlags.PostFinally) {
                     const postFinallyFlowNode = curFlowNode as FlowPostFinally;
+                    if (!closedFinallyGateSet) {
+                        closedFinallyGateSet = new Set<number>();
+                    }
                     const wasGateClosed = closedFinallyGateSet.has(postFinallyFlowNode.preFinallyGate.id);
 
                     try {
