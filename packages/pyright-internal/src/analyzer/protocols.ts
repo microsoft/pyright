@@ -612,6 +612,7 @@ function setProtocolCompatibility(
     if (
         !isCompatible &&
         !isFastRejection &&
+        protocolAssignmentStack.length === 0 &&
         !isInstantiableClass(srcType) &&
         !entries.some(
             (entry) =>
