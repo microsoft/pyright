@@ -612,7 +612,6 @@ function setProtocolCompatibility(
     if (
         !isCompatible &&
         !isFastRejection &&
-        protocolAssignmentStack.length === 0 &&
         !isInstantiableClass(srcType) &&
         !entries.some(
             (entry) =>
@@ -626,9 +625,14 @@ function setProtocolCompatibility(
         // because unspecialized TypeVars can fail compatibility even when
         // concrete specializations (e.g. dict[str, str] -> SupportsKeys[str]
         // or BytesIO -> WriteBuffer[bytes]) succeed.
+        // Only test universal incompatibility for generic classes/protocols when
+        // not inside a nested protocol assignment check, because recursive
+        // member evaluation can return incomplete types and poison all
+        // specializations in the cache.
         const destTypeParams = ClassType.getTypeParams(destType);
         const srcTypeParams = ClassType.getTypeParams(srcType);
         if (
+            (protocolAssignmentStack.length === 0 || (destTypeParams.length === 0 && srcTypeParams.length === 0)) &&
             !destTypeParams.some((tp) => isTypeVarTuple(tp) || isParamSpec(tp)) &&
             !srcTypeParams.some((tp) => isTypeVarTuple(tp) || isParamSpec(tp))
         ) {
