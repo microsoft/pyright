@@ -377,11 +377,6 @@ export function createNamedTupleType(
         fileInfo.executionEnvironment.pythonVersion
     );
 
-    const lenType = FunctionType.createSynthesizedInstance('__len__');
-    lenType.shared.declaredReturnType = evaluator.getBuiltInObject(errorNode, 'int');
-    FunctionType.addParam(lenType, selfParam);
-    classFields.set('__len__', Symbol.createWithType(SymbolFlags.ClassMember, lenType));
-
     if (addGenericGetAttribute) {
         const getAttribType = FunctionType.createSynthesizedInstance('__getattribute__');
         getAttribType.shared.declaredReturnType = AnyType.create();

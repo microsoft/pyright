@@ -13,7 +13,6 @@ import {
     combineTypes,
     EnumLiteral,
     findSubtype,
-    FunctionType,
     getInferredTupleLiteralBase,
     isClass,
     isClassInstance,
@@ -121,19 +120,8 @@ export function createEvaluatorNarrowing(context: Context) {
                     !lookUpObjectMember(type, '__bool__', MemberAccessFlags.SkipInstanceMembers)
                 ) {
                     const lenMethod = lookUpObjectMember(type, '__len__', MemberAccessFlags.SkipInstanceMembers);
-                    if (lenMethod && isClass(lenMethod.classType)) {
-                        const lenMethodType = getTypeOfMember(lenMethod);
-
-                        // Namedtuple classes get a synthesized __len__, but use tuple's at runtime.
-                        // TODO: Remove the synthesized method check once namedtuple classes no longer get one.
-                        if (
-                            isTupleClass(lenMethod.classType) ||
-                            (isFunction(lenMethodType) && FunctionType.isSynthesizedMethod(lenMethodType))
-                        ) {
-                            return (
-                                isUnboundedTupleClass(tupleBaseClass) || tupleBaseClass.priv.tupleTypeArgs.length === 0
-                            );
-                        }
+                    if (lenMethod && isClass(lenMethod.classType) && isTupleClass(lenMethod.classType)) {
+                        return isUnboundedTupleClass(tupleBaseClass) || tupleBaseClass.priv.tupleTypeArgs.length === 0;
                     }
                 }
 
