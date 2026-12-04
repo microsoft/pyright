@@ -3731,12 +3731,14 @@ export class TypeVarTransformer {
         }
         recursionCount++;
 
-        type = this.transformGenericTypeAlias(type, recursionCount);
+        if (type.props !== undefined) {
+            type = this.transformGenericTypeAlias(type, recursionCount);
 
-        // If the type is conditioned on a type variable, see if the condition
-        // still applies.
-        if (type.props?.condition) {
-            type = this.transformConditionalType(type, recursionCount);
+            // If the type is conditioned on a type variable, see if the condition
+            // still applies.
+            if (type.props?.condition) {
+                type = this.transformConditionalType(type, recursionCount);
+            }
         }
 
         // Shortcut the operation if possible.
@@ -3920,7 +3922,7 @@ export class TypeVarTransformer {
     }
 
     canSkipTransform(type: Type): boolean {
-        return !requiresSpecialization(type);
+        return type.cached?.requiresSpecialization === false || !requiresSpecialization(type);
     }
 
     transformTypeVar(typeVar: TypeVarType, recursionCount: number): Type | undefined {
