@@ -927,6 +927,8 @@ export interface TypeEvaluator {
         options?: SpeculativeModeOptions
     ) => T;
     isSpeculativeModeInUse: (node: ParseNode | undefined) => boolean;
+    isDiagDeferred: () => boolean;
+    runWithDeferredDiag: <T>(callback: () => T) => T;
     setTypeResultForNode: (node: ParseNode, typeResult: TypeResult, flags?: EvalFlags) => void;
 
     getMaxCodeComplexity: () => number;

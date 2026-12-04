@@ -1341,12 +1341,14 @@ export function createTypeEvaluator(
                 // Check without a DiagnosticAddendum first so the common passing case
                 // avoids formatting diagnostic strings.
                 if (
-                    !assignType(
-                        inferenceContext.expectedType,
-                        typeResult.type,
-                        /* diag */ undefined,
-                        /* constraints */ undefined,
-                        AssignTypeFlags.Default
+                    !runWithDeferredDiag(() =>
+                        assignType(
+                            inferenceContext.expectedType,
+                            typeResult.type,
+                            /* diag */ undefined,
+                            /* constraints */ undefined,
+                            AssignTypeFlags.Default
+                        )
                     )
                 ) {
                     // Set the typeErrors to true, but first make a copy of the
@@ -10699,16 +10701,6 @@ export function createTypeEvaluator(
 
         const condition = argType.props?.condition;
 
-        // Mismatching parameter types are common in untyped code; avoid building
-        // diagnostic addendums when the diagnostic is disabled, speculative, or
-        // superseded by an expected-type diagnostic.
-        const shouldReportArgError =
-            !options?.skipReportError &&
-            !isTypeIncomplete &&
-            !canSkipDiagnosticForNode(argParam.errorNode) &&
-            nodeInfo.getFileInfo(argParam.errorNode).diagnosticRuleSet.reportArgumentType !== 'none';
-        let diag = shouldReportArgError && !expectedTypeDiag ? new DiagnosticAddendum() : undefined;
-
         if (isParamSpec(argParam.paramType)) {
             // Handle the case where we're assigning a *args or **kwargs argument
             // to a *P.args or **P.kwargs parameter.
@@ -10733,7 +10725,16 @@ export function createTypeEvaluator(
             assignTypeFlags |= AssignTypeFlags.ArgAssignmentFirstPass;
         }
 
-        if (!assignType(argParam.paramType, argType, diag?.createAddendum(), constraints, assignTypeFlags)) {
+        // Check without building a DiagnosticAddendum first so the common passing
+        // case and disabled/speculative checks avoid formatting diagnostic strings.
+        const preAssignConstraints = options?.skipReportError ? undefined : constraints.clone();
+        const isArgAssignable = options?.skipReportError
+            ? assignType(argParam.paramType, argType, /* diag */ undefined, constraints, assignTypeFlags)
+            : runWithDeferredDiag(() =>
+                  assignType(argParam.paramType, argType, /* diag */ undefined, constraints, assignTypeFlags)
+              );
+
+        if (!isArgAssignable) {
             if (!options?.skipReportError) {
                 // Mismatching parameter types are common in untyped code; don't bother spending time
                 // printing types if the diagnostic is disabled.
@@ -10743,6 +10744,17 @@ export function createTypeEvaluator(
                     !canSkipDiagnosticForNode(argParam.errorNode) &&
                     !isTypeIncomplete
                 ) {
+                    let diag = expectedTypeDiag;
+                    if (!diag) {
+                        diag = new DiagnosticAddendum();
+                        assignType(
+                            argParam.paramType,
+                            argType,
+                            diag.createAddendum(),
+                            preAssignConstraints,
+                            assignTypeFlags
+                        );
+                    }
                     const argTypeText = printType(argType);
                     const paramTypeText = printType(argParam.paramType);
 
@@ -10777,18 +10789,11 @@ export function createTypeEvaluator(
                         }
                     }
 
-                    // If we have an expected type diagnostic addendum, use that
-                    // instead of the local diagnostic addendum because it will
-                    // be more informative.
-                    if (expectedTypeDiag) {
-                        diag = expectedTypeDiag;
-                    }
-
                     addDiagnostic(
                         DiagnosticRule.reportArgumentType,
-                        message + diag?.getString(),
+                        message + diag.getString(),
                         argParam.errorNode,
-                        diag?.getEffectiveTextRange() ?? argParam.errorNode
+                        diag.getEffectiveTextRange() ?? argParam.errorNode
                     );
                 }
             }
@@ -15872,6 +15877,21 @@ export function createTypeEvaluator(
         return speculativeTypeTracker.isSpeculative(node);
     }
 
+    let deferredDiagDepth = 0;
+
+    function isDiagDeferred() {
+        return deferredDiagDepth > 0;
+    }
+
+    function runWithDeferredDiag<T>(callback: () => T): T {
+        deferredDiagDepth++;
+        try {
+            return callback();
+        } finally {
+            deferredDiagDepth--;
+        }
+    }
+
     function getDeclarationFromKeywordParam(type: FunctionType, paramName: string): Declaration | undefined {
         return memberResolution.getDeclarationFromKeywordParam(type, paramName);
     }
@@ -19100,6 +19120,8 @@ export function createTypeEvaluator(
         disposeEvaluator,
         useSpeculativeMode,
         isSpeculativeModeInUse,
+        isDiagDeferred,
+        runWithDeferredDiag,
         setTypeResultForNode,
         getMaxCodeComplexity,
         checkForCancellation,

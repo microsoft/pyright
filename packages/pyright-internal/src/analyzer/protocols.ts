@@ -22,7 +22,6 @@ import { Symbol } from './symbol';
 import { getLastTypedDeclarationForSymbol, isEffectivelyClassVar } from './symbolUtils';
 import { AssignTypeFlags, TypeEvaluator } from './typeEvaluatorTypes';
 import {
-    AnyType,
     ClassType,
     combineTypes,
     FunctionParam,
@@ -268,7 +267,7 @@ export function assignClassToProtocol(
         // any detailed diagnostic information or we've already exceeded the
         // depth of diagnostic information that will be displayed, we can
         // return false immediately.
-        if (!diag || diag.getNestLevel() > defaultMaxDiagnosticDepth) {
+        if ((!diag && !evaluator.isDiagDeferred()) || (diag && diag.getNestLevel() > defaultMaxDiagnosticDepth)) {
             return false;
         }
     }
@@ -562,7 +561,7 @@ function getProtocolCompatibility(
         }
 
         if (entry.srcType === undefined) {
-            if (!isInstantiableClass(srcType) && ClassType.isSameGenericClass(entry.destType, destType)) {
+            if (ClassType.isSameGenericClass(entry.destType, destType)) {
                 return entry;
             }
 
@@ -612,7 +611,6 @@ function setProtocolCompatibility(
     if (
         !isCompatible &&
         !isFastRejection &&
-        !isInstantiableClass(srcType) &&
         !entries.some(
             (entry) =>
                 !entry.isFastRejection &&
@@ -621,58 +619,31 @@ function setProtocolCompatibility(
         )
     ) {
         // Type parameter defaults don't make a class nongeneric. Replace all
-        // specializations with Any before testing for universal incompatibility,
-        // because unspecialized TypeVars can fail compatibility even when
-        // concrete specializations (e.g. dict[str, str] -> SupportsKeys[str]
-        // or BytesIO -> WriteBuffer[bytes]) succeed.
-        // Only test universal incompatibility for generic classes/protocols when
-        // not inside a nested protocol assignment check, because recursive
-        // member evaluation can return incomplete types and poison all
-        // specializations in the cache.
-        const destTypeParams = ClassType.getTypeParams(destType);
-        const srcTypeParams = ClassType.getTypeParams(srcType);
-        if (
-            (protocolAssignmentStack.length === 0 || (destTypeParams.length === 0 && srcTypeParams.length === 0)) &&
-            !destTypeParams.some((tp) => isTypeVarTuple(tp) || isParamSpec(tp)) &&
-            !srcTypeParams.some((tp) => isTypeVarTuple(tp) || isParamSpec(tp))
-        ) {
-            const genericDestType =
-                destTypeParams.length > 0
-                    ? ClassType.specialize(
-                          destType,
-                          destTypeParams.map(() => AnyType.create())
-                      )
-                    : destType;
-            const genericSrcType =
-                srcTypeParams.length > 0
-                    ? ClassType.specialize(
-                          srcType,
-                          srcTypeParams.map(() => AnyType.create())
-                      )
-                    : srcType;
-            const checkState: ProtocolCompatibilityCheckState = {
-                isOverloadedTypeBindingFailure: false,
-                isFastRejection: false,
-                isUniversalCompatibilityCheck: true,
-            };
+        // specializations before testing for universal incompatibility.
+        const genericDestType = selfSpecializeClass(destType, { overrideTypeArgs: true });
+        const genericSrcType = selfSpecializeClass(srcType, { overrideTypeArgs: true });
+        const checkState: ProtocolCompatibilityCheckState = {
+            isOverloadedTypeBindingFailure: false,
+            isFastRejection: false,
+            isUniversalCompatibilityCheck: true,
+        };
 
-            // An overload can use its "self" annotation to filter by specialization,
-            // so a generic binding failure doesn't prove universal incompatibility.
-            if (
-                !assignToProtocolInternal(
-                    evaluator,
-                    genericDestType,
-                    genericSrcType,
-                    /* diag */ undefined,
-                    /* constraints */ undefined,
-                    flags,
-                    recursionCount,
-                    checkState
-                ) &&
-                !checkState.isOverloadedTypeBindingFailure
-            ) {
-                isAlwaysIncompatible = true;
-            }
+        // An overload can use its "self" annotation to filter by specialization,
+        // so a generic binding failure doesn't prove universal incompatibility.
+        if (
+            !assignToProtocolInternal(
+                evaluator,
+                genericDestType,
+                genericSrcType,
+                /* diag */ undefined,
+                /* constraints */ undefined,
+                flags,
+                recursionCount,
+                checkState
+            ) &&
+            !checkState.isOverloadedTypeBindingFailure
+        ) {
+            isAlwaysIncompatible = true;
         }
     }
 
@@ -793,7 +764,7 @@ function assignToProtocolInternal(
 
     if (
         !checkState?.isUniversalCompatibilityCheck &&
-        (!diag || evaluator.isSpeculativeModeInUse(/* node */ undefined))
+        ((!diag && !evaluator.isDiagDeferred()) || evaluator.isSpeculativeModeInUse(/* node */ undefined))
     ) {
         const mismatchedMember = tryFastRejectSequenceProtocol(
             evaluator,

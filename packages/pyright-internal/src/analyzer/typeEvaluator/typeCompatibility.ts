@@ -872,113 +872,133 @@ export function createTypeCompatibility(context: Context) {
         // union matching frequently fails on earlier subtypes before succeeding
         // on a later subtype.
         let foundMatch = false;
+        let shouldCheckConstrainedSrc = false;
 
-        // Does the union contain any type variables that need to be solved?
-        // If so, we need to use a slower path.
-        if (!requiresSpecialization(destType)) {
-            for (const subtype of destType.priv.subtypes) {
-                if (assignType(subtype, srcType, /* diag */ undefined, constraints, flags, recursionCount)) {
-                    foundMatch = true;
-                    break;
+        const runMatchPass = () => {
+            // Does the union contain any type variables that need to be solved?
+            // If so, we need to use a slower path.
+            if (!requiresSpecialization(destType)) {
+                for (const subtype of destType.priv.subtypes) {
+                    if (assignType(subtype, srcType, /* diag */ undefined, constraints, flags, recursionCount)) {
+                        foundMatch = true;
+                        break;
+                    }
                 }
-            }
-        } else {
-            // Run through all subtypes in the union. Don't stop at the first
-            // match we find because we may need to match TypeVars in other
-            // subtypes. We special-case "None" so we can handle Optional[T]
-            // without matching the None to the type var.
-            if (isNoneInstance(srcType) && isOptionalType(destType)) {
-                foundMatch = true;
             } else {
-                let bestConstraints: ConstraintTracker | undefined;
-                let bestConstraintsScore: number | undefined;
-                let nakedTypeVarMatches = 0;
+                // Run through all subtypes in the union. Don't stop at the first
+                // match we find because we may need to match TypeVars in other
+                // subtypes. We special-case "None" so we can handle Optional[T]
+                // without matching the None to the type var.
+                if (isNoneInstance(srcType) && isOptionalType(destType)) {
+                    foundMatch = true;
+                } else {
+                    let bestConstraints: ConstraintTracker | undefined;
+                    let bestConstraintsScore: number | undefined;
+                    let nakedTypeVarMatches = 0;
 
-                // If the srcType is a literal, try to use the fast-path lookup
-                // in case the destType is a union with hundreds of literals.
-                if (
-                    isClassInstance(srcType) &&
-                    isLiteralType(srcType) &&
-                    UnionType.containsType(
+                    // If the srcType is a literal, try to use the fast-path lookup
+                    // in case the destType is a union with hundreds of literals.
+                    if (
+                        isClassInstance(srcType) &&
+                        isLiteralType(srcType) &&
+                        UnionType.containsType(
+                            destType,
+                            srcType,
+                            /* options */ undefined,
+                            /* exclusionSet */ undefined,
+                            recursionCount
+                        )
+                    ) {
+                        foundMatch = true;
+                        return;
+                    }
+
+                    doForEachSubtype(
                         destType,
-                        srcType,
-                        /* options */ undefined,
-                        /* exclusionSet */ undefined,
-                        recursionCount
-                    )
-                ) {
-                    return true;
-                }
+                        (subtype) => {
+                            // Make a temporary clone of the constraints. We don't want to modify
+                            // the original constraints until we find the "optimal" typeVar mapping.
+                            const constraintsClone = constraints?.clone();
+                            if (
+                                assignType(
+                                    subtype,
+                                    srcType,
+                                    /* diag */ undefined,
+                                    constraintsClone,
+                                    flags,
+                                    recursionCount
+                                )
+                            ) {
+                                foundMatch = true;
+                                if (constraintsClone) {
+                                    // Ask the constraints to compute a "score" for the current
+                                    // contents of the table.
+                                    let constraintsScore = constraintsClone.getScore();
 
-                doForEachSubtype(
-                    destType,
-                    (subtype) => {
-                        // Make a temporary clone of the constraints. We don't want to modify
-                        // the original constraints until we find the "optimal" typeVar mapping.
-                        const constraintsClone = constraints?.clone();
-                        if (
-                            assignType(subtype, srcType, /* diag */ undefined, constraintsClone, flags, recursionCount)
-                        ) {
-                            foundMatch = true;
-                            if (constraintsClone) {
-                                // Ask the constraints to compute a "score" for the current
-                                // contents of the table.
-                                let constraintsScore = constraintsClone.getScore();
+                                    if (isTypeVar(subtype)) {
+                                        if (!constraints?.getMainConstraintSet().getTypeVar(subtype)) {
+                                            nakedTypeVarMatches++;
 
-                                if (isTypeVar(subtype)) {
-                                    if (!constraints?.getMainConstraintSet().getTypeVar(subtype)) {
-                                        nakedTypeVarMatches++;
+                                            // Handicap the solution slightly so another type var with
+                                            // existing constraints will be preferred.
+                                            constraintsScore += 0.001;
+                                        }
+                                    }
 
-                                        // Handicap the solution slightly so another type var with
-                                        // existing constraints will be preferred.
-                                        constraintsScore += 0.001;
+                                    // If the type matches exactly, prefer it over other types.
+                                    if (isTypeSame(subtype, stripLiteralValue(srcType))) {
+                                        constraintsScore = Number.POSITIVE_INFINITY;
+                                    }
+
+                                    if (
+                                        bestConstraintsScore === undefined ||
+                                        bestConstraintsScore <= constraintsScore
+                                    ) {
+                                        // We found a typeVar mapping with a higher score than before.
+                                        bestConstraintsScore = constraintsScore;
+                                        bestConstraints = constraintsClone;
                                     }
                                 }
-
-                                // If the type matches exactly, prefer it over other types.
-                                if (isTypeSame(subtype, stripLiteralValue(srcType))) {
-                                    constraintsScore = Number.POSITIVE_INFINITY;
-                                }
-
-                                if (bestConstraintsScore === undefined || bestConstraintsScore <= constraintsScore) {
-                                    // We found a typeVar mapping with a higher score than before.
-                                    bestConstraintsScore = constraintsScore;
-                                    bestConstraints = constraintsClone;
-                                }
                             }
-                        }
-                    },
-                    /* sortSubtypes */ true
-                );
+                        },
+                        /* sortSubtypes */ true
+                    );
 
-                // If we saw more than one "naked" type vars that have no
-                // previous constraints recorded, it's dangerous for us to
-                // assign a value to any of these type vars at this time.
-                // Typically, they will receive some constraints via some
-                // later argument assignment.
-                if (nakedTypeVarMatches > 1 && (flags & AssignTypeFlags.ArgAssignmentFirstPass) !== 0) {
-                    bestConstraints = undefined;
-                }
+                    // If we saw more than one "naked" type vars that have no
+                    // previous constraints recorded, it's dangerous for us to
+                    // assign a value to any of these type vars at this time.
+                    // Typically, they will receive some constraints via some
+                    // later argument assignment.
+                    if (nakedTypeVarMatches > 1 && (flags & AssignTypeFlags.ArgAssignmentFirstPass) !== 0) {
+                        bestConstraints = undefined;
+                    }
 
-                // If we found a winning type var mapping, copy it back to constraints.
-                if (constraints && bestConstraints) {
-                    constraints.copyFromClone(bestConstraints);
+                    // If we found a winning type var mapping, copy it back to constraints.
+                    if (constraints && bestConstraints) {
+                        constraints.copyFromClone(bestConstraints);
+                    }
                 }
             }
-        }
 
-        // If the source is a constrained TypeVar, see if we can assign all of the
-        // constraints to the union.
-        const shouldCheckConstrainedSrc = !foundMatch && isTypeVar(srcType) && TypeVarType.hasConstraints(srcType);
-        if (shouldCheckConstrainedSrc) {
-            foundMatch = assignType(
-                destType,
-                makeTopLevelTypeVarsConcrete(srcType),
-                /* diag */ undefined,
-                constraints,
-                flags,
-                recursionCount
-            );
+            // If the source is a constrained TypeVar, see if we can assign all of the
+            // constraints to the union.
+            shouldCheckConstrainedSrc = !foundMatch && isTypeVar(srcType) && TypeVarType.hasConstraints(srcType);
+            if (shouldCheckConstrainedSrc) {
+                foundMatch = assignType(
+                    destType,
+                    makeTopLevelTypeVarsConcrete(srcType),
+                    /* diag */ undefined,
+                    constraints,
+                    flags,
+                    recursionCount
+                );
+            }
+        };
+
+        if (diag) {
+            evaluatorInterface.runWithDeferredDiag(runMatchPass);
+        } else {
+            runMatchPass();
         }
 
         if (!foundMatch) {
