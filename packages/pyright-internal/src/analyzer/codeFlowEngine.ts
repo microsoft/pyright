@@ -1528,7 +1528,7 @@ export function getCodeFlowEngine(
         sourceFlowNode?: FlowNode,
         ignoreNoReturn = false
     ): Reachability {
-        if (!ignoreNoReturn && !enablePrintControlFlowGraph) {
+        if (!enablePrintControlFlowGraph) {
             const cacheEntry = reachabilityCache.get(flowNode.id);
             if (cacheEntry !== undefined) {
                 if (!sourceFlowNode) {
@@ -1552,9 +1552,9 @@ export function getCodeFlowEngine(
         }
 
         function cacheReachabilityResult(reachability: Reachability): Reachability {
-            // If there is a finally gate set or NoReturn calls are being ignored,
-            // we will not cache the results because this can affect the reachability.
-            if ((closedFinallyGateSet && closedFinallyGateSet.size > 0) || ignoreNoReturn) {
+            // If there is a finally gate set, we will not cache the results
+            // because this can affect the reachability.
+            if (closedFinallyGateSet && closedFinallyGateSet.size > 0) {
                 return reachability;
             }
 
@@ -1588,7 +1588,7 @@ export function getCodeFlowEngine(
 
             while (true) {
                 // See if we've already cached this result.
-                if ((!closedFinallyGateSet || closedFinallyGateSet.size === 0) && !ignoreNoReturn) {
+                if (!closedFinallyGateSet || closedFinallyGateSet.size === 0) {
                     const cacheEntry = reachabilityCache.get(flowNode.id);
                     if (cacheEntry !== undefined) {
                         if (!sourceFlowNode) {
