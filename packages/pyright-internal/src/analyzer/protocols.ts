@@ -558,7 +558,6 @@ function getProtocolCompatibility(
         return undefined;
     }
 
-    const hasConstraints = constraints !== undefined;
     const destTypeFlags = destType.flags & TypeFlags.TypeCompatibilityMask;
     const srcTypeFlags = srcType.flags & TypeFlags.TypeCompatibilityMask;
     const destIsTypeArgExplicit = !!destType.priv.isTypeArgExplicit;
@@ -567,7 +566,7 @@ function getProtocolCompatibility(
     const srcTupleLen = srcType.priv.tupleTypeArgs?.length ?? 0;
     const srcHasLiteral = srcType.priv.literalValue !== undefined;
 
-    for (let i = entries.length - 1; i >= 0; i--) {
+    for (let i = 0; i < entries.length; i++) {
         const entry = entries[i];
         if (entry.flags !== flags) {
             continue;
@@ -579,10 +578,6 @@ function getProtocolCompatibility(
                 return entry;
             }
 
-            continue;
-        }
-
-        if ((entry.preConstraints !== undefined) !== hasConstraints) {
             continue;
         }
 
@@ -613,12 +608,6 @@ function getProtocolCompatibility(
             (entrySrcType === srcType || isTypeSame(entrySrcType, srcType, protocolCompatibilitySameOptions)) &&
             isConstraintTrackerSame(constraints, entry.preConstraints)
         ) {
-            // Keep hot entries near the end so subsequent backward scans hit immediately.
-            const lastIndex = entries.length - 1;
-            if (i !== lastIndex) {
-                entries[i] = entries[lastIndex];
-                entries[lastIndex] = entry;
-            }
             return entry;
         }
     }
