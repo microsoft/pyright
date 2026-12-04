@@ -1589,7 +1589,7 @@ export function getCodeFlowEngine(
             while (true) {
                 // See if we've already cached this result.
                 if ((!closedFinallyGateSet || closedFinallyGateSet.size === 0) && !ignoreNoReturn) {
-                    const cacheEntry = reachabilityCache.get(curFlowNode.id);
+                    const cacheEntry = reachabilityCache.get(flowNode.id);
                     if (cacheEntry !== undefined) {
                         if (!sourceFlowNode) {
                             if (cacheEntry.reachability !== undefined) {
