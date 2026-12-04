@@ -317,7 +317,8 @@ export class SpeculativeTypeTracker {
         ) {
             for (const entry of entries) {
                 if (
-                    (entry.isContextIndependent || contextualTypeCacheEntryMatches(entry, expectedType)) &&
+                    ((entry.isContextIndependent && expectedType !== undefined) ||
+                        contextualTypeCacheEntryMatches(entry, expectedType)) &&
                     this._dependentTypesMatch(entry)
                 ) {
                     return entry;

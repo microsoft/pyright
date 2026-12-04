@@ -1255,99 +1255,135 @@ export function createTypeEvaluator(
         const specCacheEntry = useTypeFormCache
             ? undefined
             : speculativeTypeTracker.getSpeculativeType(node, inferenceContext?.expectedType);
+        let typeResult: TypeResult | undefined;
+        let usedContextIndependentSpecCache = false;
         if (specCacheEntry) {
             if (
                 !specCacheEntry.typeResult.isIncomplete ||
                 specCacheEntry.incompleteGenerationCount === incompleteGenCount
             ) {
-                if (printExpressionTypes) {
-                    console.log(
-                        `${getPrintExpressionTypesSpaces()}${ParseTreeUtils.printExpression(node)} (${getLineNum(
-                            node
-                        )}): Speculative ${printType(specCacheEntry.typeResult.type)}`
-                    );
+                if (!specCacheEntry.isContextIndependent) {
+                    if (printExpressionTypes) {
+                        console.log(
+                            `${getPrintExpressionTypesSpaces()}${ParseTreeUtils.printExpression(node)} (${getLineNum(
+                                node
+                            )}): Speculative ${printType(specCacheEntry.typeResult.type)}`
+                        );
+                    }
+
+                    return specCacheEntry.typeResult;
                 }
 
-                return specCacheEntry.typeResult;
+                // For context-independent speculative cache hits, skip re-evaluating
+                // the expression core, but still run post-evaluation checks
+                // (TypeForm conversion, unique signature tracking, expected-type
+                // assignability) for the caller's inferenceContext.
+                typeResult = { ...specCacheEntry.typeResult };
+                usedContextIndependentSpecCache = true;
             }
         }
 
-        if (printExpressionTypes) {
-            console.log(
-                `${getPrintExpressionTypesSpaces()}${ParseTreeUtils.printExpression(node)} (${getLineNum(node)}): Pre`
+        if (!typeResult) {
+            if (printExpressionTypes) {
+                console.log(
+                    `${getPrintExpressionTypesSpaces()}${ParseTreeUtils.printExpression(node)} (${getLineNum(
+                        node
+                    )}): Pre`
+                );
+                printExpressionSpaceCount++;
+            }
+
+            // This is a frequently-called routine, so it's a good place to call
+            // the cancellation check. If the operation is canceled, an exception
+            // will be thrown at this point.
+            checkForCancellation();
+
+            // If we haven't already fetched some core type definitions from the
+            // typeshed stubs, do so here. It would be better to fetch this when it's
+            // needed in assignType, but we don't have access to the parse tree
+            // at that point.
+            initializePrefetchedTypes(node);
+
+            let inferenceContextRead = false;
+            const canTrackInferenceContext =
+                !useTypeFormCache && inferenceContext !== undefined && isSpeculativeModeInUse(node);
+            const evalInferenceContext = canTrackInferenceContext
+                ? {
+                      get expectedType() {
+                          inferenceContextRead = true;
+                          return inferenceContext.expectedType;
+                      },
+                      set expectedType(value: Type) {
+                          inferenceContextRead = true;
+                          inferenceContext.expectedType = value;
+                      },
+                      get isTypeIncomplete() {
+                          inferenceContextRead = true;
+                          return inferenceContext.isTypeIncomplete;
+                      },
+                      set isTypeIncomplete(value: boolean | undefined) {
+                          inferenceContextRead = true;
+                          inferenceContext.isTypeIncomplete = value;
+                      },
+                      get returnTypeOverride() {
+                          inferenceContextRead = true;
+                          return inferenceContext.returnTypeOverride;
+                      },
+                      set returnTypeOverride(value: Type | undefined) {
+                          inferenceContextRead = true;
+                          inferenceContext.returnTypeOverride = value;
+                      },
+                  }
+                : inferenceContext;
+
+            typeResult = getTypeOfExpressionCore(node, flags, evalInferenceContext);
+            if (evaluatorOptions.experimentalOverloadResult?.hasPendingActivation) {
+                finishOverloadActivation();
+            }
+            if (operationRouter) {
+                typeResult = operationRouter.project(node, typeResult);
+            }
+
+            // Should we disable type promotions for bytes?
+            if (
+                isInstantiableClass(typeResult.type) &&
+                typeResult.type.priv.includePromotions &&
+                !typeResult.type.priv.includeSubclasses &&
+                ClassType.isBuiltIn(typeResult.type, 'bytes')
+            ) {
+                if (nodeInfo.getFileInfo(node).diagnosticRuleSet.disableBytesTypePromotions) {
+                    typeResult = {
+                        ...typeResult,
+                        type: ClassType.cloneRemoveTypePromotions(typeResult.type),
+                    };
+                }
+            }
+
+            if (inferenceContext) {
+                // Handle TypeForm assignments.
+                const convertedType = convertToTypeFormType(inferenceContext.expectedType, typeResult.type);
+                if (convertedType !== typeResult.type) {
+                    inferenceContextRead = true;
+                    typeResult.type = convertedType;
+                }
+            }
+
+            // Don't allow speculative caching for assignment expressions because
+            // the target name node won't have a corresponding type cached speculatively.
+            const allowSpeculativeCaching = node.nodeType !== ParseNodeType.AssignmentExpression;
+
+            writeTypeCache(
+                node,
+                typeResult,
+                flags,
+                inferenceContext,
+                allowSpeculativeCaching,
+                canTrackInferenceContext && !inferenceContextRead
             );
-            printExpressionSpaceCount++;
-        }
-
-        // This is a frequently-called routine, so it's a good place to call
-        // the cancellation check. If the operation is canceled, an exception
-        // will be thrown at this point.
-        checkForCancellation();
-
-        // If we haven't already fetched some core type definitions from the
-        // typeshed stubs, do so here. It would be better to fetch this when it's
-        // needed in assignType, but we don't have access to the parse tree
-        // at that point.
-        initializePrefetchedTypes(node);
-
-        let inferenceContextRead = false;
-        const canTrackInferenceContext =
-            !useTypeFormCache && inferenceContext !== undefined && isSpeculativeModeInUse(node);
-        const evalInferenceContext = canTrackInferenceContext
-            ? {
-                  get expectedType() {
-                      inferenceContextRead = true;
-                      return inferenceContext.expectedType;
-                  },
-                  set expectedType(value: Type) {
-                      inferenceContextRead = true;
-                      inferenceContext.expectedType = value;
-                  },
-                  isTypeIncomplete: inferenceContext.isTypeIncomplete,
-                  returnTypeOverride: inferenceContext.returnTypeOverride,
-              }
-            : inferenceContext;
-
-        let typeResult = getTypeOfExpressionCore(node, flags, evalInferenceContext);
-        if (evaluatorOptions.experimentalOverloadResult?.hasPendingActivation) {
-            finishOverloadActivation();
-        }
-        if (operationRouter) {
-            typeResult = operationRouter.project(node, typeResult);
-        }
-
-        // Should we disable type promotions for bytes?
-        if (
-            isInstantiableClass(typeResult.type) &&
-            typeResult.type.priv.includePromotions &&
-            !typeResult.type.priv.includeSubclasses &&
-            ClassType.isBuiltIn(typeResult.type, 'bytes')
-        ) {
-            if (nodeInfo.getFileInfo(node).diagnosticRuleSet.disableBytesTypePromotions) {
-                typeResult = {
-                    ...typeResult,
-                    type: ClassType.cloneRemoveTypePromotions(typeResult.type),
-                };
-            }
-        }
-
-        if (inferenceContext) {
-            // Handle TypeForm assignments.
+        } else if (inferenceContext) {
+            // Handle TypeForm assignments for context-independent speculative cache hits.
             typeResult.type = convertToTypeFormType(inferenceContext.expectedType, typeResult.type);
         }
-
-        // Don't allow speculative caching for assignment expressions because
-        // the target name node won't have a corresponding type cached speculatively.
-        const allowSpeculativeCaching = node.nodeType !== ParseNodeType.AssignmentExpression;
-
-        writeTypeCache(
-            node,
-            typeResult,
-            flags,
-            inferenceContext,
-            allowSpeculativeCaching,
-            canTrackInferenceContext && !inferenceContextRead
-        );
 
         if (node.nodeType === ParseNodeType.Name || node.nodeType === ParseNodeType.MemberAccess) {
             // If this is a generic function and there is a signature tracker,
@@ -1395,12 +1431,20 @@ export function createTypeEvaluator(
         }
 
         if (printExpressionTypes) {
-            printExpressionSpaceCount--;
-            console.log(
-                `${getPrintExpressionTypesSpaces()}${ParseTreeUtils.printExpression(node)} (${getLineNum(
-                    node
-                )}): Post ${printType(typeResult.type)}${typeResult.isIncomplete ? ' Incomplete' : ''}`
-            );
+            if (usedContextIndependentSpecCache) {
+                console.log(
+                    `${getPrintExpressionTypesSpaces()}${ParseTreeUtils.printExpression(node)} (${getLineNum(
+                        node
+                    )}): Speculative ${printType(typeResult.type)}`
+                );
+            } else {
+                printExpressionSpaceCount--;
+                console.log(
+                    `${getPrintExpressionTypesSpaces()}${ParseTreeUtils.printExpression(node)} (${getLineNum(
+                        node
+                    )}): Post ${printType(typeResult.type)}${typeResult.isIncomplete ? ' Incomplete' : ''}`
+                );
+            }
         }
 
         return typeResult;
