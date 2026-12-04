@@ -799,8 +799,9 @@ export function createTypeEvaluator(
                     node,
                     typeResult,
                     incompleteGenCount,
-                    isSpeculativeContextIndependent ? undefined : inferenceContext?.expectedType,
-                    isSpeculativeContextIndependent
+                    inferenceContext?.expectedType,
+                    isSpeculativeContextIndependent,
+                    flags
                 );
             }
         }
@@ -1255,30 +1256,41 @@ export function createTypeEvaluator(
         const specCacheEntry = useTypeFormCache
             ? undefined
             : speculativeTypeTracker.getSpeculativeType(node, inferenceContext?.expectedType);
-        let typeResult: TypeResult | undefined;
-        let usedContextIndependentSpecCache = false;
         if (specCacheEntry) {
             if (
                 !specCacheEntry.typeResult.isIncomplete ||
                 specCacheEntry.incompleteGenerationCount === incompleteGenCount
             ) {
-                if (!specCacheEntry.isContextIndependent) {
-                    if (printExpressionTypes) {
-                        console.log(
-                            `${getPrintExpressionTypesSpaces()}${ParseTreeUtils.printExpression(node)} (${getLineNum(
-                                node
-                            )}): Speculative ${printType(specCacheEntry.typeResult.type)}`
-                        );
-                    }
-
-                    return specCacheEntry.typeResult;
+                if (printExpressionTypes) {
+                    console.log(
+                        `${getPrintExpressionTypesSpaces()}${ParseTreeUtils.printExpression(node)} (${getLineNum(
+                            node
+                        )}): Speculative ${printType(specCacheEntry.typeResult.type)}`
+                    );
                 }
 
-                // For context-independent speculative cache hits, skip re-evaluating
-                // the expression core, but still run post-evaluation checks
-                // (TypeForm conversion, unique signature tracking, expected-type
-                // assignability) for the caller's inferenceContext.
-                typeResult = { ...specCacheEntry.typeResult };
+                return specCacheEntry.typeResult;
+            }
+        }
+
+        let typeResult: TypeResult | undefined;
+        let usedContextIndependentSpecCache = false;
+        if (!useTypeFormCache && inferenceContext) {
+            const contextIndependentSpecEntry = speculativeTypeTracker.getContextIndependentSpeculativeType(
+                node,
+                inferenceContext.expectedType,
+                flags
+            );
+            if (
+                contextIndependentSpecEntry &&
+                (!contextIndependentSpecEntry.typeResult.isIncomplete ||
+                    contextIndependentSpecEntry.incompleteGenerationCount === incompleteGenCount)
+            ) {
+                // For context-independent speculative cache hits with a different
+                // expectedType, skip re-evaluating the expression core, but still
+                // run post-evaluation checks (TypeForm conversion, unique signature
+                // tracking, expected-type assignability) for the caller's context.
+                typeResult = { ...contextIndependentSpecEntry.typeResult };
                 usedContextIndependentSpecCache = true;
             }
         }
@@ -10473,7 +10485,11 @@ export function createTypeEvaluator(
             matchResults,
             constraints ?? new ConstraintTracker(),
             skipUnknownArgCheck,
-            inferenceContext
+            makeInferenceContext(
+                inferenceContext?.expectedType,
+                inferenceContext?.isTypeIncomplete,
+                inferenceContext?.returnTypeOverride
+            )
         );
     }
 
