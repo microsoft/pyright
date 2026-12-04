@@ -15,6 +15,7 @@ import {
     ArgCategory,
     DictionaryEntryNode,
     ExpressionNode,
+    ListNode,
     NameNode,
     NumberNode,
     ParseNode,
@@ -318,14 +319,19 @@ function _evaluateDictTruthiness(items: DictionaryEntryNode[]): boolean | undefi
 // if the result depends on a part of the version that isn't configured.
 function _compareVersionInfoToTuple(version: PythonVersion, node: TupleNode): number | undefined {
     const versionInfo = [version.major, version.minor, version.micro, version.releaseLevel, version.serial];
+    const items = _expandUnpackedItems(node);
 
-    for (let i = 0; i < node.d.items.length; i++) {
+    if (!items) {
+        return undefined;
+    }
+
+    for (let i = 0; i < items.length; i++) {
         if (i >= versionInfo.length) {
             return -1;
         }
 
         const value = versionInfo[i];
-        const item = node.d.items[i];
+        const item = items[i];
 
         if (typeof value === 'number') {
             if (item.nodeType !== ParseNodeType.Number || item.d.isImaginary || typeof item.d.value !== 'number') {
@@ -354,7 +360,37 @@ function _compareVersionInfoToTuple(version: PythonVersion, node: TupleNode): nu
         }
     }
 
-    return node.d.items.length < versionInfo.length ? 1 : 0;
+    return items.length < versionInfo.length ? 1 : 0;
+}
+
+// Returns the items with unpacked tuple and list expressions inlined, or
+// undefined if an unpacked item isn't one or is a list comprehension.
+function _expandUnpackedItems(node: TupleNode | ListNode): ExpressionNode[] | undefined {
+    const items: ExpressionNode[] = [];
+
+    for (const item of node.d.items) {
+        if (item.nodeType === ParseNodeType.Comprehension) {
+            return undefined;
+        }
+
+        if (item.nodeType !== ParseNodeType.Unpack) {
+            items.push(item);
+            continue;
+        }
+
+        if (item.d.expr.nodeType !== ParseNodeType.Tuple && item.d.expr.nodeType !== ParseNodeType.List) {
+            return undefined;
+        }
+
+        const innerItems = _expandUnpackedItems(item.d.expr);
+        if (!innerItems) {
+            return undefined;
+        }
+
+        items.push(...innerItems);
+    }
+
+    return items;
 }
 
 function _evaluateComparisonResult(operatorType: OperatorType, comparison: number | undefined): boolean | undefined {
