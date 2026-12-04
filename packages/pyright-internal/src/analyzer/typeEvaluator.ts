@@ -795,13 +795,12 @@ export function createTypeEvaluator(
         if (isSpeculativeModeInUse(node)) {
             speculativeTypeTracker.trackEntry(typeCacheToUse, node.id);
             if (allowSpeculativeCaching) {
-                const isContextIndependent = isSpeculativeContextIndependent || isExpressionContextIndependent(node);
                 speculativeTypeTracker.addSpeculativeType(
                     node,
                     typeResult,
                     incompleteGenCount,
-                    isContextIndependent ? undefined : inferenceContext?.expectedType,
-                    isContextIndependent
+                    isSpeculativeContextIndependent ? undefined : inferenceContext?.expectedType,
+                    isSpeculativeContextIndependent
                 );
             }
         }
@@ -1189,26 +1188,23 @@ export function createTypeEvaluator(
     function getTypeOfExpression(
         node: ExpressionNode,
         flags = EvalFlags.None,
-        inferenceContext?: InferenceContext,
-        skipExpectedTypeCheck = false
+        inferenceContext?: InferenceContext
     ): TypeResult {
-        const result = getTypeOfExpressionWithCache(node, flags, inferenceContext, skipExpectedTypeCheck);
+        const result = getTypeOfExpressionWithCache(node, flags, inferenceContext);
         if ((flags & EvalFlags.StripTupleLiterals) !== 0 && result.type.props?.inferredTupleLiteral) {
             return { ...result, type: getInferredTupleLiteralBase(result.type) };
         }
+
         return result;
     }
 
     function getTypeOfExpressionWithCache(
         node: ExpressionNode,
         flags = EvalFlags.None,
-        inferenceContext?: InferenceContext,
-        skipExpectedTypeCheck = false
+        inferenceContext?: InferenceContext
     ): TypeResult {
         if (evaluatorOptions.experimentalOverloadResult?.needsActivationBoundary()) {
-            return runWithOverloadActivation(() =>
-                getTypeOfExpression(node, flags, inferenceContext, skipExpectedTypeCheck)
-            );
+            return runWithOverloadActivation(() => getTypeOfExpression(node, flags, inferenceContext));
         }
         let useTypeFormCache = (flags & EvalFlags.TypeFormArg) !== 0;
         if (inferenceContext) {
@@ -1258,10 +1254,7 @@ export function createTypeEvaluator(
         // Is it cached in the speculative type cache?
         const specCacheEntry = useTypeFormCache
             ? undefined
-            : speculativeTypeTracker.getSpeculativeType(
-                  node,
-                  isExpressionContextIndependent(node) ? undefined : inferenceContext?.expectedType
-              );
+            : speculativeTypeTracker.getSpeculativeType(node, inferenceContext?.expectedType);
         if (specCacheEntry) {
             if (
                 !specCacheEntry.typeResult.isIncomplete ||
@@ -1301,7 +1294,6 @@ export function createTypeEvaluator(
         const canTrackInferenceContext =
             !useTypeFormCache &&
             inferenceContext !== undefined &&
-            !isExpressionContextIndependent(node) &&
             isSpeculativeModeInUse(node);
         const evalInferenceContext = canTrackInferenceContext
             ? {
@@ -1373,7 +1365,7 @@ export function createTypeEvaluator(
         ) {
             addExpectedTypeCacheEntry(node, inferenceContext.expectedType);
 
-            if (!skipExpectedTypeCheck && !typeResult.isIncomplete && !typeResult.expectedTypeDiagAddendum) {
+            if (!typeResult.isIncomplete && !typeResult.expectedTypeDiagAddendum) {
                 // Make sure the resulting type is assignable to the expected type.
                 // Check without a DiagnosticAddendum first so the common passing case
                 // avoids formatting diagnostic strings.
@@ -1390,18 +1382,16 @@ export function createTypeEvaluator(
                     // type result because the (non-error) version may already
                     // be cached.
                     typeResult = { ...typeResult, typeErrors: true };
-                    if (!isSpeculativeModeInUse(node)) {
-                        const diag = new DiagnosticAddendum();
-                        assignType(
-                            inferenceContext.expectedType,
-                            typeResult.type,
-                            diag,
-                            /* constraints */ undefined,
-                            AssignTypeFlags.Default
-                        );
-                        typeResult.expectedTypeDiagAddendum = diag;
-                        diag.addTextRange(node);
-                    }
+                    const diag = new DiagnosticAddendum();
+                    assignType(
+                        inferenceContext.expectedType,
+                        typeResult.type,
+                        diag,
+                        /* constraints */ undefined,
+                        AssignTypeFlags.Default
+                    );
+                    typeResult.expectedTypeDiagAddendum = diag;
+                    diag.addTextRange(node);
                 }
             }
         }
@@ -1416,24 +1406,6 @@ export function createTypeEvaluator(
         }
 
         return typeResult;
-    }
-
-    function isExpressionContextIndependent(node: ParseNode): boolean {
-        switch (node.nodeType) {
-            case ParseNodeType.Name:
-            case ParseNodeType.MemberAccess:
-            case ParseNodeType.Index:
-            case ParseNodeType.Constant:
-            case ParseNodeType.Number:
-            case ParseNodeType.Ellipsis:
-            case ParseNodeType.Slice:
-            case ParseNodeType.String:
-            case ParseNodeType.FormatString:
-                return true;
-
-            default:
-                return false;
-        }
     }
 
     // This is a helper function that implements the core of getTypeOfExpression.
@@ -10657,8 +10629,7 @@ export function createTypeEvaluator(
                 const exprTypeResult = getTypeOfExpression(
                     argParam.argument.valueExpression,
                     flags,
-                    makeInferenceContext(expectedType, !!typeResult?.isIncomplete),
-                    /* skipExpectedTypeCheck */ isSpeculativeModeInUse(argParam.argument.valueExpression)
+                    makeInferenceContext(expectedType, !!typeResult?.isIncomplete)
                 );
 
                 argType = exprTypeResult.type;
