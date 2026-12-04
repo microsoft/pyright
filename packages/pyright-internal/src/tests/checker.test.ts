@@ -639,6 +639,34 @@ test('UninitializedVariable4', () => {
     TestUtils.validateResults(analysisResults, 2);
 });
 
+test('UninitializedVariable5', () => {
+    const configOptions = new ConfigOptions(Uri.empty());
+    let analysisResults = TestUtils.typeAnalyzeSampleFiles(['uninitializedVariable5.py'], configOptions);
+    TestUtils.validateResults(analysisResults, 0);
+
+    configOptions.diagnosticRuleSet.reportUninitializedInstanceVariable = 'error';
+    analysisResults = TestUtils.typeAnalyzeSampleFiles(['uninitializedVariable5.py'], configOptions);
+    TestUtils.validateResults(analysisResults, 12);
+    expect(
+        analysisResults[0].errors
+            .sort((a, b) => a.range.start.line - b.range.start.line)
+            .map((diagnostic) => [diagnostic.range.start.line + 1, diagnostic.getRule()])
+    ).toEqual([
+        [24, 'reportUninitializedInstanceVariable'],
+        [51, 'reportUninitializedInstanceVariable'],
+        [62, 'reportUninitializedInstanceVariable'],
+        [72, 'reportUninitializedInstanceVariable'],
+        [88, 'reportUninitializedInstanceVariable'],
+        [94, 'reportUninitializedInstanceVariable'],
+        [99, 'reportUninitializedInstanceVariable'],
+        [104, 'reportUninitializedInstanceVariable'],
+        [135, 'reportUninitializedInstanceVariable'],
+        [148, 'reportUninitializedInstanceVariable'],
+        [161, 'reportUninitializedInstanceVariable'],
+        [174, 'reportUninitializedInstanceVariable'],
+    ]);
+});
+
 test('DeprecatedAlias1', () => {
     const configOptions = new ConfigOptions(Uri.empty());
 
