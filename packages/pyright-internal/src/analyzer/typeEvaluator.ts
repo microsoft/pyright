@@ -1292,9 +1292,7 @@ export function createTypeEvaluator(
 
         let inferenceContextRead = false;
         const canTrackInferenceContext =
-            !useTypeFormCache &&
-            inferenceContext !== undefined &&
-            isSpeculativeModeInUse(node);
+            !useTypeFormCache && inferenceContext !== undefined && isSpeculativeModeInUse(node);
         const evalInferenceContext = canTrackInferenceContext
             ? {
                   get expectedType() {
