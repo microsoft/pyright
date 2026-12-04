@@ -640,12 +640,52 @@ test('UninitializedVariable2', () => {
     // Enable it as an error.
     configOptions.diagnosticRuleSet.reportUninitializedInstanceVariable = 'error';
     analysisResults = TestUtils.typeAnalyzeSampleFiles(['uninitializedVariable2.py'], configOptions);
-    TestUtils.validateResults(analysisResults, 3);
+    TestUtils.validateResults(analysisResults, 6);
 });
 
 test('UninitializedVariable3', () => {
     const analysisResults = TestUtils.typeAnalyzeSampleFiles(['uninitializedVariable3.py']);
     TestUtils.validateResults(analysisResults, 0);
+});
+
+test('UninitializedVariable4', () => {
+    const configOptions = new ConfigOptions(Uri.empty());
+
+    // These errors are disabled by default.
+    let analysisResults = TestUtils.typeAnalyzeSampleFiles(['uninitializedVariable4.py'], configOptions);
+    TestUtils.validateResults(analysisResults, 0);
+
+    configOptions.diagnosticRuleSet.reportUninitializedInstanceVariable = 'error';
+    analysisResults = TestUtils.typeAnalyzeSampleFiles(['uninitializedVariable4.py'], configOptions);
+    TestUtils.validateResults(analysisResults, 2);
+});
+
+test('UninitializedVariable5', () => {
+    const configOptions = new ConfigOptions(Uri.empty());
+    let analysisResults = TestUtils.typeAnalyzeSampleFiles(['uninitializedVariable5.py'], configOptions);
+    TestUtils.validateResults(analysisResults, 0);
+
+    configOptions.diagnosticRuleSet.reportUninitializedInstanceVariable = 'error';
+    analysisResults = TestUtils.typeAnalyzeSampleFiles(['uninitializedVariable5.py'], configOptions);
+    TestUtils.validateResults(analysisResults, 12);
+    expect(
+        analysisResults[0].errors
+            .sort((a, b) => a.range.start.line - b.range.start.line)
+            .map((diagnostic) => [diagnostic.range.start.line + 1, diagnostic.getRule()])
+    ).toEqual([
+        [24, 'reportUninitializedInstanceVariable'],
+        [51, 'reportUninitializedInstanceVariable'],
+        [62, 'reportUninitializedInstanceVariable'],
+        [72, 'reportUninitializedInstanceVariable'],
+        [88, 'reportUninitializedInstanceVariable'],
+        [94, 'reportUninitializedInstanceVariable'],
+        [99, 'reportUninitializedInstanceVariable'],
+        [104, 'reportUninitializedInstanceVariable'],
+        [135, 'reportUninitializedInstanceVariable'],
+        [148, 'reportUninitializedInstanceVariable'],
+        [161, 'reportUninitializedInstanceVariable'],
+        [174, 'reportUninitializedInstanceVariable'],
+    ]);
 });
 
 test('DeprecatedAlias1', () => {
