@@ -44,8 +44,6 @@ export interface SpeculativeTypeEntry extends ContextualTypeCacheEntry {
     typeResult: TypeResult;
     incompleteGenerationCount: number;
     dependentTypes?: DependentType[];
-    isContextIndependent?: boolean;
-    flags?: number;
 }
 
 export interface SpeculativeModeOptions {
@@ -277,9 +275,7 @@ export class SpeculativeTypeTracker {
         node: ParseNode,
         typeResult: TypeResult,
         incompleteGenerationCount: number,
-        expectedType: Type | undefined,
-        isContextIndependent = false,
-        flags?: number
+        expectedType: Type | undefined
     ) {
         assert(this._speculativeContextStack.length > 0);
 
@@ -287,8 +283,6 @@ export class SpeculativeTypeTracker {
             typeResult,
             expectedType,
             incompleteGenerationCount,
-            isContextIndependent: isContextIndependent || undefined,
-            flags: isContextIndependent ? flags : undefined,
         };
 
         if (this._activeDependentTypes.length > 0) {
@@ -320,35 +314,6 @@ export class SpeculativeTypeTracker {
         ) {
             for (const entry of entries) {
                 if (contextualTypeCacheEntryMatches(entry, expectedType) && this._dependentTypesMatch(entry)) {
-                    return entry;
-                }
-            }
-        }
-
-        return undefined;
-    }
-
-    getContextIndependentSpeculativeType(
-        node: ParseNode,
-        expectedType: Type | undefined,
-        flags?: number
-    ): SpeculativeTypeEntry | undefined {
-        if (expectedType === undefined || this._speculativeContextStack.length === 0) {
-            return undefined;
-        }
-
-        const entries = this._speculativeTypeCache.get(node.id);
-        if (!entries) {
-            return undefined;
-        }
-
-        if (
-            this._speculativeContextStack.some((context) =>
-                ParseTreeUtils.isNodeContainedWithin(node, context.speculativeRootNode)
-            )
-        ) {
-            for (const entry of entries) {
-                if (entry.isContextIndependent && entry.flags === flags && this._dependentTypesMatch(entry)) {
                     return entry;
                 }
             }

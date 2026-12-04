@@ -99,7 +99,6 @@ interface ProtocolCompatibilityCheckState {
     isOverloadedTypeBindingFailure: boolean;
     isFastRejection: boolean;
     isUniversalCompatibilityCheck: boolean;
-    isIncomplete: boolean;
 }
 
 const protocolAssignmentStack: ProtocolAssignmentStackEntry[] = [];
@@ -281,7 +280,6 @@ export function assignClassToProtocol(
         isOverloadedTypeBindingFailure: false,
         isFastRejection: false,
         isUniversalCompatibilityCheck: false,
-        isIncomplete: false,
     };
 
     try {
@@ -305,12 +303,9 @@ export function assignClassToProtocol(
     protocolAssignmentStack.pop();
 
     // Cache the results for next time. A result within a pending check for
-    // every specialization can depend on an assumption that the check fails,
-    // and an incomplete member type (e.g. during recursive method evaluation)
-    // can produce a transient mismatch that must not be cached permanently.
+    // every specialization can depend on an assumption that the check fails.
     if (
         universalCompatibilityStack.length === 0 &&
-        !checkState.isIncomplete &&
         (!compat || (compat.isFastRejection && !checkState.isFastRejection))
     ) {
         setProtocolCompatibility(
@@ -654,7 +649,6 @@ function setProtocolCompatibility(
                 isOverloadedTypeBindingFailure: false,
                 isFastRejection: false,
                 isUniversalCompatibilityCheck: true,
-                isIncomplete: false,
             };
 
             // An overload can use its "self" annotation to filter by specialization,
@@ -670,8 +664,7 @@ function setProtocolCompatibility(
                     recursionCount,
                     checkState
                 ) &&
-                !checkState.isOverloadedTypeBindingFailure &&
-                !checkState.isIncomplete
+                !checkState.isOverloadedTypeBindingFailure
             ) {
                 isAlwaysIncompatible = true;
             }
@@ -915,11 +908,7 @@ function assignToProtocolInternal(
                 }
 
                 if (isInstantiableClass(srcMemberInfo.classType)) {
-                    const symbolTypeResult = evaluator.getEffectiveTypeOfSymbolForUsage(srcMemberInfo.symbol);
-                    if (symbolTypeResult.isIncomplete && checkState) {
-                        checkState.isIncomplete = true;
-                    }
-                    const symbolType = symbolTypeResult.type;
+                    const symbolType = evaluator.getEffectiveTypeOfSymbol(srcMemberInfo.symbol);
 
                     // If this is a function, infer its return type prior to specializing it.
                     if (isFunction(symbolType)) {
