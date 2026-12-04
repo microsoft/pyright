@@ -12,10 +12,73 @@ import { ParseNode } from '../parser/parseNodes';
 import * as ParseTreeUtils from './parseTreeUtils';
 import { isTypeSame, Type } from './types';
 
+// Interface compatible with Map<number, V> for integer node-ID caches.
+export interface NodeIdMap<V> {
+    readonly size: number;
+    has(id: number): boolean;
+    get(id: number): V | undefined;
+    set(id: number, value: V): this;
+    delete(id: number): boolean;
+}
+
+// Two-level packed chunked array keyed by sequential ParseNode.id values.
+// Avoids V8 OrderedHashMap hashing/rehashing on hot typeCache reads and writes
+// while preserving O(1) lookup, size tracking, and full GC on replacement.
+export class NodeIdCache<V> implements NodeIdMap<V> {
+    private _chunks: ((V | undefined)[] | undefined)[] = [];
+    private _size = 0;
+
+    get size(): number {
+        return this._size;
+    }
+
+    has(id: number): boolean {
+        const chunk = this._chunks[id >>> 10];
+        return chunk !== undefined && chunk[id & 1023] !== undefined;
+    }
+
+    get(id: number): V | undefined {
+        const chunk = this._chunks[id >>> 10];
+        return chunk !== undefined ? chunk[id & 1023] : undefined;
+    }
+
+    set(id: number, value: V): this {
+        const chunkIdx = id >>> 10;
+        let chunk = this._chunks[chunkIdx];
+        if (chunk === undefined) {
+            while (this._chunks.length <= chunkIdx) {
+                this._chunks.push(undefined);
+            }
+            chunk = new Array<V | undefined>(1024).fill(undefined);
+            this._chunks[chunkIdx] = chunk;
+        }
+        const offset = id & 1023;
+        if (chunk[offset] === undefined) {
+            this._size++;
+        }
+        chunk[offset] = value;
+        return this;
+    }
+
+    delete(id: number): boolean {
+        const chunk = this._chunks[id >>> 10];
+        if (chunk === undefined) {
+            return false;
+        }
+        const offset = id & 1023;
+        if (chunk[offset] === undefined) {
+            return false;
+        }
+        chunk[offset] = undefined;
+        this._size--;
+        return true;
+    }
+}
+
 // Define an interface to track speculative entries that need to
 // be cleaned up when they go out of scope.
 interface SpeculativeEntry {
-    cache: Map<number, any>;
+    cache: NodeIdMap<any>;
     id: number;
 }
 
@@ -122,7 +185,7 @@ export function addContextualTypeCacheEntry<T extends ContextualTypeCacheEntry>(
 // Isolate exactly these node IDs for a synchronous operation. Restore entry presence
 // and values on exit unless successful results are retained; unrelated writes survive.
 export function useNodeCacheIsolation<T, V>(
-    cache: Map<number, V>,
+    cache: NodeIdMap<V>,
     nodeIds: ReadonlySet<number>,
     callback: () => T,
     retain = false
@@ -247,7 +310,7 @@ export class SpeculativeTypeTracker {
         return false;
     }
 
-    trackEntry(cache: Map<number, any>, id: number) {
+    trackEntry(cache: NodeIdMap<any>, id: number) {
         const stackSize = this._speculativeContextStack.length;
         if (stackSize > 0) {
             this._speculativeContextStack[stackSize - 1].entriesToUndo.push({
