@@ -561,11 +561,7 @@ function getProtocolCompatibility(
         }
 
         if (entry.srcType === undefined) {
-            if (
-                !isInstantiableClass(srcType) &&
-                !isInstantiableClass(destType) &&
-                ClassType.isSameGenericClass(entry.destType, destType)
-            ) {
+            if (!isInstantiableClass(srcType) && ClassType.isSameGenericClass(entry.destType, destType)) {
                 return entry;
             }
 
@@ -616,7 +612,6 @@ function setProtocolCompatibility(
         !isCompatible &&
         !isFastRejection &&
         !isInstantiableClass(srcType) &&
-        !isInstantiableClass(destType) &&
         !entries.some(
             (entry) =>
                 !entry.isFastRejection &&
