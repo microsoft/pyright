@@ -1769,6 +1769,38 @@ export function createTypeEvaluator(
         selfType?: ClassType | TypeVarType,
         recursionCount = 0
     ): TypeResult | undefined {
+        const wrappedCallable = objectType.priv.decoratedCallableType;
+        if (
+            wrappedCallable &&
+            !objectType.priv.partialCallType &&
+            usage.method === 'get' &&
+            memberName === '__call__' &&
+            ClassType.isBuiltIn(objectType, 'staticmethod') &&
+            recursionCount < maxTypeRecursionCount
+        ) {
+            // A raw staticmethod delegates calls to the wrapped object starting in Python 3.10.
+            if (
+                errorNode &&
+                PythonVersion.isLessThan(
+                    nodeInfo.getFileInfo(errorNode).executionEnvironment.pythonVersion,
+                    pythonVersion3_10
+                )
+            ) {
+                return undefined;
+            }
+
+            return getTypeOfBoundMember(
+                errorNode,
+                wrappedCallable,
+                memberName,
+                usage,
+                diag,
+                flags | MemberAccessFlags.SkipInstanceMembers | MemberAccessFlags.SkipAttributeAccessOverride,
+                /* selfType */ undefined,
+                recursionCount + 1
+            );
+        }
+
         if (objectType.priv.classMethodWrapper && usage.method === 'get' && memberName !== '__call__') {
             // The bound method forwards other attributes to the original wrapper.
             objectType = objectType.priv.classMethodWrapper;

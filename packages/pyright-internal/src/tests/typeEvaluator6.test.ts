@@ -1554,6 +1554,26 @@ test('Decorator13', () => {
     );
 });
 
+test.each([
+    ['3.10', pythonVersion3_10],
+    ['3.13', pythonVersion3_13],
+])('Decorator14 (Python %s)', (_version, pythonVersion) => {
+    const configOptions = new ConfigOptions(Uri.empty());
+    configOptions.defaultPythonVersion = pythonVersion;
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['decorator14.py'], configOptions);
+
+    TestUtils.validateResults(analysisResults, 4);
+    assert.deepStrictEqual(
+        analysisResults[0].errors.map((diagnostic) => [diagnostic.range.start.line + 1, diagnostic.getRule()]),
+        [
+            [35, DiagnosticRule.reportCallIssue],
+            [35, DiagnosticRule.reportArgumentType],
+            [86, DiagnosticRule.reportArgumentType],
+            [87, DiagnosticRule.reportArgumentType],
+        ]
+    );
+});
+
 test('DisjointBase1', () => {
     const analysisResults = TestUtils.typeAnalyzeSampleFiles(['disjointBase1.py']);
     TestUtils.validateResults(analysisResults, 15);

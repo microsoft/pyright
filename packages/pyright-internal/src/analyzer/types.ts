@@ -3683,6 +3683,19 @@ export function isTypeSame(type1: Type, type2: Type, options: TypeSameOptions = 
                 }
             }
 
+            // The stub type can be the same even when two descriptors wrap
+            // different callable objects that become visible after binding.
+            const wrappedType1 = type1.priv.decoratedCallableType;
+            const wrappedType2 = classType2.priv.decoratedCallableType;
+            if (
+                wrappedType1 !== wrappedType2 &&
+                (!wrappedType1 ||
+                    !wrappedType2 ||
+                    !isTypeSame(wrappedType1, wrappedType2, recursiveOptions, recursionCount))
+            ) {
+                return false;
+            }
+
             if (!ClassType.isLiteralValueSame(type1, classType2)) {
                 return false;
             }
