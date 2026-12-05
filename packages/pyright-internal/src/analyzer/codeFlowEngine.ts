@@ -182,9 +182,10 @@ export type CachedType = Type | IncompleteType;
 interface CodeFlowTypeCache {
     cache: Map<number, CachedType | undefined>;
     pendingNodes: Set<number>;
-    closedFinallyGateNodes: Set<number>;
+    closedFinallyGateNodes: Set<number> | undefined;
     // Monotonic per reference; avoids scanning ordinary flow results for this proof.
     mayHaveExactStringFlow: boolean;
+    nameKey?: string;
 }
 
 // This debugging option prints the control flow graph when getTypeFromCodeFlow is called.
@@ -233,6 +234,8 @@ export function getCodeFlowEngine(
     // instance maintains a cache of types it has already determined.
     function createCodeFlowAnalyzer(): CodeFlowAnalyzer {
         const flowNodeTypeCacheSet = new Map<string, CodeFlowTypeCache>();
+        const nameFlowNodeTypeCacheSet = new Map<number, CodeFlowTypeCache>();
+        let pendingCacheCount = 0;
 
         function getFlowNodeTypeCacheForReference(referenceKey: string) {
             let flowNodeTypeCache = flowNodeTypeCacheSet.get(referenceKey);
@@ -240,7 +243,7 @@ export function getCodeFlowEngine(
                 flowNodeTypeCache = {
                     cache: new Map<number, CachedType | undefined>(),
                     pendingNodes: new Set<number>(),
-                    closedFinallyGateNodes: new Set<number>(),
+                    closedFinallyGateNodes: undefined,
                     mayHaveExactStringFlow: false,
                 };
                 flowNodeTypeCacheSet.set(referenceKey, flowNodeTypeCache);
@@ -249,24 +252,34 @@ export function getCodeFlowEngine(
             return flowNodeTypeCache;
         }
 
+        function getFlowNodeTypeCacheForName(name: string, targetSymbolId: number): CodeFlowTypeCache {
+            let flowNodeTypeCache = nameFlowNodeTypeCacheSet.get(targetSymbolId);
+            if (flowNodeTypeCache) {
+                if (flowNodeTypeCache.nameKey === name) {
+                    return flowNodeTypeCache;
+                }
+                return getFlowNodeTypeCacheForReference(`${name}.${targetSymbolId}`);
+            }
+
+            flowNodeTypeCache = {
+                cache: new Map<number, CachedType | undefined>(),
+                pendingNodes: new Set<number>(),
+                closedFinallyGateNodes: undefined,
+                mayHaveExactStringFlow: false,
+                nameKey: name,
+            };
+            nameFlowNodeTypeCacheSet.set(targetSymbolId, flowNodeTypeCache);
+            return flowNodeTypeCache;
+        }
+
         // Determines whether any calls to getTypeFromCodeFlow are pending
-        // for an expression other than referenceKeyFilter. This is important in cases
+        // for an expression other than flowNodeTypeCache. This is important in cases
         // where the type of one expression depends on the type of another
         // in a loop. If there are other pending evaluations, we will mark the
         // current evaluation as incomplete and return back to the pending
         // evaluation.
-        function isGetTypeFromCodeFlowPending(referenceKeyFilter: string | undefined): boolean {
-            if (!referenceKeyFilter) {
-                return false;
-            }
-
-            for (const [key, value] of flowNodeTypeCacheSet.entries()) {
-                if (key !== referenceKeyFilter && value.pendingNodes.size > 0) {
-                    return true;
-                }
-            }
-
-            return false;
+        function isGetTypeFromCodeFlowPending(flowNodeTypeCache: CodeFlowTypeCache): boolean {
+            return pendingCacheCount > (flowNodeTypeCache.pendingNodes.size > 0 ? 1 : 0);
         }
 
         // This function has two primary modes. The first is used to determine
@@ -282,13 +295,57 @@ export function getCodeFlowEngine(
                 printControlFlowGraph(flowNode, reference, 'getTypeFromCodeFlow');
             }
 
-            const referenceKey = reference !== undefined ? createKeyForReference(reference) : undefined;
+            if (!flowNode) {
+                // This should happen only in cases where we're evaluating
+                // parse nodes that are created after the initial parse
+                // (namely, string literals that are used for forward
+                // referenced types).
+                return FlowNodeTypeResult.create(options?.typeAtStart?.type, !!options?.typeAtStart?.isIncomplete);
+            }
+
+            let referenceKey: string | undefined;
+            let flowNodeTypeCache: CodeFlowTypeCache;
+            if (
+                reference !== undefined &&
+                reference.nodeType === ParseNodeType.Name &&
+                options?.targetSymbolId !== undefined
+            ) {
+                referenceKey = reference.d.value;
+                flowNodeTypeCache = getFlowNodeTypeCacheForName(referenceKey, options.targetSymbolId);
+            } else {
+                referenceKey = reference !== undefined ? createKeyForReference(reference) : undefined;
+                const referenceKeyWithSymbolId =
+                    referenceKey !== undefined && options?.targetSymbolId !== undefined
+                        ? `${referenceKey}.${options.targetSymbolId}`
+                        : '.';
+                flowNodeTypeCache = getFlowNodeTypeCacheForReference(referenceKeyWithSymbolId);
+            }
+
+            // Fast path: return a complete cached entry without allocating inner closures.
+            if (!flowNodeTypeCache.mayHaveExactStringFlow) {
+                const cachedEntry = flowNodeTypeCache.cache.get(flowNode.id);
+                if (cachedEntry !== undefined) {
+                    if (!isIncompleteType(cachedEntry)) {
+                        evaluator.checkForCancellation();
+                        return FlowNodeTypeResult.create(cachedEntry, /* isIncomplete */ false);
+                    }
+                } else if (flowNodeTypeCache.cache.has(flowNode.id)) {
+                    evaluator.checkForCancellation();
+                    return FlowNodeTypeResult.create(/* type */ undefined, /* isIncomplete */ false);
+                }
+            }
+
+            return getTypeFromCodeFlowSlow(flowNode, reference, referenceKey, flowNodeTypeCache, options);
+        }
+
+        function getTypeFromCodeFlowSlow(
+            flowNode: FlowNode,
+            reference: CodeFlowReferenceExpressionNode | undefined,
+            referenceKey: string | undefined,
+            flowNodeTypeCache: CodeFlowTypeCache,
+            options?: FlowNodeTypeOptions
+        ): FlowNodeTypeResult {
             let subexpressionReferenceKeys: string[] | undefined;
-            const referenceKeyWithSymbolId =
-                referenceKey !== undefined && options?.targetSymbolId !== undefined
-                    ? referenceKey + `.${options?.targetSymbolId.toString()}`
-                    : '.';
-            const flowNodeTypeCache = getFlowNodeTypeCacheForReference(referenceKeyWithSymbolId);
 
             // Caches the type of the flow node in our local cache, keyed by the flow node ID.
             function setCacheEntry(
@@ -463,16 +520,29 @@ export function getCodeFlowEngine(
             }
 
             function preventRecursion<T>(flowNode: FlowNode, callback: () => T): T {
+                if (flowNodeTypeCache.pendingNodes.size === 0) {
+                    pendingCacheCount++;
+                }
                 flowNodeTypeCache.pendingNodes.add(flowNode.id);
 
                 try {
                     const result = callback();
-                    flowNodeTypeCache.pendingNodes.delete(flowNode.id);
+                    if (
+                        flowNodeTypeCache.pendingNodes.delete(flowNode.id) &&
+                        flowNodeTypeCache.pendingNodes.size === 0
+                    ) {
+                        pendingCacheCount--;
+                    }
                     return result;
                 } catch (e) {
                     // Don't use a "finally" clause here because the TypeScript
                     // debugger doesn't handle "step out" well with finally clauses.
-                    flowNodeTypeCache.pendingNodes.delete(flowNode.id);
+                    if (
+                        flowNodeTypeCache.pendingNodes.delete(flowNode.id) &&
+                        flowNodeTypeCache.pendingNodes.size === 0
+                    ) {
+                        pendingCacheCount--;
+                    }
                     throw e;
                 }
             }
@@ -1253,7 +1323,7 @@ export function getCodeFlowEngine(
                         if (
                             sawIncomplete &&
                             !sawPending &&
-                            !isGetTypeFromCodeFlowPending(referenceKeyWithSymbolId) &&
+                            !isGetTypeFromCodeFlowPending(flowNodeTypeCache) &&
                             effectiveType &&
                             !isIncompleteUnknown(effectiveType) &&
                             !firstAntecedentTypeIsIncomplete
@@ -1288,7 +1358,7 @@ export function getCodeFlowEngine(
 
             function getTypeFromPreFinallyGateFlowNode(preFinallyFlowNode: FlowPreFinallyGate): FlowNodeTypeResult {
                 // Is the finally gate closed?
-                if (flowNodeTypeCache.closedFinallyGateNodes.has(preFinallyFlowNode.id)) {
+                if (flowNodeTypeCache.closedFinallyGateNodes?.has(preFinallyFlowNode.id)) {
                     return FlowNodeTypeResult.create(/* type */ undefined, /* isIncomplete */ false);
                 }
 
@@ -1301,11 +1371,14 @@ export function getCodeFlowEngine(
             }
 
             function getTypeFromPostFinallyFlowNode(postFinallyFlowNode: FlowPostFinally): FlowNodeTypeResult {
-                const wasGateClosed = flowNodeTypeCache.closedFinallyGateNodes.has(
-                    postFinallyFlowNode.preFinallyGate.id
-                );
+                let closedGates = flowNodeTypeCache.closedFinallyGateNodes;
+                if (!closedGates) {
+                    closedGates = new Set<number>();
+                    flowNodeTypeCache.closedFinallyGateNodes = closedGates;
+                }
+                const wasGateClosed = closedGates.has(postFinallyFlowNode.preFinallyGate.id);
                 try {
-                    flowNodeTypeCache.closedFinallyGateNodes.add(postFinallyFlowNode.preFinallyGate.id);
+                    closedGates.add(postFinallyFlowNode.preFinallyGate.id);
                     let flowTypeResult: FlowNodeTypeResult | undefined;
 
                     // Use speculative mode for the remainder of the finally suite
@@ -1321,17 +1394,9 @@ export function getCodeFlowEngine(
                         : setCacheEntry(postFinallyFlowNode, flowTypeResult!.type, /* isIncomplete */ false);
                 } finally {
                     if (!wasGateClosed) {
-                        flowNodeTypeCache.closedFinallyGateNodes.delete(postFinallyFlowNode.preFinallyGate.id);
+                        closedGates.delete(postFinallyFlowNode.preFinallyGate.id);
                     }
                 }
-            }
-
-            if (!flowNode) {
-                // This should happen only in cases where we're evaluating
-                // parse nodes that are created after the initial parse
-                // (namely, string literals that are used for forward
-                // referenced types).
-                return FlowNodeTypeResult.create(options?.typeAtStart?.type, !!options?.typeAtStart?.isIncomplete);
             }
 
             const result = getTypeFromFlowNode(flowNode);
