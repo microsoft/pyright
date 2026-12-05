@@ -52,3 +52,43 @@ def func6(a: int, b: str) -> None:
 
 def func7(t: TruthyWithLen, a: int, b: str) -> None:
     assert_type(a if t else b, int)
+
+
+def always_false() -> Literal[False]:
+    return False
+
+
+class InstanceBool:
+    def __init__(self) -> None:
+        self.__bool__ = always_false
+
+    def __len__(self) -> int:
+        return 1
+
+
+class Empty:
+    def __len__(self) -> Literal[0]: ...
+
+
+class NonEmpty:
+    def __len__(self) -> Literal[1]: ...
+
+
+class MaybeEmpty:
+    def __len__(self) -> Literal[0, 1]: ...
+
+
+def func8() -> None:
+    assert_type(1 if InstanceBool() else "", Literal[1, ""])
+
+
+def func9() -> None:
+    assert_type(1 if Empty() else "", Literal[""])
+
+
+def func10() -> None:
+    assert_type(1 if NonEmpty() else "", Literal[1])
+
+
+def func11() -> None:
+    assert_type(1 if MaybeEmpty() else "", Literal[1, ""])
