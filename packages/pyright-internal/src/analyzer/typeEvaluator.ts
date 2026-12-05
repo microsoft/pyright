@@ -12004,7 +12004,7 @@ export function createTypeEvaluator(
                     node.d.rightExpr,
                     fileInfo.executionEnvironment,
                     fileInfo.definedConstants,
-                    getScopeForNode(node.d.rightExpr)
+                    nodeInfo
                 );
 
                 if (constExprValue !== undefined) {
@@ -12529,7 +12529,7 @@ export function createTypeEvaluator(
                             arg.d.valueExpr,
                             fileInfo.executionEnvironment,
                             fileInfo.definedConstants,
-                            getScopeForNode(arg.d.valueExpr)
+                            nodeInfo
                         );
 
                         if (constArgValue === undefined) {

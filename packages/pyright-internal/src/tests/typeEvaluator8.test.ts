@@ -1348,19 +1348,19 @@ test('StaticExpression1', () => {
     configOptions.defaultPythonPlatform = 'windows';
 
     const analysisResults1 = TestUtils.typeAnalyzeSampleFiles(['staticExpression1.py'], configOptions);
-    TestUtils.validateResults(analysisResults1, 22);
+    TestUtils.validateResults(analysisResults1, 23);
 
     configOptions.defaultPythonVersion = pythonVersion3_11;
     configOptions.defaultPythonPlatform = 'Linux';
 
     const analysisResults2 = TestUtils.typeAnalyzeSampleFiles(['staticExpression1.py'], configOptions);
-    TestUtils.validateResults(analysisResults2, 16);
+    TestUtils.validateResults(analysisResults2, 17);
 
     configOptions.defineConstant.set('DEFINED_TRUE', true);
     configOptions.defineConstant.set('DEFINED_FALSE', false);
     configOptions.defineConstant.set('DEFINED_STR', 'hi!');
     const analysisResults3 = TestUtils.typeAnalyzeSampleFiles(['staticExpression1.py'], configOptions);
-    TestUtils.validateResults(analysisResults3, 8);
+    TestUtils.validateResults(analysisResults3, 9);
 });
 
 test('StaticExpressionDefinedConstants1', () => {

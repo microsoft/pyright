@@ -2251,7 +2251,7 @@ export class Checker extends ParseTreeWalker {
                     node,
                     this._fileInfo.executionEnvironment,
                     this._fileInfo.definedConstants,
-                    getScopeForNode(node, this._nodeInfo)
+                    this._nodeInfo
                 ) === undefined
             ) {
                 let isPossiblyTrue = false;

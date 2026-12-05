@@ -38,7 +38,6 @@ import {
     getTypeSourceId,
     getTypeVarScopesForNode,
 } from './parseTreeUtils';
-import { getScopeForNode } from './scopeUtils';
 import { evaluateStaticBoolExpression } from './staticExpressions';
 import { Symbol, SymbolFlags } from './symbol';
 import { isPrivateName } from './symbolNameUtils';
@@ -390,7 +389,7 @@ export function synthesizeDataClassMethods(
                                     initArg.d.valueExpr,
                                     fileInfo.executionEnvironment,
                                     fileInfo.definedConstants,
-                                    getScopeForNode(initArg.d.valueExpr, nodeInfo)
+                                    nodeInfo
                                 ) ?? includeInInit;
                         } else {
                             includeInInit =
@@ -410,7 +409,7 @@ export function synthesizeDataClassMethods(
                                     kwOnlyArg.d.valueExpr,
                                     fileInfo.executionEnvironment,
                                     fileInfo.definedConstants,
-                                    getScopeForNode(kwOnlyArg.d.valueExpr, nodeInfo)
+                                    nodeInfo
                                 ) ?? isKeywordOnly;
                         } else {
                             isKeywordOnly =
@@ -1395,7 +1394,7 @@ export function validateDataClassTransformDecorator(
                     arg.d.valueExpr,
                     fileInfo.executionEnvironment,
                     fileInfo.definedConstants,
-                    getScopeForNode(arg.d.valueExpr, nodeInfo)
+                    nodeInfo
                 );
                 if (value === undefined) {
                     evaluator.addDiagnostic(
@@ -1415,7 +1414,7 @@ export function validateDataClassTransformDecorator(
                     arg.d.valueExpr,
                     fileInfo.executionEnvironment,
                     fileInfo.definedConstants,
-                    getScopeForNode(arg.d.valueExpr, nodeInfo)
+                    nodeInfo
                 );
                 if (value === undefined) {
                     evaluator.addDiagnostic(
@@ -1435,7 +1434,7 @@ export function validateDataClassTransformDecorator(
                     arg.d.valueExpr,
                     fileInfo.executionEnvironment,
                     fileInfo.definedConstants,
-                    getScopeForNode(arg.d.valueExpr, nodeInfo)
+                    nodeInfo
                 );
                 if (value === undefined) {
                     evaluator.addDiagnostic(
@@ -1455,7 +1454,7 @@ export function validateDataClassTransformDecorator(
                     arg.d.valueExpr,
                     fileInfo.executionEnvironment,
                     fileInfo.definedConstants,
-                    getScopeForNode(arg.d.valueExpr, nodeInfo)
+                    nodeInfo
                 );
                 if (value === undefined) {
                     evaluator.addDiagnostic(
@@ -1580,7 +1579,7 @@ function applyDataClassBehaviorOverride(
         argValueExpr,
         fileInfo.executionEnvironment,
         fileInfo.definedConstants,
-        getScopeForNode(argValueExpr, nodeInfo)
+        nodeInfo
     );
 
     applyDataClassBehaviorOverrideValue(evaluator, errorNode, classType, argName, value, behaviors);

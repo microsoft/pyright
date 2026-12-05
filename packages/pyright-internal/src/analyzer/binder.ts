@@ -1574,17 +1574,17 @@ export class Binder extends ParseTreeWalker {
         const postIfLabel = this._createBranchLabel(preIfFlowNode);
 
         postIfLabel.affectedExpressions = this._trackCodeFlowExpressions(() => {
+            this._bindConditional(node.d.testExpr, thenLabel, elseLabel);
+
             // Determine if the test condition is always true or always false. If so,
             // we can treat either the then or the else clause as unconditional.
             const constExprValue = StaticExpressions.evaluateStaticBoolLikeExpression(
                 node.d.testExpr,
                 this._fileInfo.executionEnvironment,
                 this._fileInfo.definedConstants,
-                this._currentScope
+                this._nodeInfo
             );
             this._nodeInfo.setStaticConditionValue(node, constExprValue);
-
-            this._bindConditional(node.d.testExpr, thenLabel, elseLabel);
 
             // Handle the if clause.
             this._currentFlowNode =
@@ -1616,20 +1616,20 @@ export class Binder extends ParseTreeWalker {
         const elseLabel = this._createBranchLabel();
         const postWhileLabel = this._createBranchLabel();
 
+        const preLoopLabel = this._createLoopLabel();
+        this._addAntecedent(preLoopLabel, this._currentFlowNode!);
+        this._currentFlowNode = preLoopLabel;
+
+        this._bindConditional(node.d.testExpr, thenLabel, elseLabel);
+
         // Determine if the test condition is always true or always false. If so,
         // we can treat either the while or the else clause as unconditional.
         const constExprValue = StaticExpressions.evaluateStaticBoolLikeExpression(
             node.d.testExpr,
             this._fileInfo.executionEnvironment,
             this._fileInfo.definedConstants,
-            this._currentScope
+            this._nodeInfo
         );
-
-        const preLoopLabel = this._createLoopLabel();
-        this._addAntecedent(preLoopLabel, this._currentFlowNode!);
-        this._currentFlowNode = preLoopLabel;
-
-        this._bindConditional(node.d.testExpr, thenLabel, elseLabel);
 
         // Handle the while clause.
         this._currentFlowNode =
@@ -3294,7 +3294,7 @@ export class Binder extends ParseTreeWalker {
             expression,
             this._fileInfo.executionEnvironment,
             this._fileInfo.definedConstants,
-            this._currentScope
+            this._nodeInfo
         );
         if (
             (staticValue === true && flags & FlowFlags.FalseCondition) ||

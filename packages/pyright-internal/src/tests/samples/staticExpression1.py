@@ -262,3 +262,34 @@ def func15() -> None:
 
     next(rebind)
     reveal_type(1 if sys.version_info >= (3, 0) else "", expected_text="Literal[1, '']")
+
+
+def func16() -> None:
+    import sys
+
+    sys = FakeSys()
+    import sys
+
+    reveal_type(1 if sys.version_info >= (3, 0) else "", expected_text="Literal[1]")
+
+
+def func17() -> None:
+    import sys
+
+    gen = (
+        reveal_type(1 if sys.version_info >= (3, 0) else "", expected_text="Literal[1, '']")
+        for _ in range(1)
+    )
+    sys = FakeSys()
+    next(gen)
+
+
+def func18() -> None:
+    import os as env
+
+    for _ in range(2):
+        if env.name == "java":
+            # This should generate an error.
+            y: int = "error!"
+
+        env = FakeOs()

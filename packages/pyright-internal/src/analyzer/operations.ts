@@ -852,7 +852,7 @@ export function getTypeOfTernaryOperation(
         node.d.testExpr,
         fileInfo.executionEnvironment,
         fileInfo.definedConstants,
-        getScopeForNode(node.d.testExpr, getInfoReader(evaluator))
+        nodeInfo
     );
 
     if (constExprValue !== false && evaluator.isNodeReachable(node.d.ifExpr)) {
