@@ -12207,7 +12207,8 @@ export function createTypeEvaluator(
                 const constExprValue = evaluateStaticBoolExpression(
                     node.d.rightExpr,
                     fileInfo.executionEnvironment,
-                    fileInfo.definedConstants
+                    fileInfo.definedConstants,
+                    nodeInfo
                 );
 
                 if (constExprValue !== undefined) {
@@ -12731,7 +12732,8 @@ export function createTypeEvaluator(
                         const constArgValue = evaluateStaticBoolExpression(
                             arg.d.valueExpr,
                             fileInfo.executionEnvironment,
-                            fileInfo.definedConstants
+                            fileInfo.definedConstants,
+                            nodeInfo
                         );
 
                         if (constArgValue === undefined) {

@@ -9,18 +9,43 @@
  */
 
 import { ExecutionEnvironment, PythonPlatform } from '../common/configOptions';
-import { PythonReleaseLevel, PythonVersion } from '../common/pythonVersion';
+import { PythonVersion } from '../common/pythonVersion';
 import {
     ArgCategory,
     DictionaryEntryNode,
     ExpressionNode,
+    ListNode,
     NameNode,
     NumberNode,
+    ParseNode,
     ParseNodeType,
     StringListNode,
     TupleNode,
 } from '../parser/parseNodes';
-import { KeywordType, OperatorType } from '../parser/tokenizerTypes';
+import { KeywordType, OperatorType, StringTokenFlags } from '../parser/tokenizerTypes';
+import { AnalyzerNodeInfoReader, getFlowNode } from './analyzerNodeInfo';
+import {
+    FlowAssignment,
+    FlowCall,
+    FlowCondition,
+    FlowFlags,
+    FlowLabel,
+    FlowNode,
+    FlowPostFinally,
+    FlowWildcardImport,
+} from './codeFlowTypes';
+import { Declaration, DeclarationType } from './declaration';
+import { getExecutionScopeNode, isNodeContainedWithin, NameNodeWalker } from './parseTreeUtils';
+import { getScopeForNode } from './scopeUtils';
+
+const _mirroredComparisonOperators: Map<OperatorType, OperatorType> = new Map([
+    [OperatorType.GreaterThan, OperatorType.LessThan],
+    [OperatorType.LessThan, OperatorType.GreaterThan],
+    [OperatorType.GreaterThanOrEqual, OperatorType.LessThanOrEqual],
+    [OperatorType.LessThanOrEqual, OperatorType.GreaterThanOrEqual],
+    [OperatorType.Equals, OperatorType.Equals],
+    [OperatorType.NotEquals, OperatorType.NotEquals],
+]);
 
 // Returns undefined if the expression cannot be evaluated
 // statically as a bool value or true/false if it can.
@@ -28,17 +53,9 @@ export function evaluateStaticBoolExpression(
     node: ExpressionNode,
     execEnv: ExecutionEnvironment,
     definedConstants: Map<string, boolean | string>,
-    typingImportAliases?: string[],
-    sysImportAliases?: string[]
+    nodeInfo: AnalyzerNodeInfoReader
 ): boolean | undefined {
-    return _evaluateStaticBoolOrBoolLikeExpression(
-        node,
-        execEnv,
-        definedConstants,
-        typingImportAliases,
-        sysImportAliases,
-        _evaluateBoolConstant
-    );
+    return _evaluateStaticBoolOrBoolLikeExpression(node, execEnv, definedConstants, nodeInfo, _evaluateBoolConstant);
 }
 
 // Similar to evaluateStaticBoolExpression except that it handles other non-bool
@@ -48,17 +65,9 @@ export function evaluateStaticBoolLikeExpression(
     node: ExpressionNode,
     execEnv: ExecutionEnvironment,
     definedConstants: Map<string, boolean | string>,
-    typingImportAliases?: string[],
-    sysImportAliases?: string[]
+    nodeInfo: AnalyzerNodeInfoReader
 ): boolean | undefined {
-    return _evaluateStaticBoolOrBoolLikeExpression(
-        node,
-        execEnv,
-        definedConstants,
-        typingImportAliases,
-        sysImportAliases,
-        _evaluateBoolLikeLiteral
-    );
+    return _evaluateStaticBoolOrBoolLikeExpression(node, execEnv, definedConstants, nodeInfo, _evaluateBoolLikeLiteral);
 }
 
 // Shared implementation of the two functions above.
@@ -67,8 +76,7 @@ function _evaluateStaticBoolOrBoolLikeExpression(
     node: ExpressionNode,
     execEnv: ExecutionEnvironment,
     definedConstants: Map<string, boolean | string>,
-    typingImportAliases: string[] | undefined,
-    sysImportAliases: string[] | undefined,
+    nodeInfo: AnalyzerNodeInfoReader,
     evaluateLeafAsBool: (node: ExpressionNode) => boolean | undefined
 ): boolean | undefined {
     if (node.nodeType === ParseNodeType.AssignmentExpression) {
@@ -76,8 +84,7 @@ function _evaluateStaticBoolOrBoolLikeExpression(
             node.d.rightExpr,
             execEnv,
             definedConstants,
-            typingImportAliases,
-            sysImportAliases,
+            nodeInfo,
             evaluateLeafAsBool
         );
     }
@@ -88,8 +95,7 @@ function _evaluateStaticBoolOrBoolLikeExpression(
                 node.d.expr,
                 execEnv,
                 definedConstants,
-                typingImportAliases,
-                sysImportAliases,
+                nodeInfo,
                 // `not x` always forces a truthiness context on its operand and yields real `bool`.
                 // So the operand is folded with the bool-like leaf even for strict callers.
                 _evaluateBoolLikeLiteral
@@ -105,16 +111,14 @@ function _evaluateStaticBoolOrBoolLikeExpression(
                 node.d.leftExpr,
                 execEnv,
                 definedConstants,
-                typingImportAliases,
-                sysImportAliases,
+                nodeInfo,
                 evaluateLeafAsBool
             );
             const rightValue = _evaluateStaticBoolOrBoolLikeExpression(
                 node.d.rightExpr,
                 execEnv,
                 definedConstants,
-                typingImportAliases,
-                sysImportAliases,
+                nodeInfo,
                 evaluateLeafAsBool
             );
 
@@ -129,68 +133,72 @@ function _evaluateStaticBoolOrBoolLikeExpression(
             }
         }
 
+        let leftExpr = node.d.leftExpr;
+        let rightExpr = node.d.rightExpr;
+        let operator: OperatorType = node.d.operator;
+
+        const mirroredOperator = _mirroredComparisonOperators.get(operator);
         if (
-            _isSysVersionInfoExpression(node.d.leftExpr, sysImportAliases) &&
-            node.d.rightExpr.nodeType === ParseNodeType.Tuple
+            mirroredOperator !== undefined &&
+            _isStaticComparisonLiteral(leftExpr) &&
+            !_isStaticComparisonLiteral(rightExpr)
         ) {
+            [leftExpr, rightExpr] = [rightExpr, leftExpr];
+            operator = mirroredOperator;
+        }
+
+        if (_isSysVersionInfoExpression(leftExpr, nodeInfo) && rightExpr.nodeType === ParseNodeType.Tuple) {
             // Handle the special case of "sys.version_info >= (3, x)"
-            const comparisonVersion = _convertTupleToVersion(node.d.rightExpr);
-            return _evaluateVersionBinaryOperation(node.d.operator, execEnv.pythonVersion, comparisonVersion);
+            return _evaluateComparisonResult(operator, _compareVersionInfoToTuple(execEnv.pythonVersion, rightExpr));
         }
 
         if (
-            node.d.leftExpr.nodeType === ParseNodeType.Index &&
-            _isSysVersionInfoExpression(node.d.leftExpr.d.leftExpr, sysImportAliases) &&
-            node.d.leftExpr.d.items.length === 1 &&
-            !node.d.leftExpr.d.trailingComma &&
-            !node.d.leftExpr.d.items[0].d.name &&
-            node.d.leftExpr.d.items[0].d.argCategory === ArgCategory.Simple &&
-            node.d.leftExpr.d.items[0].d.valueExpr.nodeType === ParseNodeType.Number &&
-            !node.d.leftExpr.d.items[0].d.valueExpr.d.isImaginary &&
-            node.d.leftExpr.d.items[0].d.valueExpr.d.value === 0 &&
-            node.d.rightExpr.nodeType === ParseNodeType.Number &&
-            node.d.rightExpr.d.isInteger &&
-            typeof node.d.rightExpr.d.value === 'number'
+            leftExpr.nodeType === ParseNodeType.Index &&
+            _isSysVersionInfoExpression(leftExpr.d.leftExpr, nodeInfo) &&
+            leftExpr.d.items.length === 1 &&
+            !leftExpr.d.trailingComma &&
+            !leftExpr.d.items[0].d.name &&
+            leftExpr.d.items[0].d.argCategory === ArgCategory.Simple &&
+            leftExpr.d.items[0].d.valueExpr.nodeType === ParseNodeType.Number &&
+            !leftExpr.d.items[0].d.valueExpr.d.isImaginary &&
+            leftExpr.d.items[0].d.valueExpr.d.value === 0 &&
+            rightExpr.nodeType === ParseNodeType.Number &&
+            rightExpr.d.isInteger &&
+            typeof rightExpr.d.value === 'number'
         ) {
             // Handle the special case of "sys.version_info[0] >= X"
             return _evaluateVersionBinaryOperation(
-                node.d.operator,
+                operator,
                 PythonVersion.create(execEnv.pythonVersion.major, 0),
-                PythonVersion.create(node.d.rightExpr.d.value, 0)
+                PythonVersion.create(rightExpr.d.value, 0)
             );
         }
 
-        if (
-            _isSysPlatformInfoExpression(node.d.leftExpr, sysImportAliases) &&
-            node.d.rightExpr.nodeType === ParseNodeType.StringList
-        ) {
+        if (_isSysPlatformInfoExpression(leftExpr, nodeInfo) && rightExpr.nodeType === ParseNodeType.StringList) {
             // Handle the special case of "sys.platform != 'X'"
-            const comparisonPlatform = node.d.rightExpr.d.strings.map((s) => s.d.value).join('');
-            const expectedPlatformName = _getExpectedPlatformNameFromPlatform(execEnv);
-            return _evaluateStringBinaryOperation(node.d.operator, expectedPlatformName, comparisonPlatform);
+            return _evaluateStrComparisonToStringList(
+                operator,
+                rightExpr,
+                _getExpectedPlatformNameFromPlatform(execEnv)
+            );
         }
 
-        if (_isOsNameInfoExpression(node.d.leftExpr) && node.d.rightExpr.nodeType === ParseNodeType.StringList) {
+        if (_isOsNameInfoExpression(leftExpr, nodeInfo) && rightExpr.nodeType === ParseNodeType.StringList) {
             // Handle the special case of "os.name == 'X'"
-            const comparisonOsName = node.d.rightExpr.d.strings.map((s) => s.d.value).join('');
-            const expectedOsName = _getExpectedOsNameFromPlatform(execEnv);
-            if (expectedOsName !== undefined) {
-                return _evaluateStringBinaryOperation(node.d.operator, expectedOsName, comparisonOsName);
-            }
+            return _evaluateStrComparisonToStringList(operator, rightExpr, _getExpectedOsNameFromPlatform(execEnv));
         } else {
             // Handle the special case of <definedConstant> == 'X' or <definedConstant> != 'X'.
-            if (node.d.rightExpr.nodeType === ParseNodeType.StringList) {
+            if (rightExpr.nodeType === ParseNodeType.StringList) {
                 let constantValue: string | number | boolean | undefined;
 
-                if (node.d.leftExpr.nodeType === ParseNodeType.Name) {
-                    constantValue = definedConstants.get(node.d.leftExpr.d.value);
-                } else if (node.d.leftExpr.nodeType === ParseNodeType.MemberAccess) {
-                    constantValue = definedConstants.get(node.d.leftExpr.d.member.d.value);
+                if (leftExpr.nodeType === ParseNodeType.Name) {
+                    constantValue = definedConstants.get(leftExpr.d.value);
+                } else if (leftExpr.nodeType === ParseNodeType.MemberAccess) {
+                    constantValue = definedConstants.get(leftExpr.d.member.d.value);
                 }
 
                 if (constantValue !== undefined && typeof constantValue === 'string') {
-                    const comparisonStringName = node.d.rightExpr.d.strings.map((s) => s.d.value).join('');
-                    return _evaluateStringBinaryOperation(node.d.operator, constantValue, comparisonStringName);
+                    return _evaluateStrComparisonToStringList(operator, rightExpr, constantValue);
                 }
             }
         }
@@ -205,10 +213,10 @@ function _evaluateStaticBoolOrBoolLikeExpression(
         }
     } else if (node.nodeType === ParseNodeType.MemberAccess) {
         if (
-            typingImportAliases &&
             node.d.member.d.value === 'TYPE_CHECKING' &&
             node.d.leftExpr.nodeType === ParseNodeType.Name &&
-            typingImportAliases.some((alias) => alias === (node.d.leftExpr as NameNode).d.value)
+            (_isImportedModuleName(node.d.leftExpr, 'typing', nodeInfo) ||
+                _isImportedModuleName(node.d.leftExpr, 'typing_extensions', nodeInfo))
         ) {
             return true;
         }
@@ -317,59 +325,102 @@ function _evaluateDictTruthiness(items: DictionaryEntryNode[]): boolean | undefi
     return undefined;
 }
 
-function _convertTupleToVersion(node: TupleNode): PythonVersion | undefined {
-    if (node.d.items.length >= 2) {
-        if (
-            node.d.items[0].nodeType === ParseNodeType.Number &&
-            !node.d.items[0].d.isImaginary &&
-            node.d.items[1].nodeType === ParseNodeType.Number &&
-            !node.d.items[1].d.isImaginary
-        ) {
-            const majorNode = node.d.items[0];
-            const minorNode = node.d.items[1];
-            if (typeof majorNode.d.value !== 'number' || typeof minorNode.d.value !== 'number') {
+// Compares sys.version_info with the tuple as Python compares tuples. Returns undefined
+// if the result depends on a part of the version that isn't configured.
+function _compareVersionInfoToTuple(version: PythonVersion, node: TupleNode): number | undefined {
+    const versionInfo = [version.major, version.minor, version.micro, version.releaseLevel, version.serial];
+    const items = _expandUnpackedItems(node);
+
+    if (!items) {
+        return undefined;
+    }
+
+    for (let i = 0; i < items.length; i++) {
+        if (i >= versionInfo.length) {
+            return -1;
+        }
+
+        const value = versionInfo[i];
+        const item = items[i];
+
+        if (typeof value === 'number') {
+            if (item.nodeType !== ParseNodeType.Number || item.d.isImaginary || typeof item.d.value !== 'number') {
                 return undefined;
             }
 
-            const major = majorNode.d.value;
-            const minor = minorNode.d.value;
-            let micro: number | undefined;
+            if (value !== item.d.value) {
+                return value < item.d.value ? -1 : 1;
+            }
+        } else if (typeof value === 'string') {
             if (
-                node.d.items.length >= 3 &&
-                node.d.items[2].nodeType === ParseNodeType.Number &&
-                !node.d.items[2].d.isImaginary &&
-                typeof node.d.items[2].d.value === 'number'
+                item.nodeType !== ParseNodeType.StringList ||
+                item.d.strings.some(
+                    (s) => s.nodeType !== ParseNodeType.String || s.d.token.flags & StringTokenFlags.Bytes
+                )
             ) {
-                micro = node.d.items[2].d.value;
+                return undefined;
             }
 
-            let releaseLevel: PythonReleaseLevel | undefined;
-            if (
-                node.d.items.length >= 4 &&
-                node.d.items[3].nodeType === ParseNodeType.StringList &&
-                node.d.items[3].d.strings.length === 1 &&
-                node.d.items[3].d.strings[0].nodeType === ParseNodeType.String
-            ) {
-                releaseLevel = node.d.items[3].d.strings[0].d.value as PythonReleaseLevel;
+            const itemValue = item.d.strings.map((s) => s.d.value).join('');
+            if (value !== itemValue) {
+                return value < itemValue ? -1 : 1;
             }
-
-            let serial: number | undefined;
-            if (
-                node.d.items.length >= 5 &&
-                node.d.items[4].nodeType === ParseNodeType.Number &&
-                !node.d.items[4].d.isImaginary &&
-                typeof node.d.items[4].d.value === 'number'
-            ) {
-                serial = node.d.items[4].d.value;
-            }
-
-            return PythonVersion.create(major, minor, micro, releaseLevel, serial);
+        } else {
+            return undefined;
         }
-    } else if (node.d.items.length === 1) {
-        const major = node.d.items[0] as NumberNode;
-        if (typeof major.d.value === 'number') {
-            return PythonVersion.create(major.d.value, 0);
+    }
+
+    return items.length < versionInfo.length ? 1 : 0;
+}
+
+// Returns the items with unpacked tuple and list expressions inlined, or
+// undefined if an unpacked item isn't one or is a list comprehension.
+function _expandUnpackedItems(node: TupleNode | ListNode): ExpressionNode[] | undefined {
+    const items: ExpressionNode[] = [];
+
+    for (const item of node.d.items) {
+        if (item.nodeType === ParseNodeType.Comprehension) {
+            return undefined;
         }
+
+        if (item.nodeType !== ParseNodeType.Unpack) {
+            items.push(item);
+            continue;
+        }
+
+        if (item.d.expr.nodeType !== ParseNodeType.Tuple && item.d.expr.nodeType !== ParseNodeType.List) {
+            return undefined;
+        }
+
+        const innerItems = _expandUnpackedItems(item.d.expr);
+        if (!innerItems) {
+            return undefined;
+        }
+
+        items.push(...innerItems);
+    }
+
+    return items;
+}
+
+function _evaluateComparisonResult(operatorType: OperatorType, comparison: number | undefined): boolean | undefined {
+    if (comparison === undefined) {
+        return undefined;
+    }
+
+    switch (operatorType) {
+        case OperatorType.LessThan:
+            return comparison < 0;
+        case OperatorType.LessThanOrEqual:
+            return comparison <= 0;
+        case OperatorType.GreaterThan:
+            return comparison > 0;
+        case OperatorType.GreaterThanOrEqual:
+            return comparison >= 0;
+        case OperatorType.Equals:
+            return comparison === 0;
+        case OperatorType.NotEquals:
+            return comparison !== 0;
     }
 
     return undefined;
@@ -425,42 +476,232 @@ function _evaluateStringBinaryOperation(
     return undefined;
 }
 
-function _isSysVersionInfoExpression(node: ExpressionNode, sysImportAliases: string[] = ['sys']): boolean {
+function _evaluateStrComparisonToStringList(
+    operator: OperatorType,
+    node: StringListNode,
+    expectedValue: string | undefined
+): boolean | undefined {
+    if (node.d.strings.some((s) => s.nodeType === ParseNodeType.FormatString)) {
+        return undefined;
+    }
+    if (node.d.strings.some((s) => s.d.token.flags & StringTokenFlags.Bytes)) {
+        if (operator === OperatorType.Equals) {
+            return false;
+        } else if (operator === OperatorType.NotEquals) {
+            return true;
+        } else {
+            return undefined;
+        }
+    }
+    return _evaluateStringBinaryOperation(operator, expectedValue, node.d.strings.map((s) => s.d.value).join(''));
+}
+
+function _isStaticComparisonLiteral(node: ExpressionNode): boolean {
+    return (
+        node.nodeType === ParseNodeType.Tuple ||
+        node.nodeType === ParseNodeType.Number ||
+        node.nodeType === ParseNodeType.StringList
+    );
+}
+
+function _isSysVersionInfoExpression(node: ExpressionNode, nodeInfo: AnalyzerNodeInfoReader): boolean {
     if (node.nodeType === ParseNodeType.MemberAccess) {
         if (node.d.leftExpr.nodeType === ParseNodeType.Name && node.d.member.d.value === 'version_info') {
-            if (sysImportAliases.some((alias) => alias === (node.d.leftExpr as NameNode).d.value)) {
-                return true;
-            }
+            return _isImportedModuleName(node.d.leftExpr, 'sys', nodeInfo);
         }
     }
 
     return false;
 }
 
-function _isSysPlatformInfoExpression(node: ExpressionNode, sysImportAliases: string[] = ['sys']): boolean {
+function _isSysPlatformInfoExpression(node: ExpressionNode, nodeInfo: AnalyzerNodeInfoReader): boolean {
     if (node.nodeType === ParseNodeType.MemberAccess) {
         if (node.d.leftExpr.nodeType === ParseNodeType.Name && node.d.member.d.value === 'platform') {
-            if (sysImportAliases.some((alias) => alias === (node.d.leftExpr as NameNode).d.value)) {
-                return true;
-            }
+            return _isImportedModuleName(node.d.leftExpr, 'sys', nodeInfo);
         }
     }
 
     return false;
 }
 
-function _isOsNameInfoExpression(node: ExpressionNode): boolean {
+function _isOsNameInfoExpression(node: ExpressionNode, nodeInfo: AnalyzerNodeInfoReader): boolean {
     if (node.nodeType === ParseNodeType.MemberAccess) {
+        if (node.d.leftExpr.nodeType === ParseNodeType.Name && node.d.member.d.value === 'name') {
+            return _isImportedModuleName(node.d.leftExpr, 'os', nodeInfo);
+        }
+    }
+
+    return false;
+}
+
+function _isImportedModuleName(node: NameNode, moduleName: string, nodeInfo: AnalyzerNodeInfoReader): boolean {
+    const symbolWithScope = getScopeForNode(node, nodeInfo)?.lookUpSymbolRecursive(node.d.value, {
+        useProxyScope: true,
+    });
+    if (!symbolWithScope) {
+        return false;
+    }
+
+    const declarations = symbolWithScope.symbol.getDeclarations();
+    const isModuleImport = (decl: Declaration) =>
+        decl.type === DeclarationType.Alias && decl.moduleName === moduleName && !decl.symbolName;
+    if (!declarations.some(isModuleImport)) {
+        return false;
+    }
+
+    const rebindingDecls = declarations.filter(
+        (decl) =>
+            !isModuleImport(decl) &&
+            !(decl.type === DeclarationType.Variable && !!decl.typeAnnotationNode && !decl.inferredTypeSource)
+    );
+
+    // The code flow of the node's scope doesn't order a node that is evaluated
+    // later, from another execution scope or a generator, after its rebinding.
+    if (symbolWithScope.isBeyondExecutionScope) {
+        return rebindingDecls.length === 0;
+    }
+
+    // The binder evaluates the node before it binds what follows, so a later
+    // rebinding has no declaration yet. Any use of the name outside an
+    // attribute access or a module name counts as one: in a loop that contains
+    // the node, or anywhere in the execution scope if the node is in a generator.
+    const executionScopeNode = getExecutionScopeNode(node, nodeInfo);
+    let rebindingScopeNode: ParseNode | undefined;
+    for (let curNode = node.parent; curNode && curNode !== executionScopeNode; curNode = curNode.parent) {
+        if (curNode.nodeType === ParseNodeType.Comprehension && curNode.d.isGenerator) {
+            rebindingScopeNode = executionScopeNode;
+            break;
+        }
+
         if (
-            node.d.leftExpr.nodeType === ParseNodeType.Name &&
-            node.d.leftExpr.d.value === 'os' &&
-            node.d.member.d.value === 'name'
+            curNode.nodeType === ParseNodeType.For ||
+            curNode.nodeType === ParseNodeType.While ||
+            curNode.nodeType === ParseNodeType.Comprehension
+        ) {
+            rebindingScopeNode = curNode;
+        }
+    }
+
+    if (rebindingScopeNode) {
+        let isRebound = false;
+        new NameNodeWalker((nameNode) => {
+            if (
+                nameNode.d.value === node.d.value &&
+                nameNode.parent?.nodeType !== ParseNodeType.MemberAccess &&
+                nameNode.parent?.nodeType !== ParseNodeType.ModuleName
+            ) {
+                isRebound = true;
+            }
+        }).walk(rebindingScopeNode);
+
+        if (isRebound) {
+            return false;
+        }
+    }
+
+    if (rebindingDecls.some((decl) => _canRebindOutsideCodeFlow(decl.node, node))) {
+        return false;
+    }
+
+    const flowNode = getFlowNode(node, nodeInfo);
+    return !!flowNode && _isBoundByModuleImport(flowNode, node, symbolWithScope.symbol.id, moduleName);
+}
+
+// Determines whether a declaration is in a function, lambda or generator,
+// which can rebind the name whenever it runs.
+function _canRebindOutsideCodeFlow(declNode: ParseNode, node: ParseNode): boolean {
+    for (let curNode = declNode.parent; curNode && !isNodeContainedWithin(node, curNode); curNode = curNode.parent) {
+        if (
+            curNode.nodeType === ParseNodeType.Function ||
+            curNode.nodeType === ParseNodeType.Lambda ||
+            (curNode.nodeType === ParseNodeType.Comprehension && curNode.d.isGenerator)
         ) {
             return true;
         }
     }
 
     return false;
+}
+
+// Determines whether every path to the node binds its symbol last by an
+// import of the module.
+function _isBoundByModuleImport(flowNode: FlowNode, node: NameNode, symbolId: number, moduleName: string): boolean {
+    const visitedFlowNodeIds = new Set<number>();
+    const pendingFlowNodes = [flowNode];
+
+    while (pendingFlowNodes.length > 0) {
+        let curFlowNode = pendingFlowNodes.pop()!;
+
+        while (!visitedFlowNodeIds.has(curFlowNode.id)) {
+            visitedFlowNodeIds.add(curFlowNode.id);
+
+            if (curFlowNode.flags & (FlowFlags.UnreachableStructural | FlowFlags.UnreachableStaticCondition)) {
+                break;
+            }
+
+            if (curFlowNode.flags & FlowFlags.Assignment) {
+                const assignmentFlowNode = curFlowNode as FlowAssignment;
+                if (assignmentFlowNode.targetSymbolId === symbolId) {
+                    if (curFlowNode.flags & FlowFlags.Unbind) {
+                        return false;
+                    }
+
+                    const targetNode = assignmentFlowNode.node;
+                    const importAsNode =
+                        targetNode.parent?.nodeType === ParseNodeType.ModuleName
+                            ? targetNode.parent.parent
+                            : targetNode.parent;
+                    if (
+                        importAsNode?.nodeType !== ParseNodeType.ImportAs ||
+                        importAsNode.d.module.d.leadingDots !== 0 ||
+                        importAsNode.d.module.d.nameParts[0].d.value !== moduleName ||
+                        (importAsNode.d.alias && importAsNode.d.module.d.nameParts.length !== 1)
+                    ) {
+                        return false;
+                    }
+
+                    break;
+                }
+            }
+
+            if (
+                curFlowNode.flags & FlowFlags.WildcardImport &&
+                (curFlowNode as FlowWildcardImport).names.includes(node.d.value)
+            ) {
+                return false;
+            }
+
+            if (curFlowNode.flags & (FlowFlags.BranchLabel | FlowFlags.LoopLabel)) {
+                pendingFlowNodes.push(...(curFlowNode as FlowLabel).antecedents);
+                break;
+            }
+
+            if (
+                curFlowNode.flags &
+                (FlowFlags.Assignment |
+                    FlowFlags.Mutation |
+                    FlowFlags.VariableAnnotation |
+                    FlowFlags.WildcardImport |
+                    FlowFlags.Call |
+                    FlowFlags.TrueCondition |
+                    FlowFlags.FalseCondition |
+                    FlowFlags.TrueNeverCondition |
+                    FlowFlags.FalseNeverCondition |
+                    FlowFlags.NarrowForPattern |
+                    FlowFlags.ExhaustedMatch |
+                    FlowFlags.PreFinallyGate |
+                    FlowFlags.PostFinally)
+            ) {
+                curFlowNode = (curFlowNode as FlowAssignment | FlowCondition | FlowCall | FlowPostFinally).antecedent;
+                continue;
+            }
+
+            // The start of the scope, where the name is unbound.
+            return false;
+        }
+    }
+
+    return true;
 }
 
 function _getExpectedPlatformNameFromPlatform(execEnv: ExecutionEnvironment): string | undefined {

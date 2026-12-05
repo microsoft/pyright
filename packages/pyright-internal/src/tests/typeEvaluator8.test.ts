@@ -39,6 +39,7 @@ import { applySolvedTypeVars, TypeVarTransformer } from '../analyzer/typeUtils';
 import { ConfigOptions } from '../common/configOptions';
 import { DiagnosticRule } from '../common/diagnosticRules';
 import {
+    PythonVersion,
     pythonVersion3_10,
     pythonVersion3_11,
     pythonVersion3_8,
@@ -1347,25 +1348,60 @@ test('StaticExpression1', () => {
     configOptions.defaultPythonPlatform = 'windows';
 
     const analysisResults1 = TestUtils.typeAnalyzeSampleFiles(['staticExpression1.py'], configOptions);
-    TestUtils.validateResults(analysisResults1, 9);
+    TestUtils.validateResults(analysisResults1, 23);
 
     configOptions.defaultPythonVersion = pythonVersion3_11;
     configOptions.defaultPythonPlatform = 'Linux';
 
     const analysisResults2 = TestUtils.typeAnalyzeSampleFiles(['staticExpression1.py'], configOptions);
-    TestUtils.validateResults(analysisResults2, 6);
+    TestUtils.validateResults(analysisResults2, 17);
 
     configOptions.defineConstant.set('DEFINED_TRUE', true);
     configOptions.defineConstant.set('DEFINED_FALSE', false);
     configOptions.defineConstant.set('DEFINED_STR', 'hi!');
     const analysisResults3 = TestUtils.typeAnalyzeSampleFiles(['staticExpression1.py'], configOptions);
-    TestUtils.validateResults(analysisResults3, 0);
+    TestUtils.validateResults(analysisResults3, 9);
+});
+
+test('StaticExpressionDefinedConstants1', () => {
+    const configOptions = new ConfigOptions(Uri.empty());
+    configOptions.defaultPythonVersion = pythonVersion3_13;
+    configOptions.defaultPythonPlatform = 'Linux';
+    configOptions.defineConstant.set('MODE', 'hi!');
+
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['staticExpressionDefinedConstants1.py'], configOptions);
+    const expectedLines = [14, 20, 25, 31, 37, 43, 44, 49, 50, 55, 56, 61, 62, 67, 73, 74, 79, 80];
+    const expectedDiagnostics = expectedLines.map((line) => [line, DiagnosticRule.reportReturnType]);
+    expectedDiagnostics.push([110, DiagnosticRule.reportArgumentType]);
+    TestUtils.validateResults(analysisResults, expectedDiagnostics.length);
+    assert.deepStrictEqual(
+        [...analysisResults[0].errors]
+            .sort((a, b) => a.range.start.line - b.range.start.line)
+            .map((diagnostic) => [diagnostic.range.start.line + 1, diagnostic.getRule()]),
+        expectedDiagnostics
+    );
 });
 
 test('StaticExpression2', () => {
     const analysisResults = TestUtils.typeAnalyzeSampleFiles(['staticExpression2.py']);
 
     TestUtils.validateResults(analysisResults, 0);
+});
+
+test('StaticExpression3', () => {
+    const configOptions = new ConfigOptions(Uri.empty());
+    configOptions.defaultPythonVersion = PythonVersion.create(3, 13, 2, 'final', 0);
+
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['staticExpression3.py'], configOptions);
+    TestUtils.validateResults(analysisResults, 1);
+});
+
+test('StaticExpression4', () => {
+    const configOptions = new ConfigOptions(Uri.empty());
+    configOptions.defaultPythonVersion = pythonVersion3_13;
+
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['staticExpression4.py'], configOptions);
+    TestUtils.validateResults(analysisResults, 1);
 });
 
 test('StaticExpressionLiteral1', () => {
