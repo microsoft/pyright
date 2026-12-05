@@ -91,10 +91,11 @@ reveal_type(variadic("b", 2), expected_text="tuple[str, str, int]")
 variadic_int = partial(variadic_func, 2)
 reveal_type(variadic_int(1), expected_text="tuple[int, int]")
 
-# The deferred TypeVarTuple persists through another partial application.
-# Note: binding arguments on an already-deferred partial pins the deferred
-# tuple, so only the remaining (unbound) elements are still accepted.
+# The deferred TypeVarTuple persists through another partial application;
+# binding more arguments extends the bound prefix instead of pinning it.
 variadic2 = partial(variadic, "b")
-# This should generate an error.
+reveal_type(variadic2(), expected_text="tuple[str, str]")
+
+# This should generate no error.
 variadic2(1)
-reveal_type(variadic2(1), expected_text="tuple[str, str]")
+reveal_type(variadic2(1), expected_text="tuple[str, str, int]")

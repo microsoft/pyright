@@ -1217,7 +1217,13 @@ test('Partial9', () => {
 test('Partial10', () => {
     const analysisResults = TestUtils.typeAnalyzeSampleFiles(['partial10.py']);
 
-    TestUtils.validateResults(analysisResults, 7);
+    TestUtils.validateResults(analysisResults, 5);
+});
+
+test('Partial11', () => {
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['partial11.py']);
+
+    TestUtils.validateResults(analysisResults, 5);
 });
 
 test('TotalOrdering1', () => {

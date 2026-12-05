@@ -487,8 +487,10 @@ function applyPartialTransformToFunction(
 
             variadicBoundArgs.forEach((boundArg) => {
                 const typeArg = tupleTypeArgs[tupleTypeArgIndex];
+                const isOpenEnded = !!typeArg && (typeArg.isUnbounded || isUnpackedTypeVarTuple(typeArg.type));
                 const isCompatible = typeArg
-                    ? evaluator.assignType(typeArg.type, boundArg.type, /* diag */ undefined, new ConstraintTracker())
+                    ? isOpenEnded ||
+                      evaluator.assignType(typeArg.type, boundArg.type, /* diag */ undefined, new ConstraintTracker())
                     : false;
 
                 if (!isCompatible) {
@@ -651,9 +653,13 @@ function applyPartialTransformToFunction(
         partialCallMemberType.shared.name,
         partialCallMemberType.shared.fullName,
         partialCallMemberType.shared.moduleName,
-        // The synthesized signature isn't a gradual "(*args, **kwargs)" form, so
-        // don't propagate that flag from the original __call__ method.
-        partialCallMemberType.shared.flags & ~FunctionTypeFlags.GradualCallableForm,
+        // Preserve the gradual callable form flag if the specialized signature is
+        // still gradual (e.g. "(*args: Any, **kwargs: Any)"); otherwise clear it
+        // because the synthesized signature isn't a gradual form.
+        partialCallMemberType.shared.flags &
+            (specializedFunctionType.shared.flags & FunctionTypeFlags.GradualCallableForm
+                ? FunctionTypeFlags.GradualCallableForm
+                : ~FunctionTypeFlags.GradualCallableForm),
         specializedFunctionType.shared.docString
     );
 
@@ -688,6 +694,19 @@ function replaceVariadicParamType(funcType: FunctionType, paramIndex: number, ne
     );
     const newFuncType = FunctionType.clone(funcType);
     newFuncType.shared.parameters = params;
+
+    // getParamType prefers the specialized parameter types when present (e.g.
+    // for bound methods or previously specialized functions), so update those
+    // as well or the replacement would have no effect.
+    if (newFuncType.priv.specializedTypes) {
+        newFuncType.priv.specializedTypes = {
+            ...newFuncType.priv.specializedTypes,
+            parameterTypes: newFuncType.priv.specializedTypes.parameterTypes.map((paramType, index) =>
+                index === paramIndex ? newParamType : paramType
+            ),
+        };
+    }
+
     return newFuncType;
 }
 
