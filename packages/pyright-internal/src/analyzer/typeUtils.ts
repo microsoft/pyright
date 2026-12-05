@@ -1528,6 +1528,32 @@ export function partiallySpecializeType(
         return type;
     }
 
+    // Fast path for types that cannot contain any TypeVars or Self references
+    // to substitute, avoiding ConstraintSolution and TypeVarTransformer setup.
+    if (!type.props?.condition && !type.props?.typeAliasInfo?.typeArgs) {
+        if (
+            type.category === TypeCategory.Any ||
+            type.category === TypeCategory.Unknown ||
+            type.category === TypeCategory.Never ||
+            type.category === TypeCategory.Unbound ||
+            type.category === TypeCategory.Module
+        ) {
+            return type;
+        }
+
+        if (
+            type.category === TypeCategory.Class &&
+            ClassType.getTypeParams(type).length === 0 &&
+            !ClassType.isSpecialBuiltIn(type) &&
+            !ClassType.isBuiltIn(type, 'type') &&
+            !type.priv.fgetInfo &&
+            !type.priv.fsetInfo &&
+            !type.priv.fdelInfo
+        ) {
+            return type;
+        }
+    }
+
     // Partially specialize the type using the specialized class type vars.
     const solution = buildSolutionFromSpecializedClass(contextClassType);
 
@@ -1795,8 +1821,7 @@ export function lookUpClassMember(
     // Skip the "type" class as an optimization because it is known to not
     // define any instance variables, and it's by far the most common metaclass.
     if (metaclass && isClass(metaclass) && !ClassType.isBuiltIn(metaclass, 'type')) {
-        const metaMemberItr = getClassMemberIterator(metaclass, memberName, MemberAccessFlags.SkipClassMembers);
-        let metaMember = metaMemberItr.next()?.value;
+        let metaMember = lookUpFirstClassMember(metaclass, memberName, MemberAccessFlags.SkipClassMembers);
 
         // type.__dict__ describes class namespaces, not instance dictionaries.
         if (
@@ -1819,9 +1844,160 @@ export function lookUpClassMember(
         }
     }
 
-    const memberItr = getClassMemberIterator(classType, memberName, flags, skipMroClass);
+    return lookUpFirstClassMember(classType, memberName, flags, skipMroClass);
+}
 
-    return memberItr.next()?.value;
+// Non-generator fast path for lookUpClassMember that avoids generator/iterator
+// allocations and defers partiallySpecializeType until a matching symbol is found.
+function lookUpFirstClassMember(
+    classType: ClassType,
+    memberName: string,
+    flags = MemberAccessFlags.Default,
+    skipMroClass?: ClassType | undefined
+): ClassMember | undefined {
+    const declaredTypesOnly = (flags & MemberAccessFlags.DeclaredTypesOnly) !== 0;
+    const skipBaseClasses = (flags & MemberAccessFlags.SkipBaseClasses) !== 0;
+    const skipObjectBaseClass = (flags & MemberAccessFlags.SkipObjectBaseClass) !== 0;
+    const skipTypeBaseClass = (flags & MemberAccessFlags.SkipTypeBaseClass) !== 0;
+    const skipInstanceMembers = (flags & MemberAccessFlags.SkipInstanceMembers) !== 0;
+    const skipClassMembers = (flags & MemberAccessFlags.SkipClassMembers) !== 0;
+    const skipTypedDictEntries = (flags & MemberAccessFlags.SkipTypedDictEntries) !== 0;
+
+    if (flags & MemberAccessFlags.SkipOriginalClass) {
+        skipMroClass = isClassInstance(classType) ? ClassType.cloneAsInstantiable(classType) : classType;
+    }
+
+    let skippedUndeclaredType = false;
+    let foundSkipMroClass = skipMroClass === undefined;
+
+    for (const mroClass of classType.shared.mro) {
+        if (!foundSkipMroClass && skipMroClass) {
+            if (!isClass(mroClass)) {
+                foundSkipMroClass = true;
+            } else if (ClassType.isSameGenericClass(mroClass, skipMroClass)) {
+                foundSkipMroClass = true;
+                continue;
+            } else {
+                continue;
+            }
+        }
+
+        if (!isInstantiableClass(mroClass)) {
+            if (!declaredTypesOnly) {
+                const unknownClassType = isAnyOrUnknown(mroClass) ? mroClass : UnknownType.create();
+                return {
+                    symbol: Symbol.createWithType(SymbolFlags.None, mroClass),
+                    isInstanceMember: false,
+                    isClassMember: true,
+                    isClassVar: false,
+                    isSlotsMember: false,
+                    classType: unknownClassType,
+                    unspecializedClassType: unknownClassType,
+                    isReadOnly: false,
+                    isTypeDeclared: false,
+                    skippedUndeclaredType: false,
+                };
+            }
+            if (skipBaseClasses) {
+                break;
+            }
+            continue;
+        }
+
+        if (skipObjectBaseClass && ClassType.isBuiltIn(mroClass, 'object')) {
+            break;
+        }
+        if (skipTypeBaseClass && ClassType.isBuiltIn(mroClass, 'type')) {
+            break;
+        }
+
+        const rawSymbol = ClassType.getSymbolTable(mroClass).get(memberName);
+        if (rawSymbol) {
+            const skipTdEntry = skipTypedDictEntries && mroClass.shared.typedDictEntries?.knownItems.has(memberName);
+            if (!skipTdEntry) {
+                const wantInstance = !skipInstanceMembers && rawSymbol.isInstanceMember();
+                const wantClass = !skipClassMembers && rawSymbol.isClassMember();
+
+                if (wantInstance || wantClass) {
+                    const hasDeclaredType = rawSymbol.hasTypedDeclarations();
+                    if (!declaredTypesOnly || hasDeclaredType) {
+                        const specializedMroClass = partiallySpecializeType(
+                            mroClass,
+                            classType,
+                            /* typeClassType */ undefined
+                        );
+                        if (isInstantiableClass(specializedMroClass)) {
+                            if (wantInstance) {
+                                return {
+                                    symbol: rawSymbol,
+                                    isInstanceMember: true,
+                                    isClassMember: rawSymbol.isClassMember(),
+                                    isSlotsMember: rawSymbol.isSlotsMember(),
+                                    isClassVar: isEffectivelyClassVar(
+                                        rawSymbol,
+                                        ClassType.isDataClass(specializedMroClass)
+                                    ),
+                                    classType: specializedMroClass,
+                                    unspecializedClassType: mroClass,
+                                    isReadOnly: isMemberReadOnly(specializedMroClass, memberName),
+                                    isTypeDeclared: hasDeclaredType,
+                                    skippedUndeclaredType,
+                                };
+                            }
+
+                            let symbol = rawSymbol;
+                            let isInstanceMember = symbol.isInstanceMember();
+                            let isClassMember = true;
+
+                            const isDataclass = ClassType.isDataClass(specializedMroClass);
+                            const isTypedDict = ClassType.isTypedDictClass(specializedMroClass);
+                            if (hasDeclaredType && (isDataclass || isTypedDict)) {
+                                const decls = symbol.getDeclarations();
+                                if (decls.length > 0 && decls[0].type === DeclarationType.Variable) {
+                                    isInstanceMember = true;
+                                    isClassMember = isDataclass;
+                                }
+                            }
+
+                            if (
+                                memberName === '__call__' &&
+                                classType.priv.partialCallType &&
+                                ClassType.isSameGenericClass(
+                                    TypeBase.isInstance(classType)
+                                        ? ClassType.cloneAsInstantiable(classType)
+                                        : classType,
+                                    specializedMroClass
+                                )
+                            ) {
+                                symbol = Symbol.createWithType(SymbolFlags.ClassMember, classType.priv.partialCallType);
+                            }
+
+                            return {
+                                symbol,
+                                isInstanceMember,
+                                isClassMember,
+                                isSlotsMember: symbol.isSlotsMember(),
+                                isClassVar: isEffectivelyClassVar(symbol, isDataclass),
+                                classType: specializedMroClass,
+                                unspecializedClassType: mroClass,
+                                isReadOnly: false,
+                                isTypeDeclared: hasDeclaredType,
+                                skippedUndeclaredType,
+                            };
+                        }
+                    } else {
+                        skippedUndeclaredType = true;
+                    }
+                }
+            }
+        }
+
+        if (skipBaseClasses) {
+            break;
+        }
+    }
+
+    return undefined;
 }
 
 // Iterates members in a class matching memberName using the multiple-inheritance rules.
@@ -3718,11 +3894,15 @@ function transformTypePairRecursive(
 // Recursively walks a type and calls a callback for each TypeVar, allowing
 // it to be replaced with something else.
 export class TypeVarTransformer {
-    private _pendingTypeVarTransformations = new Set<TypeVarScopeId>();
-    private _pendingFunctionTransformations: (FunctionType | OverloadedType)[] = [];
+    private _pendingTypeVarTransformations: Set<TypeVarScopeId> | undefined;
+    private _pendingFunctionTransformations: (FunctionType | OverloadedType)[] | undefined;
 
     get pendingTypeVarTransformations() {
-        return this._pendingTypeVarTransformations;
+        return (this._pendingTypeVarTransformations ??= new Set<TypeVarScopeId>());
+    }
+
+    hasPendingTypeVarTransformations() {
+        return this._pendingTypeVarTransformations !== undefined && this._pendingTypeVarTransformations.size > 0;
     }
 
     apply(type: Type, recursionCount: number): Type {
@@ -3816,9 +3996,10 @@ export class TypeVarTransformer {
                 }
 
                 if (type.priv.scopeId) {
-                    this._pendingTypeVarTransformations.add(type.priv.scopeId);
+                    const pending = (this._pendingTypeVarTransformations ??= new Set<TypeVarScopeId>());
+                    pending.add(type.priv.scopeId);
                     replacementType = this.apply(replacementType, recursionCount);
-                    this._pendingTypeVarTransformations.delete(type.priv.scopeId);
+                    pending.delete(type.priv.scopeId);
                 }
             }
 
@@ -3860,24 +4041,26 @@ export class TypeVarTransformer {
 
         if (isFunction(type)) {
             // Prevent recursion.
-            if (this._pendingFunctionTransformations.some((t) => t === type)) {
+            if (this._pendingFunctionTransformations?.includes(type)) {
                 return type;
             }
 
-            this._pendingFunctionTransformations.push(type);
+            const pendingFuncs = (this._pendingFunctionTransformations ??= []);
+            pendingFuncs.push(type);
             const result = this.transformTypeVarsInFunctionType(type, recursionCount);
-            this._pendingFunctionTransformations.pop();
+            pendingFuncs.pop();
 
             return result;
         }
 
         if (isOverloaded(type)) {
             // Prevent recursion.
-            if (this._pendingFunctionTransformations.some((t) => t === type)) {
+            if (this._pendingFunctionTransformations?.includes(type)) {
                 return type;
             }
 
-            this._pendingFunctionTransformations.push(type);
+            const pendingFuncs = (this._pendingFunctionTransformations ??= []);
+            pendingFuncs.push(type);
 
             let requiresUpdate = false;
 
@@ -3910,7 +4093,7 @@ export class TypeVarTransformer {
                 }
             }
 
-            this._pendingFunctionTransformations.pop();
+            pendingFuncs.pop();
 
             // Construct a new overload with the specialized function types.
             return requiresUpdate ? OverloadedType.create(newOverloads, newImpl) : type;
@@ -3955,7 +4138,7 @@ export class TypeVarTransformer {
         let requiresUpdate = false;
         const newTypeArgs = aliasInfo.typeArgs.map((typeArg) => {
             const updatedType = this.apply(typeArg, recursionCount);
-            if (type !== updatedType) {
+            if (typeArg !== updatedType) {
                 requiresUpdate = true;
             }
             return updatedType;
@@ -4304,7 +4487,7 @@ export class TypeVarTransformer {
     }
 
     private _isTypeVarScopePending(typeVarScopeId: TypeVarScopeId | undefined) {
-        return !!typeVarScopeId && this._pendingTypeVarTransformations.has(typeVarScopeId);
+        return !!typeVarScopeId && !!this._pendingTypeVarTransformations?.has(typeVarScopeId);
     }
 }
 
@@ -4739,7 +4922,7 @@ class ApplySolvedTypeVarsTransformer extends TypeVarTransformer {
 
     private _shouldReplaceUnsolvedTypeVar(typeVar: TypeVarType): boolean {
         // Never replace nested TypeVars with unknown.
-        if (this.pendingTypeVarTransformations.size > 0) {
+        if (this.hasPendingTypeVarTransformations()) {
             return false;
         }
 

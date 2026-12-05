@@ -84,10 +84,19 @@ export interface ParamListDetailsOptions {
     disallowExtraKwargsForTd?: boolean;
 }
 
+const paramListDetailsCacheDefault = new WeakMap<FunctionType, ParamListDetails>();
+const paramListDetailsCacheDisallowTd = new WeakMap<FunctionType, ParamListDetails>();
+
 // Examines the input parameters within a function signature and creates a
 // "virtual list" of parameters, stripping out any markers and expanding
 // any *args with unpacked tuples.
 export function getParamListDetails(type: FunctionType, options?: ParamListDetailsOptions): ParamListDetails {
+    const cache = options?.disallowExtraKwargsForTd ? paramListDetailsCacheDisallowTd : paramListDetailsCacheDefault;
+    const cached = cache.get(type);
+    if (cached) {
+        return cached;
+    }
+
     const result: ParamListDetails = {
         firstPositionOrKeywordIndex: 0,
         positionParamCount: 0,
@@ -343,6 +352,10 @@ export function getParamListDetails(type: FunctionType, options?: ParamListDetai
     );
     if (result.firstPositionOrKeywordIndex < 0) {
         result.firstPositionOrKeywordIndex = result.params.length;
+    }
+
+    if (!result.hasUnpackedTypedDict && !FunctionType.isPartiallyEvaluated(type)) {
+        cache.set(type, result);
     }
 
     return result;

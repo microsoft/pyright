@@ -29,6 +29,7 @@ import { ApplyTypeVarOptions, convertToInstance } from '../typeUtils';
 interface Context {
     readonly assignType: TypeEvaluator['assignType'];
     readonly getEffectiveReturnType: (type: FunctionType) => Type;
+    readonly isSpeculativeMode: () => boolean;
     readonly printType: TypeEvaluator['printType'];
     readonly solveAndApplyConstraints: (
         type: Type,
@@ -40,9 +41,57 @@ interface Context {
 
 // Specializes bound methods for a receiver using the evaluator's type-solving callbacks.
 export function createBoundMethodSpecialization(context: Context) {
-    const { assignType, getEffectiveReturnType, printType, solveAndApplyConstraints } = context;
+    const { assignType, getEffectiveReturnType, isSpeculativeMode, printType, solveAndApplyConstraints } = context;
+    let boundMethodCache = new WeakMap<ClassType, Map<FunctionType, FunctionType | undefined>>();
+
+    function clearCache() {
+        boundMethodCache = new WeakMap<ClassType, Map<FunctionType, FunctionType | undefined>>();
+    }
 
     function partiallySpecializeBoundMethod(
+        baseType: ClassType,
+        memberType: FunctionType,
+        diag: DiagnosticAddendum | undefined,
+        recursionCount: number,
+        firstParamType: ClassType | TypeVarType | undefined,
+        stripFirstParam = true
+    ): FunctionType | undefined {
+        const canUseCache =
+            !diag &&
+            stripFirstParam &&
+            firstParamType === baseType &&
+            memberType.shared.declaredReturnType !== undefined &&
+            !ClassType.isHierarchyPartiallyEvaluated(baseType);
+
+        if (canUseCache) {
+            const methodMap = boundMethodCache.get(baseType);
+            if (methodMap !== undefined && methodMap.has(memberType)) {
+                return methodMap.get(memberType);
+            }
+        }
+
+        const result = partiallySpecializeBoundMethodUncached(
+            baseType,
+            memberType,
+            diag,
+            recursionCount,
+            firstParamType,
+            stripFirstParam
+        );
+
+        if (canUseCache && recursionCount === 0 && !isSpeculativeMode()) {
+            let methodMap = boundMethodCache.get(baseType);
+            if (!methodMap) {
+                methodMap = new Map<FunctionType, FunctionType | undefined>();
+                boundMethodCache.set(baseType, methodMap);
+            }
+            methodMap.set(memberType, result);
+        }
+
+        return result;
+    }
+
+    function partiallySpecializeBoundMethodUncached(
         baseType: ClassType,
         memberType: FunctionType,
         diag: DiagnosticAddendum | undefined,
@@ -155,6 +204,7 @@ export function createBoundMethodSpecialization(context: Context) {
     }
 
     return {
+        clearCache,
         partiallySpecializeBoundMethod,
     };
 }

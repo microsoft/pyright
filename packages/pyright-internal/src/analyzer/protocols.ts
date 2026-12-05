@@ -536,6 +536,8 @@ function makeProtocolCompatibilityCacheClassKey(classType: ClassType): string {
     return `${classType.shared.fullName}.${classType.shared.typeSourceId}`;
 }
 
+const protocolCacheCompareOptions = { honorIsTypeArgExplicit: true, honorTypeForm: true };
+
 // Looks up the protocol compatibility in the cache. If it's not found,
 // return undefined.
 function getProtocolCompatibility(
@@ -555,24 +557,67 @@ function getProtocolCompatibility(
         return undefined;
     }
 
-    for (const entry of entries) {
+    const destFlags = destType.flags;
+    const srcFlags = srcType.flags;
+    const srcLiteral = srcType.priv.literalValue;
+    const destExplicit = !!destType.priv.isTypeArgExplicit;
+    const srcExplicit = !!srcType.priv.isTypeArgExplicit;
+    const destTypeArgCount = destType.priv.typeArgs?.length ?? 0;
+    const srcTypeArgCount = srcType.priv.typeArgs?.length ?? 0;
+    const srcTupleArgCount = srcType.priv.tupleTypeArgs?.length ?? 0;
+    const hasConstraints = constraints !== undefined;
+    const constraintsEmpty = constraints ? constraints.isEmpty() : true;
+    const lastIdx = entries.length - 1;
+
+    for (let i = lastIdx; i >= 0; i--) {
+        const entry = entries[i];
         if (entry.flags !== flags) {
             continue;
         }
 
-        if (entry.srcType === undefined) {
-            if (ClassType.isSameGenericClass(entry.destType, destType)) {
+        const entrySrc = entry.srcType;
+        if (entrySrc === undefined) {
+            if (entry.destType === destType || ClassType.isSameGenericClass(entry.destType, destType)) {
+                if (i !== lastIdx) {
+                    entries[i] = entries[lastIdx];
+                    entries[lastIdx] = entry;
+                }
                 return entry;
             }
 
             continue;
         }
 
+        if (hasConstraints !== (entry.preConstraints !== undefined)) {
+            continue;
+        }
+
         if (
-            isTypeSame(entry.destType, destType, { honorIsTypeArgExplicit: true, honorTypeForm: true }) &&
-            isTypeSame(entry.srcType, srcType, { honorIsTypeArgExplicit: true, honorTypeForm: true }) &&
-            isConstraintTrackerSame(constraints, entry.preConstraints)
+            entry.destType.flags !== destFlags ||
+            entrySrc.flags !== srcFlags ||
+            entrySrc.priv.literalValue !== srcLiteral ||
+            !!entry.destType.priv.isTypeArgExplicit !== destExplicit ||
+            !!entrySrc.priv.isTypeArgExplicit !== srcExplicit ||
+            (entry.destType.priv.typeArgs?.length ?? 0) !== destTypeArgCount ||
+            (entrySrc.priv.typeArgs?.length ?? 0) !== srcTypeArgCount ||
+            (entrySrc.priv.tupleTypeArgs?.length ?? 0) !== srcTupleArgCount
         ) {
+            continue;
+        }
+
+        if (hasConstraints && entry.preConstraints!.isEmpty() !== constraintsEmpty) {
+            continue;
+        }
+
+        if (
+            (entry.destType === destType || isTypeSame(entry.destType, destType, protocolCacheCompareOptions)) &&
+            (entrySrc === srcType || isTypeSame(entrySrc, srcType, protocolCacheCompareOptions)) &&
+            (constraints === entry.preConstraints || isConstraintTrackerSame(constraints, entry.preConstraints))
+        ) {
+            if (i !== lastIdx) {
+                entries[i] = entries[lastIdx];
+                entries[lastIdx] = entry;
+            }
             return entry;
         }
     }

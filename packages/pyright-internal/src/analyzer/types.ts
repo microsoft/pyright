@@ -1320,13 +1320,19 @@ export namespace ClassType {
         }
 
         if (className !== undefined) {
-            const classArray = Array.isArray(className) ? className : [className];
-            return classArray.some(
-                (name) =>
-                    name === classType.shared.name ||
-                    name === classType.shared.fullName ||
-                    name === classType.priv.aliasName
-            );
+            const sharedName = classType.shared.name;
+            const sharedFullName = classType.shared.fullName;
+            const aliasName = classType.priv.aliasName;
+            if (typeof className === 'string') {
+                return className === sharedName || className === sharedFullName || className === aliasName;
+            }
+            for (let i = 0; i < className.length; i++) {
+                const name = className[i];
+                if (name === sharedName || name === sharedFullName || name === aliasName) {
+                    return true;
+                }
+            }
+            return false;
         }
 
         return true;
@@ -1710,6 +1716,42 @@ export namespace ClassType {
                 inheritanceChain.push(subclassType);
             }
             return true;
+        }
+
+        // Fast path using the precomputed flat MRO to avoid exponential diamond
+        // DFS over baseClasses, especially on the common negative case.
+        // Skip Generic because computeMroLinearization can filter Generic out
+        // of the MRO while leaving it in baseClasses.
+        const mro = subclassType.shared.mro;
+        if (
+            mro.length > 1 &&
+            !isBuiltIn(parentClassType, 'Generic') &&
+            !isBuiltIn(parentClassType, 'object') &&
+            !isBuiltIn(parentClassType, 'property') &&
+            !(subclassDepth > 0 && isBuiltIn(parentClassType, 'type'))
+        ) {
+            let found = false;
+            const parentHasLiteral = parentClassType.priv.literalValue !== undefined;
+            for (let i = 1; i < mro.length; i++) {
+                const mroClass = mro[i];
+                if (isInstantiableClass(mroClass)) {
+                    if (!parentHasLiteral && isSameGenericClass(mroClass, parentClassType)) {
+                        found = true;
+                        break;
+                    }
+                } else if (isAnyOrUnknown(mroClass)) {
+                    found = true;
+                    break;
+                }
+            }
+
+            if (!found) {
+                return false;
+            }
+
+            if (!inheritanceChain) {
+                return true;
+            }
         }
 
         for (const baseClass of subclassType.shared.baseClasses) {
@@ -2499,8 +2541,18 @@ export namespace FunctionType {
         }
 
         if (name !== undefined) {
-            const functionArray = Array.isArray(name) ? name : [name];
-            return functionArray.some((name) => name === type.shared.name || name === type.shared.fullName);
+            const sharedName = type.shared.name;
+            const sharedFullName = type.shared.fullName;
+            if (typeof name === 'string') {
+                return name === sharedName || name === sharedFullName;
+            }
+            for (let i = 0; i < name.length; i++) {
+                const n = name[i];
+                if (n === sharedName || n === sharedFullName) {
+                    return true;
+                }
+            }
+            return false;
         }
 
         return true;
