@@ -558,6 +558,7 @@ export function createTypeEvaluator(
     let returnTypeInferenceTypeCache: Map<number, TypeCacheEntry> | undefined;
     let returnTypeInferenceTypeFormTypeCache: Map<number, TypeFormTypeCacheEntry[]> | undefined;
     const signatureTrackerStack: SignatureTrackerStackEntry[] = [];
+    let namedTupleTypeExpression: ExpressionNode | undefined;
     let prefetched: Partial<PrefetchedTypes> | undefined;
 
     function getScopeForNode(node: ParseNode) {
@@ -1659,6 +1660,16 @@ export function createTypeEvaluator(
             allowUnpackedTuple: paramCategory === ParamCategory.ArgsList,
             allowUnpackedTypedDict: paramCategory === ParamCategory.KwargsDict,
         });
+    }
+
+    function getTypeOfNamedTupleFieldAnnotation(node: ExpressionNode): Type {
+        const previous = namedTupleTypeExpression;
+        namedTupleTypeExpression = node;
+        try {
+            return getTypeOfAnnotation(node, { runtimeTypeExpression: true });
+        } finally {
+            namedTupleTypeExpression = previous;
+        }
     }
 
     function getTypeOfAnnotation(node: ExpressionNode, options?: ExpectedTypeOptions): Type {
@@ -3196,14 +3207,16 @@ export function createTypeEvaluator(
         let isIncomplete = false;
         const allowForwardReferences = (flags & EvalFlags.ForwardRefs) !== 0 || fileInfo.isStubFile;
 
+        // A quoted type argument in a runtime NamedTuple field still allows
+        // forward references, but must resolve names at the call site.
+        const preferGlobalScope =
+            allowForwardReferences &&
+            (flags & EvalFlags.TypeExpression) !== 0 &&
+            (!namedTupleTypeExpression || !ParseTreeUtils.isNodeContainedWithin(node, namedTupleTypeExpression));
+
         // Look for the scope that contains the value definition and
         // see if it has a declared type.
-        let symbolWithScope = lookUpSymbolRecursive(
-            node,
-            name,
-            !allowForwardReferences,
-            allowForwardReferences && (flags & EvalFlags.TypeExpression) !== 0
-        );
+        let symbolWithScope = lookUpSymbolRecursive(node, name, !allowForwardReferences, preferGlobalScope);
 
         if (!symbolWithScope) {
             // If the node is part of a "from X import Y as Z" statement and the node
@@ -3215,7 +3228,7 @@ export function createTypeEvaluator(
                     alias,
                     alias.d.value,
                     !allowForwardReferences,
-                    allowForwardReferences && (flags & EvalFlags.TypeExpression) !== 0
+                    preferGlobalScope
                 );
             }
         }
@@ -7869,7 +7882,8 @@ export function createTypeEvaluator(
                     argList,
                     /* includesTypes */ false,
                     nodeInfo,
-                    setSymbolResolutionPartialType
+                    setSymbolResolutionPartialType,
+                    getTypeOfNamedTupleFieldAnnotation
                 ),
             };
 
@@ -8282,7 +8296,8 @@ export function createTypeEvaluator(
                         argList,
                         /* includesTypes */ true,
                         nodeInfo,
-                        setSymbolResolutionPartialType
+                        setSymbolResolutionPartialType,
+                        getTypeOfNamedTupleFieldAnnotation
                     ),
                 };
 

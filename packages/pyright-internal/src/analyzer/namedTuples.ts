@@ -58,7 +58,8 @@ export function createNamedTupleType(
     argList: Arg[],
     includesTypes: boolean,
     nodeInfo: AnalyzerNodeInfoAccessor,
-    setSymbolResolutionPartialType: (symbol: Symbol, declaration: Declaration, type: Type) => void
+    setSymbolResolutionPartialType: (symbol: Symbol, declaration: Declaration, type: Type) => void,
+    getTypeOfNamedTupleFieldAnnotation: (node: ExpressionNode) => Type
 ): ClassType {
     const fileInfo = nodeInfo.getFileInfo(errorNode);
     let className = 'namedtuple';
@@ -311,9 +312,7 @@ export function createNamedTupleType(
                                 // module-level one). Without runtimeTypeExpression, a
                                 // postponed-annotation file adds ForwardRefs and the lookup
                                 // then prefers the module scope.
-                                entryType = evaluator.getTypeOfAnnotation(entryTypeNode, {
-                                    runtimeTypeExpression: true,
-                                });
+                                entryType = getTypeOfNamedTupleFieldAnnotation(entryTypeNode);
                             }
                         } else {
                             evaluator.addDiagnostic(
