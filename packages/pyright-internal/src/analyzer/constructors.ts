@@ -257,7 +257,9 @@ function validateNewAndInitMethods(
     let newMethodReturnType: Type | undefined;
 
     // validateNewMethod re-evaluates the arguments non-speculatively when it
-    // finds errors, so those diagnostics have already been reported.
+    // finds errors, so those diagnostics have already been reported. If that
+    // result is incomplete, the later fallback pass is still needed to produce
+    // a complete result.
     let reportedNewMethodErrors = false;
 
     // Validate __new__ if it is present.
@@ -277,7 +279,7 @@ function validateNewAndInitMethods(
 
         if (newCallResult.argumentErrors) {
             argumentErrors = true;
-            reportedNewMethodErrors = true;
+            reportedNewMethodErrors = !newCallResult.isTypeIncomplete;
         } else {
             appendArray(overloadsUsedForCall, newCallResult.overloadsUsedForCall ?? []);
         }
