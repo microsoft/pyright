@@ -870,6 +870,50 @@ test('ProtocolMethodParamNameAndKind', () => {
     );
 });
 
+test('ProtocolMemberMismatchSourceSolvedTarget', () => {
+    const code = `
+// @filename: test.py
+//// from collections.abc import Iterable
+//// from typing import Any, Generator, Iterator, Protocol, TypeVar
+////
+//// K = TypeVar("K", covariant=True)
+//// V = TypeVar("V", covariant=True)
+////
+//// class SupportsItems(Protocol[K, V]):
+////     def items(self) -> Iterable[tuple[K, V]]: ...
+////
+//// class Animal: ...
+//// class Cat(Animal): ...
+//// class Dog(Animal): ...
+////
+//// def accept_wide(value: SupportsItems[Animal, Animal]) -> None: ...
+//// def accept_narrow(value: SupportsItems[Cat, Animal]) -> None: ...
+//// def accept_objects(value: Generator[object, Any, None]) -> None: ...
+////
+//// def check(bad: dict[Cat, str], valid: dict[Dog, Animal], it: Iterator[int]):
+////     accept_wide(bad)
+////     accept_narrow(valid)
+////     accept_objects(it)
+    `;
+    const state = parseAndGetTestState(code).state;
+    const file = state.testData.files[0];
+    const results = TestUtils.getAnalysisResults(state.program, [file.fileUri], state.configOptions);
+    TestUtils.validateResults(results, 3);
+    const [wideError, narrowError, generatorError] = results[0].errors;
+
+    // The target solved with the source's key type isn't the declared target.
+    expect(wideError.message).toContain('"items" is an incompatible type');
+    expect(wideError.message).not.toContain('Iterable[tuple[Cat, Animal]]');
+
+    // The target solved from the declared type arguments is summarized.
+    expect(narrowError.message).toContain(
+        'Type "() -> dict_items[Dog, Animal]" is not assignable to type "() -> Iterable[tuple[Cat, Animal]]"'
+    );
+
+    expect(generatorError.message).toContain('"__iter__" is an incompatible type');
+    expect(generatorError.message).not.toContain('Generator[int, Any, None]');
+});
+
 test.each([
     ['list[int]', false],
     ['list[list[int]]', false],

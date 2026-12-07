@@ -1124,7 +1124,19 @@ function assignToProtocolInternal(
                             destMemberType,
                             protocolConstraintsClone
                         );
-                        if (!isTypeSame(displayDestType, destMemberType) && !requiresSpecialization(displayDestType)) {
+
+                        // The solution can include types inferred from the source's members,
+                        // so use it only if it matches the protocol's declared type arguments.
+                        const declaredDestType = evaluator.solveAndApplyConstraints(
+                            destMemberType,
+                            createProtocolConstraints(evaluator, destType, constraints)
+                        );
+
+                        if (
+                            !isTypeSame(displayDestType, destMemberType) &&
+                            !requiresSpecialization(displayDestType) &&
+                            isTypeSame(displayDestType, declaredDestType)
+                        ) {
                             const printedTypes = evaluator.printSrcDestTypes(srcMemberType, displayDestType);
 
                             // Replace the details with a one-line summary if the source and
