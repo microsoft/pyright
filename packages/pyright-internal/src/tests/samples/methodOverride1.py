@@ -3,6 +3,7 @@
 
 from typing import (
     Any,
+    Awaitable,
     Callable,
     Generic,
     Iterable,
@@ -544,3 +545,28 @@ class Base8[T]:
 class Derived8[T](Base8[T]):
     # This should generate an error.
     def method1[U: str](self, x: U) -> U: ...
+
+
+class Box9[T]:
+    def set(self, value: T) -> None: ...
+
+
+class Base9:
+    def method1[T](self, x: Callable[[], T | Awaitable[T]] | Box9[T]) -> None: ...
+
+
+class Derived9(Base9):
+    # This should generate an error because the base method accepts an
+    # argument typed `Callable[[], T | Awaitable[T]] | Box9[T]`, which needs
+    # a single T that the override cannot satisfy.
+    def method1[T](self, x: Callable[[], T] | Box9[T]) -> None: ...
+
+
+class Base10:
+    def method1[T](self, x: Callable[[], T | Awaitable[T]], b: Box9[T]) -> None: ...
+
+
+class Derived10(Base10):
+    # This should generate an error because Box9 pins T invariantly, so
+    # the override's callable cannot accept one returning Awaitable[T].
+    def method1[T](self, x: Callable[[], T], b: Box9[T]) -> None: ...

@@ -264,7 +264,7 @@ test('OverloadOverlap1', () => {
 
     configOptions.diagnosticRuleSet.reportOverlappingOverload = 'error';
     analysisResults = TestUtils.typeAnalyzeSampleFiles(['overloadOverlap1.py'], configOptions);
-    TestUtils.validateResults(analysisResults, 26);
+    TestUtils.validateResults(analysisResults, 32);
 });
 
 test('TypeGuard1', () => {
