@@ -54,6 +54,7 @@ import {
     containsLiteralType,
     derivesFromClassRecursive,
     doForEachSubtype,
+    isPartlyUnknown,
     lookUpClassMember,
     makeFunctionTypeVarsBound,
     makeTypeVarsFree,
@@ -1120,23 +1121,35 @@ function assignToProtocolInternal(
                         }
                         subDiag.addMessage(LocAddendum.memberTypeMismatch().format({ name }));
 
-                        const displayDestType = evaluator.solveAndApplyConstraints(
+                        let displayDestType = evaluator.solveAndApplyConstraints(
                             destMemberType,
                             protocolConstraintsClone
                         );
 
-                        // The solution can include types inferred from the source's members,
-                        // so use it only if it matches the protocol's declared type arguments.
-                        const declaredDestType = evaluator.solveAndApplyConstraints(
-                            destMemberType,
-                            createProtocolConstraints(evaluator, destType, constraints)
-                        );
+                        if (!isTypeSame(displayDestType, destMemberType) && !requiresSpecialization(displayDestType)) {
+                            // The working solution can include types inferred from the source's
+                            // members, so prefer the member solved from the protocol's declared
+                            // type arguments if the source fails to match it too.
+                            const declaredDestType = evaluator.solveAndApplyConstraints(
+                                destMemberType,
+                                createProtocolConstraints(evaluator, destType, constraints)
+                            );
 
-                        if (
-                            !isTypeSame(displayDestType, destMemberType) &&
-                            !requiresSpecialization(displayDestType) &&
-                            isTypeSame(displayDestType, declaredDestType)
-                        ) {
+                            if (
+                                !isTypeSame(declaredDestType, displayDestType) &&
+                                !requiresSpecialization(declaredDestType) &&
+                                !(destType.priv.typeArgs ?? []).some((typeArg) => isPartlyUnknown(typeArg)) &&
+                                !evaluator.assignType(
+                                    declaredDestType,
+                                    srcMemberType,
+                                    /* diag */ undefined,
+                                    /* constraints */ undefined,
+                                    memberFlags,
+                                    recursionCount
+                                )
+                            ) {
+                                displayDestType = declaredDestType;
+                            }
                             const printedTypes = evaluator.printSrcDestTypes(srcMemberType, displayDestType);
 
                             // Replace the details with a one-line summary if the source and
