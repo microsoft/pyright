@@ -7078,8 +7078,7 @@ export function createTypeEvaluator(
                         matchResults,
                         effectiveConstraints,
                         /* skipUnknownArgCheck */ true,
-                        inferenceContext,
-                        /* stopOnFirstArgError */ true
+                        inferenceContext
                     );
                 });
 
@@ -7636,24 +7635,6 @@ export function createTypeEvaluator(
         // Create a helper function that evaluates the overload that best
         // matches the arg/param lists.
         function evaluateUsingBestMatchingOverload(skipUnknownArgCheck: boolean, emitNoOverloadFoundError: boolean) {
-            if (filteredMatchResults.length > 1) {
-                // Speculative overload matching stops on the first argument error and
-                // skips scoring; compute full argumentMatchScore now on the error path.
-                useSpeculativeMode(speculativeNode, () => {
-                    for (const matchResults of filteredMatchResults) {
-                        const effectiveConstraints = constraints?.clone() ?? new ConstraintTracker();
-                        validateArgTypesWithContext(
-                            errorNode,
-                            matchResults,
-                            effectiveConstraints,
-                            /* skipUnknownArgCheck */ true,
-                            inferenceContext,
-                            /* stopOnFirstArgError */ false
-                        );
-                    }
-                });
-            }
-
             // Find the match with the smallest argument match score. If there
             // are more than one with the same score, use the one with the
             // largest index. Later overloads tend to be more general.
@@ -9795,8 +9776,7 @@ export function createTypeEvaluator(
         matchResults: MatchArgsToParamsResult,
         constraints: ConstraintTracker,
         skipUnknownArgCheck = false,
-        inferenceContext: InferenceContext | undefined,
-        stopOnFirstArgError = false
+        inferenceContext: InferenceContext | undefined
     ): CallResult {
         const type = matchResults.overload;
 
@@ -9817,8 +9797,7 @@ export function createTypeEvaluator(
                 clonedConstraints,
                 /* skipUnknownArgCheck */ true,
                 expectedSubtype,
-                returnType,
-                /* stopOnFirstArgError */ true
+                returnType
             );
 
             // Use a heuristic to pick a subtype that is most likely to be correct.
@@ -9893,7 +9872,7 @@ export function createTypeEvaluator(
         // If there is no expected type, or the expected type is Any or Unknown,
         // there's nothing left to do here.
         if (!expectedType || isAnyOrUnknown(expectedType) || isNever(expectedType)) {
-            return validateArgTypes(errorNode, matchResults, constraints, skipUnknownArgCheck, stopOnFirstArgError);
+            return validateArgTypes(errorNode, matchResults, constraints, skipUnknownArgCheck);
         }
 
         return validateArgTypesWithExpectedType(
@@ -9902,8 +9881,7 @@ export function createTypeEvaluator(
             constraints,
             skipUnknownArgCheck,
             expectedType,
-            returnType,
-            stopOnFirstArgError
+            returnType
         );
     }
 
@@ -9913,8 +9891,7 @@ export function createTypeEvaluator(
         constraints: ConstraintTracker,
         skipUnknownArgCheck = false,
         expectedType: Type,
-        returnType: Type,
-        stopOnFirstArgError = false
+        returnType: Type
     ): CallResult {
         const liveTypeVarScopes = getTypeVarScopesForNode(errorNode);
         let assignFlags = AssignTypeFlags.PopulateExpectedType;
@@ -9956,15 +9933,14 @@ export function createTypeEvaluator(
 
         assignType(returnType, expectedType, /* diag */ undefined, constraints, assignFlags);
 
-        return validateArgTypes(errorNode, matchResults, constraints, skipUnknownArgCheck, stopOnFirstArgError);
+        return validateArgTypes(errorNode, matchResults, constraints, skipUnknownArgCheck);
     }
 
     function validateArgTypes(
         errorNode: ExpressionNode,
         matchResults: MatchArgsToParamsResult,
         constraints: ConstraintTracker,
-        skipUnknownArgCheck: boolean | undefined,
-        stopOnFirstArgError = false
+        skipUnknownArgCheck: boolean | undefined
     ): CallResult {
         const type = matchResults.overload;
         let isTypeIncomplete = matchResults.isTypeIncomplete;
@@ -10038,98 +10014,6 @@ export function createTypeEvaluator(
             }
         }
 
-        let preValidatedArgResults: (ArgResult | undefined)[] | undefined;
-        if (stopOnFirstArgError && !paramSpec && matchResults.argParams.length > 1) {
-            const isCheapScalarType = (t: Type): boolean =>
-                t.category === TypeCategory.Class &&
-                (t.priv.literalValue !== undefined ||
-                    ClassType.isBuiltIn(t, 'NoneType') ||
-                    ClassType.isBuiltIn(t, 'bool') ||
-                    ClassType.isBuiltIn(t, 'int') ||
-                    ClassType.isBuiltIn(t, 'str') ||
-                    ClassType.isBuiltIn(t, 'float'));
-
-            const isCheapParamType = (t: Type | undefined): boolean => {
-                if (!t) {
-                    return false;
-                }
-                if (isCheapScalarType(t)) {
-                    return true;
-                }
-                return isUnion(t) && t.priv.subtypes.length <= 4 && t.priv.subtypes.every(isCheapScalarType);
-            };
-
-            // Pass 0a: validate cheap scalar/literal non-TypeVar arguments first so
-            // mismatched overloads fail before expensive union/protocol/TypeVar args.
-            for (let argParamIndex = 0; argParamIndex < matchResults.argParams.length; argParamIndex++) {
-                const argParam = matchResults.argParams[argParamIndex];
-                if (argParam.requiresTypeVarMatching || !isCheapParamType(argParam.paramType)) {
-                    continue;
-                }
-
-                const argResult = validateArgType(
-                    argParam,
-                    constraints,
-                    { type, isIncomplete: matchResults.isTypeIncomplete },
-                    {
-                        skipUnknownArgCheck,
-                        conditionFilter: typeCondition,
-                    }
-                );
-
-                if (argResult.isTypeIncomplete) {
-                    isTypeIncomplete = true;
-                }
-
-                if (!argResult.isCompatible) {
-                    return {
-                        argumentErrors: true,
-                        isTypeIncomplete,
-                        overloadsUsedForCall: [],
-                    };
-                }
-
-                preValidatedArgResults ??= new Array<ArgResult | undefined>(matchResults.argParams.length);
-                preValidatedArgResults[argParamIndex] = argResult;
-            }
-
-            // Pass 0b: if there are TypeVar passes ahead, validate the remaining
-            // non-TypeVar arguments before paying for TypeVar constraint solving.
-            if (typeVarCount > 0 && typeVarCount < matchResults.argParams.length) {
-                for (let argParamIndex = 0; argParamIndex < matchResults.argParams.length; argParamIndex++) {
-                    const argParam = matchResults.argParams[argParamIndex];
-                    if (argParam.requiresTypeVarMatching || preValidatedArgResults?.[argParamIndex]) {
-                        continue;
-                    }
-
-                    const argResult = validateArgType(
-                        argParam,
-                        constraints,
-                        { type, isIncomplete: matchResults.isTypeIncomplete },
-                        {
-                            skipUnknownArgCheck,
-                            conditionFilter: typeCondition,
-                        }
-                    );
-
-                    if (argResult.isTypeIncomplete) {
-                        isTypeIncomplete = true;
-                    }
-
-                    if (!argResult.isCompatible) {
-                        return {
-                            argumentErrors: true,
-                            isTypeIncomplete,
-                            overloadsUsedForCall: [],
-                        };
-                    }
-
-                    preValidatedArgResults ??= new Array<ArgResult | undefined>(matchResults.argParams.length);
-                    preValidatedArgResults[argParamIndex] = argResult;
-                }
-            }
-        }
-
         if (typeVarCount > 0) {
             // Do up to two passes.
             let passCount = Math.min(typeVarCount, 2);
@@ -10175,30 +10059,20 @@ export function createTypeEvaluator(
 
         for (let argParamIndex = 0; argParamIndex < matchResults.argParams.length; argParamIndex++) {
             const argParam = matchResults.argParams[argParamIndex];
-            const argResult =
-                preValidatedArgResults?.[argParamIndex] ??
-                validateArgType(
-                    argParam,
-                    constraints,
-                    { type, isIncomplete: matchResults.isTypeIncomplete },
-                    {
-                        skipUnknownArgCheck,
-                        conditionFilter: typeCondition,
-                    }
-                );
+            const argResult = validateArgType(
+                argParam,
+                constraints,
+                { type, isIncomplete: matchResults.isTypeIncomplete },
+                {
+                    skipUnknownArgCheck,
+                    conditionFilter: typeCondition,
+                }
+            );
 
             argResults.push(argResult);
 
             if (!argResult.isCompatible) {
                 argumentErrors = true;
-
-                if (stopOnFirstArgError) {
-                    return {
-                        argumentErrors: true,
-                        isTypeIncomplete: isTypeIncomplete || !!argResult.isTypeIncomplete,
-                        overloadsUsedForCall: [],
-                    };
-                }
 
                 // Add the inverse index so earlier parameters represent larger errors.
                 // This will help the heuristics in the overload error paths to pick the

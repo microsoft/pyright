@@ -557,19 +557,10 @@ function getProtocolCompatibility(
         return undefined;
     }
 
-    const destFlags = destType.flags;
-    const srcFlags = srcType.flags;
-    const srcLiteral = srcType.priv.literalValue;
-    const destExplicit = !!destType.priv.isTypeArgExplicit;
-    const srcExplicit = !!srcType.priv.isTypeArgExplicit;
-    const destTypeArgCount = destType.priv.typeArgs?.length ?? 0;
-    const srcTypeArgCount = srcType.priv.typeArgs?.length ?? 0;
-    const srcTupleArgCount = srcType.priv.tupleTypeArgs?.length ?? 0;
     const hasConstraints = constraints !== undefined;
     const constraintsEmpty = constraints ? constraints.isEmpty() : true;
-    const lastIdx = entries.length - 1;
 
-    for (let i = lastIdx; i >= 0; i--) {
+    for (let i = 0; i < entries.length; i++) {
         const entry = entries[i];
         if (entry.flags !== flags) {
             continue;
@@ -578,10 +569,6 @@ function getProtocolCompatibility(
         const entrySrc = entry.srcType;
         if (entrySrc === undefined) {
             if (entry.destType === destType || ClassType.isSameGenericClass(entry.destType, destType)) {
-                if (i !== lastIdx) {
-                    entries[i] = entries[lastIdx];
-                    entries[lastIdx] = entry;
-                }
                 return entry;
             }
 
@@ -589,19 +576,6 @@ function getProtocolCompatibility(
         }
 
         if (hasConstraints !== (entry.preConstraints !== undefined)) {
-            continue;
-        }
-
-        if (
-            entry.destType.flags !== destFlags ||
-            entrySrc.flags !== srcFlags ||
-            entrySrc.priv.literalValue !== srcLiteral ||
-            !!entry.destType.priv.isTypeArgExplicit !== destExplicit ||
-            !!entrySrc.priv.isTypeArgExplicit !== srcExplicit ||
-            (entry.destType.priv.typeArgs?.length ?? 0) !== destTypeArgCount ||
-            (entrySrc.priv.typeArgs?.length ?? 0) !== srcTypeArgCount ||
-            (entrySrc.priv.tupleTypeArgs?.length ?? 0) !== srcTupleArgCount
-        ) {
             continue;
         }
 
@@ -614,10 +588,6 @@ function getProtocolCompatibility(
             (entrySrc === srcType || isTypeSame(entrySrc, srcType, protocolCacheCompareOptions)) &&
             (constraints === entry.preConstraints || isConstraintTrackerSame(constraints, entry.preConstraints))
         ) {
-            if (i !== lastIdx) {
-                entries[i] = entries[lastIdx];
-                entries[lastIdx] = entry;
-            }
             return entry;
         }
     }

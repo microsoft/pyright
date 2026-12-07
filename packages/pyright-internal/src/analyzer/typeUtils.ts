@@ -4138,7 +4138,7 @@ export class TypeVarTransformer {
         let requiresUpdate = false;
         const newTypeArgs = aliasInfo.typeArgs.map((typeArg) => {
             const updatedType = this.apply(typeArg, recursionCount);
-            if (typeArg !== updatedType) {
+            if (type !== updatedType) {
                 requiresUpdate = true;
             }
             return updatedType;
