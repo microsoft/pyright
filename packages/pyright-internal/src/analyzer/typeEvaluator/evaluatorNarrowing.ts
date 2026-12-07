@@ -13,6 +13,7 @@ import {
     combineTypes,
     EnumLiteral,
     findSubtype,
+    FunctionType,
     getInferredTupleLiteralBase,
     isClass,
     isClassInstance,
@@ -90,7 +91,10 @@ export function createEvaluatorNarrowing(context: Context) {
                 return findSubtype(type, (subtype) => canBeFalsy(subtype, recursionCount)) !== undefined;
             }
 
-            case TypeCategory.Function:
+            case TypeCategory.Function: {
+                return FunctionType.isCallableForm(type);
+            }
+
             case TypeCategory.Overloaded:
             case TypeCategory.Module:
             case TypeCategory.TypeVar: {

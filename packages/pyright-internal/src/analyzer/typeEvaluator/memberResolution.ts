@@ -1208,11 +1208,16 @@ export function createMemberResolution(context: Context) {
 
     function getCallbackProtocolType(
         objType: ClassType,
-        recursionCount = 0
+        recursionCount = 0,
+        isCallableForm = false,
+        diag?: DiagnosticAddendum
     ): FunctionType | OverloadedType | undefined {
         if (!isClassInstance(objType) || !ClassType.isProtocolClass(objType)) {
             return undefined;
         }
+
+        // A Callable has only the members of object besides __call__.
+        const memberClass = isCallableForm ? context.prefetched?.objectClass : context.prefetched?.functionClass;
 
         // Make sure that the protocol class doesn't define any fields that
         // a normal function wouldn't be compatible with.
@@ -1235,13 +1240,14 @@ export function createMemberResolution(context: Context) {
 
                     let fieldIsPartOfFunction = false;
 
-                    if (context.prefetched?.functionClass && isClass(context.prefetched.functionClass)) {
-                        if (ClassType.getSymbolTable(context.prefetched.functionClass).has(field[0])) {
+                    if (memberClass && isClass(memberClass)) {
+                        if (ClassType.getSymbolTable(memberClass).has(field[0])) {
                             fieldIsPartOfFunction = true;
                         }
                     }
 
                     if (!fieldIsPartOfFunction) {
+                        diag?.addMessage(LocAddendum.protocolMemberMissing().format({ name: fieldName }));
                         return undefined;
                     }
                 }
@@ -1253,7 +1259,7 @@ export function createMemberResolution(context: Context) {
             '__call__',
             /* selfType */ undefined,
             /* errorNode */ undefined,
-            /* diag */ undefined,
+            diag,
             recursionCount
         );
 

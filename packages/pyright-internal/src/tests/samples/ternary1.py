@@ -6,7 +6,7 @@ from typing import Callable, Literal, assert_type
 
 
 def func1(f: Callable[[], None], a: int, b: str) -> None:
-    assert_type(a if f else b, int)
+    assert_type(a if f else b, int | str)
 
 
 def func2(n: None, a: int, b: str) -> None:
@@ -92,3 +92,14 @@ def func10() -> None:
 
 def func11() -> None:
     assert_type(1 if MaybeEmpty() else "", Literal[1, ""])
+
+
+def func12(a: int, b: str) -> None:
+    assert_type(a if func3 else b, int)
+
+
+def wrap[**P](f: Callable[P, None]) -> Callable[P, None]: ...
+
+
+def func13(a: int, b: str) -> None:
+    assert_type(a if wrap(func3) else b, int | str)

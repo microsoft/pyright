@@ -602,7 +602,7 @@ function assignBoundTypeVar(
     }
 
     // Is this the equivalent of an "Unknown" for a ParamSpec?
-    if (isParamSpec(destType) && isFunction(srcType) && FunctionType.isGradualCallableForm(srcType)) {
+    if (isParamSpec(destType) && isFunction(srcType) && FunctionType.isGradual(srcType)) {
         return true;
     }
 
@@ -1293,7 +1293,7 @@ function assignParamSpec(
                     // "..." (which is the ParamSpec equivalent of "Any"). If only one has
                     // the type "...", we'll prefer the other one. This is analogous to
                     // what we do with regular TypeVars, where we prefer non-Any values.
-                    if (!FunctionType.isGradualCallableForm(newFunction)) {
+                    if (!FunctionType.isGradual(newFunction)) {
                         updateContextWithNewFunction = true;
                     } else {
                         return;

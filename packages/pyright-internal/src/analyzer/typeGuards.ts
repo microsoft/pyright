@@ -1607,10 +1607,7 @@ function narrowTypeForInstance(
                         // If this is a class instance that's not callable and it's not @final,
                         // a subclass could be compatible with the filter type.
                         if (isClassInstance(filterTypeInstance) && !ClassType.isFinal(filterTypeInstance)) {
-                            const gradualFunc = FunctionType.createSynthesizedInstance(
-                                '',
-                                FunctionTypeFlags.GradualCallableForm
-                            );
+                            const gradualFunc = FunctionType.createSynthesizedInstance('', FunctionTypeFlags.Gradual);
                             FunctionType.addDefaultParams(gradualFunc);
 
                             // If the class is callable (i.e. can be assigned to the generic gradual
@@ -1641,7 +1638,7 @@ function narrowTypeForInstance(
                         return false;
                     }
 
-                    if (isFunction(concreteFilterType) && FunctionType.isGradualCallableForm(concreteFilterType)) {
+                    if (isFunction(concreteFilterType) && FunctionType.isGradual(concreteFilterType)) {
                         return false;
                     }
 

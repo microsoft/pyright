@@ -276,7 +276,7 @@ export function createTypeCompatibility(context: Context) {
             const hasGradualTypeArg = specializedTypeArgs?.some(
                 (typeArg) =>
                     !!containsAnyOrUnknown(typeArg, /* recurse */ false) ||
-                    (isFunction(typeArg) && FunctionType.isGradualCallableForm(typeArg)) ||
+                    (isFunction(typeArg) && FunctionType.isGradual(typeArg)) ||
                     (isUnpackedClass(typeArg) && !!containsAnyOrUnknown(typeArg, /* recurse */ true))
             );
             if (hasGradualTypeArg === false) {
@@ -1351,7 +1351,7 @@ export function createTypeCompatibility(context: Context) {
         }
 
         if (
-            !FunctionType.isGradualCallableForm(destType) &&
+            !FunctionType.isGradual(destType) &&
             destParamDetails.firstPositionOrKeywordIndex < srcParamDetails.positionOnlyParamCount &&
             !targetIncludesParamSpec
         ) {
@@ -1534,7 +1534,7 @@ export function createTypeCompatibility(context: Context) {
         if (
             srcParamDetails.argsIndex !== undefined &&
             destParamDetails.argsIndex !== undefined &&
-            !FunctionType.isGradualCallableForm(destType)
+            !FunctionType.isGradual(destType)
         ) {
             let destArgsType = destParamDetails.params[destParamDetails.argsIndex].type;
             let srcArgsType = srcParamDetails.params[srcParamDetails.argsIndex].type;
@@ -1573,7 +1573,7 @@ export function createTypeCompatibility(context: Context) {
         // If the dest has an "*args" but the source doesn't, report the incompatibility.
         // The converse situation is OK.
         if (
-            !FunctionType.isGradualCallableForm(destType) &&
+            !FunctionType.isGradual(destType) &&
             srcParamDetails.argsIndex === undefined &&
             srcParamSpec === undefined &&
             destParamDetails.argsIndex !== undefined &&
@@ -1818,7 +1818,7 @@ export function createTypeCompatibility(context: Context) {
             // If the dest has a "**kwargs" but the source doesn't, report the incompatibility.
             // The converse situation is OK.
             if (
-                !FunctionType.isGradualCallableForm(destType) &&
+                !FunctionType.isGradual(destType) &&
                 srcParamDetails.kwargsIndex === undefined &&
                 srcParamSpec === undefined &&
                 destParamDetails.kwargsIndex !== undefined
@@ -1835,7 +1835,7 @@ export function createTypeCompatibility(context: Context) {
         if ((flags & AssignTypeFlags.OverloadOverlap) !== 0) {
             // If we're checking for full overlapping overloads and the source is
             // a gradual form, the dest must also be a gradual form.
-            if (FunctionType.isGradualCallableForm(srcType) && !FunctionType.isGradualCallableForm(destType)) {
+            if (FunctionType.isGradual(srcType) && !FunctionType.isGradual(destType)) {
                 canAssign = false;
             }
 

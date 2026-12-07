@@ -14,7 +14,7 @@ def func1(func: Callable[P, object], *args: P.args, **kwargs: P.kwargs) -> str:
     arg_reprs = [repr(arg) for arg in args]
     arg_reprs.extend(k + "=" + repr(v) for k, v in kwargs.items())
 
-    return func.__name__ + "(" + ", ".join(arg_reprs) + ")"
+    return getattr(func, "__name__", repr(func)) + "(" + ", ".join(arg_reprs) + ")"
 
 
 def func2(*values: object, sep: str | None = ..., end: str | None = ...) -> None: ...

@@ -1123,7 +1123,7 @@ function narrowTypeBasedOnClassPattern(
                             // Convert to an unknown callable type.
                             const unknownCallable = FunctionType.createSynthesizedInstance(
                                 '',
-                                FunctionTypeFlags.GradualCallableForm
+                                FunctionTypeFlags.Gradual | FunctionTypeFlags.CallableForm
                             );
                             FunctionType.addDefaultParams(
                                 unknownCallable,

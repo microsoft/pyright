@@ -1837,6 +1837,10 @@ export const enum FunctionTypeFlags {
     // Function is declared with async keyword
     Async = 1 << 9,
 
+    // This function is synthesized from a Callable special form, not an
+    // actual function definition.
+    CallableForm = 1 << 10,
+
     // Function is declared within a type stub fille
     StubDefinition = 1 << 11,
 
@@ -1853,7 +1857,7 @@ export const enum FunctionTypeFlags {
     // The *args and **kwargs parameters do not need to be present for this
     // function to be compatible. This is used for Callable[..., x] and
     // ... type arguments to ParamSpec and Concatenate.
-    GradualCallableForm = 1 << 15,
+    Gradual = 1 << 15,
 
     // This function represents the value bound to a ParamSpec, so its return
     // type is not meaningful.
@@ -2148,7 +2152,8 @@ export namespace FunctionType {
             newFunction.shared.deprecatedMessage = paramSpecValue.shared.deprecatedMessage;
         }
 
-        const origFlagsMask = FunctionTypeFlags.Overloaded | FunctionTypeFlags.ParamSpecValue;
+        const origFlagsMask =
+            FunctionTypeFlags.Overloaded | FunctionTypeFlags.ParamSpecValue | FunctionTypeFlags.CallableForm;
         newFunction.shared.flags = type.shared.flags & origFlagsMask;
 
         const methodFlagsMask =
@@ -2163,7 +2168,7 @@ export namespace FunctionType {
         }
 
         // Use the "..." flag from the param spec.
-        newFunction.shared.flags |= paramSpecValue.shared.flags & FunctionTypeFlags.GradualCallableForm;
+        newFunction.shared.flags |= paramSpecValue.shared.flags & FunctionTypeFlags.Gradual;
 
         // Mark the function as synthesized since there is no user-defined declaration for it.
         newFunction.shared.flags |= FunctionTypeFlags.SynthesizedMethod;
@@ -2477,8 +2482,12 @@ export namespace FunctionType {
         return (type.shared.flags & FunctionTypeFlags.UnannotatedParams) !== 0;
     }
 
-    export function isGradualCallableForm(type: FunctionType) {
-        return (type.shared.flags & FunctionTypeFlags.GradualCallableForm) !== 0;
+    export function isGradual(type: FunctionType) {
+        return (type.shared.flags & FunctionTypeFlags.Gradual) !== 0;
+    }
+
+    export function isCallableForm(type: FunctionType) {
+        return (type.shared.flags & FunctionTypeFlags.CallableForm) !== 0;
     }
 
     export function isParamSpecValue(type: FunctionType) {
@@ -3080,7 +3089,7 @@ export namespace ParamSpecType {
             '',
             '',
             '',
-            FunctionTypeFlags.ParamSpecValue | FunctionTypeFlags.GradualCallableForm
+            FunctionTypeFlags.ParamSpecValue | FunctionTypeFlags.Gradual
         );
         FunctionType.addDefaultParams(newFunction);
         return newFunction;
@@ -3709,7 +3718,11 @@ export function isTypeSame(type1: Type, type2: Type, options: TypeSameOptions = 
             }
 
             // If one function is ... and the other is not, they are not the same.
-            if (FunctionType.isGradualCallableForm(type1) !== FunctionType.isGradualCallableForm(functionType2)) {
+            if (FunctionType.isGradual(type1) !== FunctionType.isGradual(functionType2)) {
+                return false;
+            }
+
+            if (FunctionType.isCallableForm(type1) !== FunctionType.isCallableForm(functionType2)) {
                 return false;
             }
 

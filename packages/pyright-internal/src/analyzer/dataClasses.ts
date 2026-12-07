@@ -212,7 +212,7 @@ export function synthesizeDataClassMethods(
     );
     if (!isNamedTuple) {
         FunctionType.addDefaultParams(newType);
-        newType.shared.flags |= FunctionTypeFlags.GradualCallableForm;
+        newType.shared.flags |= FunctionTypeFlags.Gradual;
     }
     newType.shared.declaredReturnType = convertToInstance(classTypeVar);
 
@@ -221,7 +221,7 @@ export function synthesizeDataClassMethods(
     FunctionType.addParam(initType, selfParam);
     if (isNamedTuple) {
         FunctionType.addDefaultParams(initType);
-        initType.shared.flags |= FunctionTypeFlags.GradualCallableForm;
+        initType.shared.flags |= FunctionTypeFlags.Gradual;
     }
     initType.shared.declaredReturnType = evaluator.getNoneType();
 

@@ -211,7 +211,7 @@ test('MemberAccess3', () => {
 
 test('MemberAccess4', () => {
     const analysisResults = TestUtils.typeAnalyzeSampleFiles(['memberAccess4.py']);
-    TestUtils.validateResults(analysisResults, 5);
+    TestUtils.validateResults(analysisResults, 6);
 });
 
 test('MemberAccess5', () => {
@@ -595,6 +595,12 @@ test('Callable7', () => {
     const analysisResults = TestUtils.typeAnalyzeSampleFiles(['callable7.py']);
 
     TestUtils.validateResults(analysisResults, 1);
+});
+
+test('Callable8', () => {
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['callable8.py']);
+
+    TestUtils.validateResults(analysisResults, 3);
 });
 
 test('FunctionAssignabilityPositionalParamMessage1', () => {
