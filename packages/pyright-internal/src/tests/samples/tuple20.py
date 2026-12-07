@@ -1,0 +1,112 @@
+# This sample tests that an empty tuple (or an unpacked variadic tuple matching
+# zero elements) uses Never rather than Any for the variadic slot.
+
+from typing import AnyStr, overload
+
+
+def inv_test(x: list[tuple[()]]) -> list[tuple[int, ...]]:
+    # This should generate an error because list is invariant.
+    return x
+
+
+def inv_unpacked_test(x: list[tuple[int, str]]) -> list[tuple[int, *tuple[float, ...], str]]:
+    # This should generate an error because list is invariant.
+    return x
+
+
+@overload
+def ov1(x: tuple[int, ...]) -> int: ...
+@overload
+# This should generate an error because overload 2 is obscured by overload 1.
+def ov1(x: tuple[()]) -> str: ...
+def ov1(x: tuple[int, ...]) -> int | str:
+    return 1
+
+
+@overload
+# This should generate an error because overload 1 overlaps overload 2 with an
+# incompatible return type.
+def ov2(x: tuple[()]) -> str: ...
+@overload
+def ov2(x: tuple[int, ...]) -> int: ...
+def ov2(x: tuple[int, ...]) -> int | str:
+    return 1
+
+
+@overload
+def ov3(x: tuple[int, ...]) -> int: ...
+@overload
+def ov3(x: tuple[str, ...]) -> str: ...
+def ov3(x: tuple[int, ...] | tuple[str, ...]) -> int | str:
+    return 1
+
+
+def combine[T](a: tuple[T, ...], b: list[T]) -> list[T]:
+    return b
+
+
+def combine_rev[T](b: list[T], a: tuple[T, ...]) -> list[T]:
+    return b
+
+
+reveal_type(combine((), [1]), expected_text="list[int]")
+reveal_type(combine_rev([1], ()), expected_text="list[int]")
+
+
+def plain[T](x: tuple[T, ...]) -> T:
+    raise NotImplementedError
+
+
+reveal_type(plain(()), expected_text="Never")
+
+
+def constrained(x: tuple[AnyStr, ...]) -> AnyStr:
+    raise NotImplementedError
+
+
+reveal_type(constrained(()), expected_text="Unknown")
+b_expected: bytes = constrained(())
+reveal_type(b_expected, expected_text="bytes")
+
+
+def constrained_pair(x: tuple[AnyStr, ...], y: AnyStr) -> AnyStr:
+    return y
+
+
+def constrained_pair_rev(y: AnyStr, x: tuple[AnyStr, ...]) -> AnyStr:
+    return y
+
+
+reveal_type(constrained_pair((), b"hello"), expected_text="bytes")
+reveal_type(constrained_pair_rev(b"hello", ()), expected_text="bytes")
+
+
+class Box[U: (int, str)]:
+    def __init__(self, x: U, ys: tuple[U, ...] = ()) -> None: ...
+
+
+reveal_type(Box("a"), expected_text="Box[str]")
+reveal_type(Box("a", ()), expected_text="Box[str]")
+
+
+def bounded[T: int](x: tuple[T, ...]) -> T:
+    raise NotImplementedError
+
+
+reveal_type(bounded(()), expected_text="Never")
+
+
+def unpacked[T](x: tuple[int, *tuple[T, ...], str]) -> T:
+    raise NotImplementedError
+
+
+reveal_type(unpacked((1, "a")), expected_text="Never")
+reveal_type(unpacked((1, 2, "a")), expected_text="int")
+
+
+def from_tuple_direct[T = int](x: tuple[T, ...] = ()) -> tuple[T, ...]:
+    return x
+
+
+reveal_type(from_tuple_direct(), expected_text="tuple[()]")
+reveal_type(from_tuple_direct(()), expected_text="tuple[()]")

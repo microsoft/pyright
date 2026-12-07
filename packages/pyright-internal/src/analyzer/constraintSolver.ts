@@ -1044,6 +1044,14 @@ function assignConstrainedTypeVar(
     const curLowerBound = curEntry?.lowerBound;
     let retainLiterals = false;
 
+    // Never is assignable to any constraint in a covariant context without
+    // locking the TypeVar to a specific constraint.
+    const isInvariant = (flags & AssignTypeFlags.Invariant) !== 0;
+    const isContravariant = (flags & AssignTypeFlags.Contravariant) !== 0;
+    if (isNever(concreteSrcType) && !isInvariant && !isContravariant) {
+        return true;
+    }
+
     if (isTypeVar(srcType)) {
         if (
             evaluator.assignType(
