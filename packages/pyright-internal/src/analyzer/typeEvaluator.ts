@@ -170,7 +170,7 @@ import { assignProperty, createProperty } from './properties';
 import { assignClassToProtocol, assignModuleToProtocol, noteAssignTypeRecursionLimit } from './protocols';
 import { Scope, ScopeType, SymbolWithScope } from './scope';
 import * as ScopeUtils from './scopeUtils';
-import { createSentinelType } from './sentinel';
+import { createSentinelType, getSentinelClass, isSentinelClass } from './sentinel';
 import { evaluateStaticBoolExpression } from './staticExpressions';
 import { indeterminateSymbolId, Symbol, SymbolFlags, SynthesizedTypeInfo } from './symbol';
 import { isConstantName, isMethodExemptFromLsp, isPrivateName, isPrivateOrProtectedName } from './symbolNameUtils';
@@ -400,6 +400,17 @@ const typePromotions: Map<string, string[]> = new Map([
     ['builtins.bytes', ['builtins.bytearray', 'builtins.memoryview']],
 ]);
 
+// Non-dunder names owned by CPython's Annotated wrapper rather than its origin.
+const annotatedAliasOwnMembers = new Set([
+    'copy_with',
+    '_determine_new_args',
+    '_make_substitution',
+    '_inst',
+    '_name',
+    '_paramspec_tvars',
+    '_typevar_types',
+]);
+
 // How many levels deep should we attempt to infer return
 // types based on call-site argument types? The deeper we go,
 // the more types we may be able to infer, but the worse the
@@ -509,7 +520,7 @@ import {
     TypeFormTypeCacheEntry,
     ValidateArgTypeOptions,
 } from './typeEvaluator/internals';
-export { EvaluatorOptions, MemberAccessTypeResult } from './typeEvaluator/internals';
+export type { EvaluatorOptions, MemberAccessTypeResult } from './typeEvaluator/internals';
 
 import { createBoundMethodSpecialization } from './typeEvaluator/boundMethodSpecialization';
 import { createClassConstruction } from './typeEvaluator/classConstruction';
@@ -2225,9 +2236,16 @@ export function createTypeEvaluator(
         typeResult: TypeResult,
         isAsync: boolean,
         errorNode: ExpressionNode,
-        emitNotIterableError = true
+        emitNotIterableError = true,
+        preserveInvalidSubtypes = false
     ): TypeResult | undefined {
-        return expressionEvaluation.getTypeOfIterator(typeResult, isAsync, errorNode, emitNotIterableError);
+        return expressionEvaluation.getTypeOfIterator(
+            typeResult,
+            isAsync,
+            errorNode,
+            emitNotIterableError,
+            preserveInvalidSubtypes
+        );
     }
 
     // Validates that the type is an iterable and returns the iterable type argument.
@@ -4075,6 +4093,14 @@ export function createTypeEvaluator(
             typeResult.isIncomplete = true;
         }
 
+        if (
+            (flags & EvalFlags.InstantiableType) !== 0 &&
+            isClassInstance(typeResult.type) &&
+            isSentinelLiteral(typeResult.type)
+        ) {
+            typeResult.type = ClassType.cloneAsInstantiable(typeResult.type);
+        }
+
         // See if we need to log an "unknown member access" diagnostic.
         let skipPartialUnknownCheck = typeResult.isIncomplete;
 
@@ -4110,6 +4136,118 @@ export function createTypeEvaluator(
         return typeResult;
     }
 
+    function getSingleValueDeclaration(node: ParseNode): Declaration | undefined {
+        let decls: readonly Declaration[] | undefined;
+        if (node.nodeType === ParseNodeType.Name) {
+            decls = getDeclInfoForNameNode(node)?.decls;
+        } else if (node.nodeType === ParseNodeType.MemberAccess) {
+            const receiver = readTypeCache(node.d.leftExpr, /* flags */ undefined);
+            if (receiver && isModule(receiver)) {
+                decls = ModuleType.getField(receiver, node.d.member.d.value)?.getDeclarations();
+            } else if (
+                receiver &&
+                isInstantiableClass(receiver) &&
+                !receiver.priv.includeSubclasses &&
+                hasDefaultMetaclass(receiver)
+            ) {
+                decls = lookUpClassMember(
+                    receiver,
+                    node.d.member.d.value,
+                    MemberAccessFlags.SkipInstanceMembers
+                )?.symbol.getDeclarations();
+            }
+        }
+
+        return decls?.length === 1 ? resolveAliasDeclaration(decls[0], /* resolveLocalNames */ true) : undefined;
+    }
+
+    function hasDefaultMetaclass(classType: ClassType): boolean {
+        const metaclass = classType.shared.effectiveMetaclass;
+        return !!metaclass && isInstantiableClass(metaclass) && ClassType.isBuiltIn(metaclass, 'type');
+    }
+
+    function getAnnotatedOriginExpression(node: ParseNode | undefined): ExpressionNode | undefined {
+        if (node?.nodeType === ParseNodeType.Index) {
+            const base = readTypeCache(node.d.leftExpr, /* flags */ undefined);
+            const arg = node.d.items[0];
+            if (
+                base &&
+                isInstantiableClass(base) &&
+                ClassType.isBuiltIn(base, 'Annotated') &&
+                arg?.d.argCategory === ArgCategory.Simple &&
+                !arg.d.name
+            ) {
+                return arg.d.valueExpr;
+            }
+        }
+
+        return undefined;
+    }
+
+    // The erased annotation can describe a class even when the runtime origin
+    // is a ForwardRef, NewType, or another typing object. Follow only expressions
+    // whose runtime lookup is known to reach the class that the annotation describes.
+    function isAnnotatedAliasOfClass(node: ExpressionNode, aliasType: Type, classType: ClassType): boolean {
+        const aliasInfo = aliasType.props?.typeAliasInfo;
+        if (!aliasInfo || aliasInfo.shared.isTypeAliasType || ClassType.isPartiallyEvaluated(classType)) {
+            return false;
+        }
+
+        const decl = getSingleValueDeclaration(node);
+        let origin: ParseNode | undefined = getAnnotatedOriginExpression(
+            decl?.type === DeclarationType.Variable && decl.typeAliasName ? decl.inferredTypeSource : undefined
+        );
+        for (let depth = 0; origin && depth < maxRecursiveTypeAliasRecursionCount; depth++) {
+            if (origin.nodeType === ParseNodeType.Index) {
+                const nestedOrigin = getAnnotatedOriginExpression(origin);
+                if (nestedOrigin) {
+                    // Annotated flattens nested wrappers at runtime.
+                    origin = nestedOrigin;
+                    continue;
+                }
+
+                // Only standard generic subscription forwards to the same class. A
+                // metaclass or a user-defined __class_getitem__ can return another object.
+                const genericDecl = getSingleValueDeclaration(origin.d.leftExpr);
+                if (
+                    genericDecl?.type !== DeclarationType.Class ||
+                    genericDecl !== classType.shared.declaration ||
+                    !classType.priv.typeArgs ||
+                    !hasDefaultMetaclass(classType) ||
+                    ClassType.isBuiltIn(classType, 'type')
+                ) {
+                    return false;
+                }
+
+                const getItem = lookUpClassMember(
+                    classType,
+                    '__class_getitem__',
+                    MemberAccessFlags.SkipInstanceMembers
+                );
+                return getItem
+                    ? isClass(getItem.classType) &&
+                          (getItem.classType.shared.moduleName === 'builtins' ||
+                              getItem.classType.shared.fullName === 'typing.Generic')
+                    : !!genericDecl.node.d.typeParams ||
+                          classType.shared.mro.some(
+                              (base) => isClass(base) && base.shared.fullName === 'typing.Generic'
+                          );
+            }
+
+            const originDecl = getSingleValueDeclaration(origin);
+            if (originDecl?.type === DeclarationType.Class) {
+                return originDecl === classType.shared.declaration;
+            }
+
+            origin =
+                originDecl?.type === DeclarationType.Variable && originDecl.typeAliasName
+                    ? originDecl.inferredTypeSource
+                    : undefined;
+        }
+
+        return false;
+    }
+
     function getTypeOfMemberAccessWithBaseType(
         node: MemberAccessNode,
         baseTypeResult: TypeResult,
@@ -4123,6 +4261,7 @@ export function createTypeEvaluator(
         const fileInfo = nodeInfo.getFileInfo(node);
         let type: Type | undefined;
         let narrowedTypeForSet: Type | undefined;
+        let memberAccessDiagType: Type | undefined;
         let typeErrors = false;
         let isIncomplete = !!baseTypeResult.isIncomplete;
         let isAsymmetricAccessor: boolean | undefined;
@@ -4139,6 +4278,8 @@ export function createTypeEvaluator(
         if (baseTypeResult.isIncomplete && isUnbound(baseType)) {
             return { type: UnknownType.create(/* isIncomplete */ true), isIncomplete: true };
         }
+
+        const baseTypeForm = baseType.props?.typeForm;
 
         if (baseType.props?.specialForm && (flags & EvalFlags.TypeExpression) === 0) {
             baseType = baseType.props.specialForm;
@@ -4235,6 +4376,13 @@ export function createTypeEvaluator(
             case TypeCategory.Class: {
                 let typeResult: TypeResult | undefined;
 
+                if (usage.method === 'get' && memberName === '__class__' && isClassInstance(baseType)) {
+                    const sentinelClass = getSentinelClass(baseType);
+                    if (sentinelClass) {
+                        typeResult = { type: ClassType.cloneIncludeSubclasses(sentinelClass) };
+                    }
+                }
+
                 // If this is a class-like function created via NewType, treat
                 // it like a function for purposes of member accesses.
                 if (
@@ -4278,15 +4426,55 @@ export function createTypeEvaluator(
                 }
 
                 if (!typeResult) {
+                    const memberFlags =
+                        (flags & EvalFlags.TypeExpression) === 0
+                            ? MemberAccessFlags.Default
+                            : MemberAccessFlags.TypeExpression;
                     typeResult = getTypeOfBoundMember(
                         node.d.member,
                         baseType,
                         memberName,
                         usage,
                         diag,
-                        (flags & EvalFlags.TypeExpression) === 0 ? undefined : MemberAccessFlags.TypeExpression,
+                        memberFlags,
                         baseTypeResult.bindToSelfType
                     );
+
+                    if (
+                        !typeResult &&
+                        usage.method === 'get' &&
+                        (flags & EvalFlags.TypeExpression) === 0 &&
+                        baseTypeForm &&
+                        isClassInstance(baseTypeForm) &&
+                        ClassType.isBuiltIn(baseType, 'Annotated') &&
+                        !(memberName.startsWith('__') && memberName.endsWith('__')) &&
+                        !annotatedAliasOwnMembers.has(memberName) &&
+                        isAnnotatedAliasOfClass(node.d.leftExpr, baseTypeResult.type, baseTypeForm)
+                    ) {
+                        const originClass = ClassType.cloneAsInstantiable(baseTypeForm);
+                        const fallbackDiag = new DiagnosticAddendum();
+                        typeResult =
+                            getTypeOfEnumMember(
+                                evaluatorInterface,
+                                node,
+                                originClass,
+                                memberName,
+                                isIncomplete,
+                                nodeInfo
+                            ) ??
+                            getTypeOfBoundMember(
+                                node.d.member,
+                                originClass,
+                                memberName,
+                                usage,
+                                fallbackDiag,
+                                memberFlags
+                            );
+                        if (typeResult?.typeErrors) {
+                            diag = fallbackDiag;
+                            memberAccessDiagType = originClass;
+                        }
+                    }
                 }
 
                 if (typeResult) {
@@ -4583,7 +4771,8 @@ export function createTypeEvaluator(
 
                 addDiagnostic(
                     rule,
-                    diagMessage.format({ name: memberName, type: printType(baseType) }) + diag.getString(),
+                    diagMessage.format({ name: memberName, type: printType(memberAccessDiagType ?? baseType) }) +
+                        diag.getString(),
                     node.d.member,
                     diag.getEffectiveTextRange() ?? node.d.member
                 );
@@ -8193,12 +8382,10 @@ export function createTypeEvaluator(
                                 }
                             }
 
-                            // stripLiteralValue retains sentinel literals, but type() of a
-                            // sentinel evaluates to its class, not the sentinel object.
-                            const classSubtype = isSentinelLiteral(subtype)
-                                ? ClassType.cloneWithLiteral(subtype, /* value */ undefined)
-                                : stripLiteralValue(subtype);
-                            return convertToInstantiable(classSubtype);
+                            const sentinelClass = isClassInstance(subtype) ? getSentinelClass(subtype) : undefined;
+                            return sentinelClass
+                                ? ClassType.cloneIncludeSubclasses(sentinelClass)
+                                : convertToInstantiable(stripLiteralValue(subtype));
                         }
 
                         if (TypeBase.isInstance(subtype)) {
@@ -8291,14 +8478,31 @@ export function createTypeEvaluator(
             }
 
             // Handle sentinel calls specially.
-            if (
-                expandedCallType.shared.fullName === 'builtins.sentinel' ||
-                expandedCallType.shared.fullName === 'typing_extensions.sentinel' ||
-                expandedCallType.shared.fullName === 'typing_extensions.Sentinel'
-            ) {
-                return {
-                    returnType: createSentinelType(evaluatorInterface, errorNode, argList, expandedCallType, nodeInfo),
-                };
+            if (isSentinelClass(expandedCallType)) {
+                const constructorResult = validateConstructorArgs(
+                    evaluatorInterface,
+                    errorNode,
+                    argList,
+                    expandedCallType,
+                    skipUnknownArgCheck,
+                    inferenceContext
+                );
+                if (!constructorResult.argumentErrors) {
+                    constructorResult.returnType =
+                        createSentinelType(errorNode, argList, expandedCallType, nodeInfo) ??
+                        constructorResult.returnType;
+                    if (
+                        constructorResult.returnType &&
+                        isClassInstance(constructorResult.returnType) &&
+                        isSentinelClass(constructorResult.returnType) &&
+                        !isSentinelLiteral(constructorResult.returnType) &&
+                        constructorResult.returnType.props?.typeAliasInfo
+                    ) {
+                        constructorResult.returnType = TypeBase.cloneType(constructorResult.returnType);
+                        TypeBase.setTypeAliasInfo(constructorResult.returnType, undefined);
+                    }
+                }
+                return constructorResult;
             }
 
             if (ClassType.isSpecialFormClass(expandedCallType)) {

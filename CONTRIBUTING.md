@@ -8,6 +8,20 @@ When you submit a pull request, a CLA-bot will automatically determine whether y
 
 This project has adopted the [Microsoft Open Source Code of Conduct](https://opensource.microsoft.com/codeofconduct/). For more information see the [Code of Conduct FAQ](https://opensource.microsoft.com/codeofconduct/faq/) or contact [opencode@microsoft.com](mailto:opencode@microsoft.com) with any additional questions or comments.
 
+If you use AI tools when contributing, follow the [AI contribution policy](AI_POLICY.md).
+If you use an AI agent to prepare a Pyright issue, use the
+[AI-assisted issue report form](https://github.com/microsoft/pyright/issues/new?template=agent.yml) and the
+[Pyright Report Issue skill](.github/skills/pyright-report-issue/SKILL.md).
+
+The skill is available in a Pyright checkout. From another project, give your agent the linked file or install it in
+your agent's skill directory. For example, with a Copilot CLI version that supports `skill add`:
+
+```bash
+copilot skill add https://raw.githubusercontent.com/microsoft/pyright/main/.github/skills/pyright-report-issue/SKILL.md
+```
+
+Then invoke `/pyright-report-issue` in the Copilot CLI session.
+
 ## Development setup
 
 Install [Node.js](https://nodejs.org/en/) 24 with npm; the [validation workflow](.github/workflows/validation.yml)
