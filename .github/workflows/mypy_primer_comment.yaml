@@ -66,8 +66,9 @@ jobs:
               throw new Error('The Validation head changed while resolving the primer run');
             }
             const resolve = require('./build/resolveValidatedPullRequest.js');
+            // Context.repo is a prototype getter, so spreading context does not retain it.
             const validated = await resolve({
-              github, context: { ...context, payload: { workflow_run: validation } }, core,
+              github, context: { ...context, repo: context.repo, payload: { workflow_run: validation } }, core,
             });
             if (!validated) {
               core.notice('Skipping comments for a stale or closed pull request');
@@ -184,7 +185,7 @@ jobs:
           issue_number: ${{ steps.post-comment.outputs.result }}
 
       - name: Hand off the source run to advisory analysis
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: mypy_primer_analysis_context
           path: primer-analysis-context.json

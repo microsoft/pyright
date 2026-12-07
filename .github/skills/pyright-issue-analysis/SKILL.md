@@ -133,6 +133,8 @@ Follow the existing sample-based test pattern:
    following nearby tests when counts alone cannot distinguish the regression.
 5. Demonstrate the new regression fails with the original implementation and passes with the fix. Do this
    without destructively reverting another person's changes; use an isolated baseline when necessary.
+   [Verify the relevant assertion is reached](../pyright-pr-typespec-review/references/probe-design.md#verify-that-a-test-demonstrates-its-claim);
+   a test passing on both revisions is a control rather than proof of the fix.
 
 Use existing fourslash tests instead when the issue concerns language-service behavior.
 Do not remove diagnostics or weaken expected types to make tests pass.
@@ -160,10 +162,37 @@ existing `build/perfCompare.py` workflow documented in `CONTRIBUTING.md` with a 
 baseline/fixed revisions; report measurements and methodology. If measurement is unavailable, state that
 performance was reviewed but not measured and explain the remaining risk.
 
-## 10. Handoff
+## 10. Fixer self-review
+
+In fixer mode, after implementation and regression coverage, review the full patch against the original checkout before
+handoff. This is a focused self-review, not a request to run the coordinated five-agent PR review:
+
+1. Inventory the changed semantic decisions and their callers or consumers. Verify that each new predicate supports
+   the conclusion drawn from it, that the change belongs in the layer owning the behavior, and that existing helpers
+   or a simpler localized alternative were considered. When the change reaches a listed boundary, such as flow facts,
+   shared state, dispatch, bindings, class objects, or inference fallbacks, select the applicable
+   [boundary recipes](../pyright-pr-typespec-review/references/probe-design.md#boundary-recipes).
+2. Exercise the motivating case, a nearby invalid case that must remain an error, and an unaffected neighboring
+   control. Assert exact revealed types and diagnostic rules/locations when relevant, not just aggregate error counts.
+3. When feasible, run the same focused probes on the pre-change baseline and fixed checkout using isolated builds or
+   scratch inputs. Record revisions, commands, configuration, and observed results. If comparison is unavailable,
+   explain the limitation without implying it was done. Across repair rounds, use the existing
+   [regression ledger](../pyright-pr-typespec-review/references/discovery-coverage.md#carry-evidence-across-repair-rounds)
+   to replay affected earlier findings and controls, not just the latest repro.
+4. When a probe exposes a behavior change, exercise other reachable forms of the same pattern and validate consumers
+   of affected types. For recursion or termination fixes, check finite deep inputs and growing types where applicable;
+   do not treat returning `Unknown` as proof that the fix is complete.
+5. Reassess minimal performance impact, architectural fit, preserved type information, and demonstrated user benefit
+   using the four gates in `docs/pr-review-agents.md`. Use a bounded cost argument where sufficient; measure material
+   risks with the documented performance workflow. State residual uncertainty and unrun checks.
+
+## 11. Handoff
 
 Use the calling agent's final-response format. Include the classification, evidence and limitations, and either
 a maintainer response draft or a focused patch/PR description.
+For an existing PR repair, compare the description, examples, validation and benchmark claims with the local patch.
+Identify stale claims and their tested revisions in the handoff; do not present old measurements as applying to the
+repair or update published metadata without authorization.
 For a confirmed bug with a known issue number, propose:
 
 ```text
