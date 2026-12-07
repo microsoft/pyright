@@ -89,10 +89,10 @@ test('OverloadCall5', () => {
 
 test('OverloadCall6', () => {
     const analysisResults = TestUtils.typeAnalyzeSampleFiles(['overloadCall6.py']);
-    TestUtils.validateResults(analysisResults, 3, 0, undefined, undefined, undefined, 1);
+    TestUtils.validateResults(analysisResults, 2, 0, undefined, undefined, undefined, 1);
     assert.deepStrictEqual(analysisResults[0].deprecateds[0].range, {
-        start: { line: 290, character: 16 },
-        end: { line: 290, character: 42 },
+        start: { line: 291, character: 16 },
+        end: { line: 291, character: 42 },
     });
 });
 
@@ -153,7 +153,7 @@ test('OverloadCall13', () => {
             'Type of "unconstrained_result(unknown)" is "Unknown"',
             'Type of "optional_result(unknown)" is "Unknown"',
             'Type of "never_result(value)" is "Never"',
-            'Type of "never_result(unknown)" is "list[str]"',
+            'Type of "never_result(unknown)" is "Unknown"',
             'Type of "Constructed(unknown)" is "Unknown"',
             'Type of "covariant_result(unknown)" is "Unknown"',
         ]

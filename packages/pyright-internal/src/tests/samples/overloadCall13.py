@@ -157,9 +157,9 @@ def check_never_any(value: list[Any]) -> None:
 
 
 def check_never_unknown(unknown: list) -> None:
-    # Nested Unknown leaves the selection ambiguous. The Never result is subsumed,
-    # so the remaining known result is used.
-    reveal_type(never_result(unknown), expected_text="list[str]")
+    # Nested Unknown leaves the selection ambiguous, and Never and list[str] are not
+    # equivalent results, so the call evaluates to Unknown.
+    reveal_type(never_result(unknown), expected_text="Unknown")
 
 
 class Constructed(Generic[_T]):

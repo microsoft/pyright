@@ -7234,22 +7234,12 @@ export function createTypeEvaluator(
                     const combinedTypes = combineTypes(dedupedMatchResults);
 
                     let returnType = combinedTypes;
-                    if (
-                        ambiguousMatchIncludesNestedUnknown &&
-                        (dedupedMatchResults.length !== 1 ||
-                            possibleMatchResults.some(
-                                (result) =>
-                                    !!containsAnyOrUnknown(
-                                        isInitSelfMaterializationAmbiguity
-                                            ? getEffectiveOverloadReturnType(result)
-                                            : result.returnType,
-                                        /* recurse */ true
-                                    )
-                            ))
-                    ) {
-                        // If no candidate's return type contains Any or Unknown and they
-                        // coalesce to a single type, that type is used (as for a top-level
-                        // Unknown argument).
+                    if (ambiguousMatchIncludesNestedUnknown) {
+                        // The candidates' return types are not all equivalent, so the
+                        // result depends on the missing type information. Don't widen
+                        // to a common supertype (as the top-level Unknown path does);
+                        // a supertype would produce false positives wherever a narrower
+                        // candidate's return type is required.
                         returnType = UnknownType.createPossibleType(
                             combinedTypes,
                             possibleMatchInvolvesIncompleteUnknown

@@ -3,7 +3,7 @@
 
 # pyright: reportMissingModuleSource=false
 
-from typing import Any, Generic, Literal, Sequence, TypeVar, overload
+from typing import Any, Generic, Literal, Mapping, Sequence, TypeVar, overload
 from typing_extensions import LiteralString, TypeIs, deprecated
 
 _T = TypeVar("_T")
@@ -245,8 +245,9 @@ def overload5_unknown(x: list[Any]) -> int:
 
 
 def func6_nested_unknown(x: list):
-    # Nested Unknown leaves the selection ambiguous, but the known results coalesce to int.
-    reveal_type(overload5_unknown(x), expected_text="int")
+    # Nested Unknown leaves the selection ambiguous. The results aren't equivalent,
+    # so the call evaluates to Unknown rather than the wider int.
+    reveal_type(overload5_unknown(x), expected_text="Unknown")
 
 
 @overload
@@ -533,9 +534,31 @@ def func20(val: Any):
         reveal_type(val, expected_text="Any")
 
 
-def func21_nested_unknown_coalesced(x: list):
-    # This should generate an error because the coalesced result is int.
-    v: str = overload5_unknown(x)
+def func21_nested_unknown_not_widened(x: list):
+    # Widening Literal[1] | int to int here would report false positives when a
+    # narrower candidate's return type is required, so the result is Unknown.
+    v: Literal[1] = overload5_unknown(x)
+
+
+class Base21: ...
+
+
+class Derived21(Base21): ...
+
+
+class Receiver21:
+    @overload
+    def replace(self, rule: Mapping[_T, Derived21]) -> Derived21: ...
+    @overload
+    def replace(self, rule: Mapping[_T, Base21]) -> Base21: ...
+    def replace(self, rule: Mapping[Any, Base21]) -> Base21:
+        return Base21()
+
+
+def func21_nested_unknown_subclass_result(r: Receiver21, rule: dict) -> Derived21:
+    # The Derived21 result must not be widened to Base21, which would
+    # report a false positive here.
+    return r.replace(rule)
 
 
 @overload
@@ -557,5 +580,6 @@ def overload12(x: object) -> object:
 
 def func22_nested_unknown_deprecated(x: list):
     # The deprecated overload is eliminated by an earlier overload that accepts
-    # every materialization, so it is not reported.
-    reveal_type(overload12(x), expected_text="object")
+    # every materialization, so it is not reported. The int and object results
+    # aren't equivalent, so the call evaluates to Unknown.
+    reveal_type(overload12(x), expected_text="Unknown")
