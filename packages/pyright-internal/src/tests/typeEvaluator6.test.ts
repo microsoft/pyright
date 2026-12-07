@@ -1314,6 +1314,15 @@ test('Constructor36', () => {
     TestUtils.validateResults(analysisResults, 1);
 });
 
+test('Constructor37', () => {
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['constructor37.py']);
+    TestUtils.validateResults(analysisResults, 4);
+    assert.deepStrictEqual(
+        analysisResults[0].errors.map((diag) => diag.range.start.line + 1).sort((left, right) => left - right),
+        [30, 33, 36, 36]
+    );
+});
+
 test('ConstructorCallable1', () => {
     const analysisResults = TestUtils.typeAnalyzeSampleFiles(['constructorCallable1.py']);
 

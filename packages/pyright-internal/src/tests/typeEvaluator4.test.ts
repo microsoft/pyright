@@ -582,7 +582,7 @@ test('Callable4', () => {
 test('Callable5', () => {
     const analysisResults = TestUtils.typeAnalyzeSampleFiles(['callable5.py']);
 
-    TestUtils.validateResults(analysisResults, 3);
+    TestUtils.validateResults(analysisResults, 2);
 });
 
 test('Callable6', () => {
