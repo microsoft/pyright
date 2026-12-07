@@ -301,6 +301,7 @@ import {
     derivesFromStdlibClass,
     doForEachSubtype,
     ensureSignaturesAreUnique,
+    getClassMemberIterator,
     getSpecializedTupleType,
     getTypeCondition,
     getTypeVarArgsRecursive,
@@ -4823,9 +4824,33 @@ export function createTypeEvaluator(
             memberInfo?.skippedUndeclaredType &&
             memberInfo.symbol.getTypedDeclarations().some((decl) => decl.type === DeclarationType.Function)
         ) {
-            const inferredMember = lookUpClassMember(classType, memberName, flags);
+            let inferredMember = lookUpClassMember(classType, memberName, flags);
+
+            // Skip classes that also assign the member through "cls.x" in a method. Such an
+            // assignment isn't a class-level alias, and inferring it here can recurse through
+            // the value being assigned.
+            while (
+                inferredMember &&
+                !inferredMember.isTypeDeclared &&
+                inferredMember.isClassMember &&
+                !inferredMember.isInstanceMember &&
+                isInstantiableClass(inferredMember.unspecializedClassType) &&
+                inferredMember.symbol
+                    .getDeclarations()
+                    .some((decl) => decl.type === DeclarationType.Variable && decl.isDefinedByMemberAccess)
+            ) {
+                inferredMember = getClassMemberIterator(
+                    classType,
+                    memberName,
+                    flags & ~MemberAccessFlags.SkipOriginalClass,
+                    inferredMember.unspecializedClassType
+                ).next()?.value;
+            }
+
             if (
-                inferredMember?.isClassMember &&
+                inferredMember &&
+                !inferredMember.isTypeDeclared &&
+                inferredMember.isClassMember &&
                 !inferredMember.isInstanceMember &&
                 isFunctionOrOverloaded(getTypeOfMember(inferredMember))
             ) {
