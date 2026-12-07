@@ -12,7 +12,7 @@ export interface ExactUnionMatchResult {
     readonly remainingDest: Type[];
 }
 
-const minIndexedUnionWidth = 48;
+export const minIndexedUnionWidth = 48;
 
 interface MultiBucket {
     cursor: number;
@@ -42,6 +42,16 @@ function coarseKey(type: Type, recursionCount: number): string {
     return `${type.category}/${flags}/${type.shared.fullName}/${typeof literalValue}:${String(literalValue)}`;
 }
 
+function compactConsumed(source: Type[], consumed: Uint8Array) {
+    let write = 0;
+    for (let read = 0; read < source.length; read++) {
+        if (!consumed[read]) {
+            source[write++] = source[read];
+        }
+    }
+    source.length = write;
+}
+
 // Consume the first matching source occurrence for each eligible destination.
 // Preserve the caller's source array identity and the order of all residuals.
 export function matchExactUnionSubtypes(
@@ -59,21 +69,6 @@ export function matchExactUnionSubtypes(
     let consumed: Uint8Array | undefined;
     let visits = 0;
     const visitBudget = 8 * (initialWidth + destination.length);
-
-    function compact() {
-        if (!consumed) {
-            return;
-        }
-        let write = 0;
-        for (let read = 0; read < source.length; read++) {
-            if (!consumed[read]) {
-                source[write++] = source[read];
-            }
-        }
-        source.length = write;
-        index = undefined;
-        consumed = undefined;
-    }
 
     for (const dest of destination) {
         if (requiresSpecialization(dest)) {
@@ -118,7 +113,9 @@ export function matchExactUnionSubtypes(
             }
             if (typeof entry === 'number') {
                 if (++visits > visitBudget) {
-                    compact();
+                    compactConsumed(source, consumed);
+                    index = undefined;
+                    consumed = undefined;
                 } else {
                     if (!consumed[entry] && isTypeSame(source[entry], dest, {}, recursionCount)) {
                         consumed[entry] = 1;
@@ -140,7 +137,9 @@ export function matchExactUnionSubtypes(
                 for (let i = start; i < bucket.length; i++) {
                     if (++visits > visitBudget) {
                         // Resume the original scan for this same destination.
-                        compact();
+                        compactConsumed(source, consumed);
+                        index = undefined;
+                        consumed = undefined;
                         break;
                     }
                     const position = bucket[i];
@@ -177,6 +176,8 @@ export function matchExactUnionSubtypes(
         }
     }
 
-    compact();
+    if (consumed) {
+        compactConsumed(source, consumed);
+    }
     return { matched, remainingDest };
 }

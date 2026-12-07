@@ -16,7 +16,7 @@ import { getIntFlagReturnTypeForCallable } from '../enums';
 import { getParamListDetails, ParamKind, ParamListDetails, VirtualParamDetails } from '../parameterUtils';
 import { assignClassToProtocol } from '../protocols';
 import { assignTupleTypeArgs, makeTupleObject } from '../tuples';
-import { matchExactUnionSubtypes } from '../unionExactMatch';
+import { matchExactUnionSubtypes, minIndexedUnionWidth } from '../unionExactMatch';
 import { assignTypedDictToTypedDict, getTypedDictDictEquivalent, getTypedDictMappingEquivalent } from '../typedDicts';
 import {
     AssignTypeFlags,
@@ -595,17 +595,17 @@ export function createTypeCompatibility(context: Context) {
 
             // First attempt to match all of the non-generic types in the dest
             // to non-generic types in the source.
-            if (useExactUnionIndex) {
-                const result = matchExactUnionSubtypes(
-                    remainingSrcSubtypes,
-                    sortTypes(destType.priv.subtypes),
-                    recursionCount,
-                    true
-                );
+            const sortedDestSubtypes = sortTypes(destType.priv.subtypes);
+            if (
+                useExactUnionIndex &&
+                remainingSrcSubtypes.length >= minIndexedUnionWidth &&
+                sortedDestSubtypes.length >= minIndexedUnionWidth
+            ) {
+                const result = matchExactUnionSubtypes(remainingSrcSubtypes, sortedDestSubtypes, recursionCount, true);
                 matchedSomeSubtypes = result.matched;
                 appendArray(remainingDestSubtypes, result.remainingDest);
             } else {
-                sortTypes(destType.priv.subtypes).forEach((destSubtype) => {
+                sortedDestSubtypes.forEach((destSubtype) => {
                     if (requiresSpecialization(destSubtype)) {
                         remainingDestSubtypes.push(destSubtype);
                     } else {
