@@ -18002,9 +18002,6 @@ export function createTypeEvaluator(
                 return false;
             }
 
-            if (constraints) {
-                setConstraintsForFreeTypeVars(destType, UnknownType.create(), constraints);
-            }
             return true;
         }
 
