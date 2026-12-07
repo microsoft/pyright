@@ -7,7 +7,7 @@
  */
 
 import { assert } from '../../common/debug';
-import { ExpressionNode, FunctionNode, ParseNode } from '../../parser/parseNodes';
+import { ExpressionNode, FunctionNode, ParamCategory, ParameterNode, ParseNode } from '../../parser/parseNodes';
 import * as AnalyzerNodeInfo from '../analyzerNodeInfo';
 import { CodeFlowEngine } from '../codeFlowEngine';
 import * as ParseTreeUtils from '../parseTreeUtils';
@@ -20,7 +20,16 @@ import {
     TypeEvaluator,
     TypeResult,
 } from '../typeEvaluatorTypes';
-import { FunctionType, isTypeSame, isUnknown, removeUnbound, Type, UnknownType } from '../types';
+import {
+    combineTypes,
+    FunctionType,
+    isAnyOrUnknown,
+    isTypeSame,
+    isUnknown,
+    removeUnbound,
+    Type,
+    UnknownType,
+} from '../types';
 import { InferenceContext, stripTypeForm } from '../typeUtils';
 
 interface Context {
@@ -103,6 +112,49 @@ export function createReturnTypeInference(context: Context) {
         return contextNode.codeFlowAnalyzer;
     }
 
+    // Determines the type to assume for a parameter that may be supplied by
+    // an unpacked "**" argument. The default value can't simply be assumed
+    // because the unpacked argument may override it.
+    function getUnpackedDictArgType(
+        argType: Type,
+        unpackedDictSource: 'typedDict' | 'mapping',
+        isUnpackedDictEntryRequired: boolean,
+        param: ParameterNode,
+        paramIndex: number,
+        functionType: FunctionType
+    ): Type {
+        const isAnnotated = !!(param.d.annotation ?? param.d.annotationComment);
+
+        const getDeclaredOrDefaultType = () => {
+            if (isAnnotated && paramIndex < functionType.shared.parameters.length) {
+                return FunctionType.getParamType(functionType, paramIndex);
+            }
+
+            return param.d.defaultValue ? getTypeOfExpression(param.d.defaultValue).type : UnknownType.create();
+        };
+
+        if (unpackedDictSource === 'typedDict') {
+            // TypedDict entries have exact per-key types. A key that isn't
+            // required may be absent, in which case the default value applies.
+            if (isUnpackedDictEntryRequired || !param.d.defaultValue) {
+                return argType;
+            }
+
+            return combineTypes([argType, getDeclaredOrDefaultType()]);
+        }
+
+        // A mapping's value type applies to all of its keys, so it says little
+        // about this parameter, and the mapping may or may not supply it. Use
+        // the declared type of an annotated parameter. Otherwise use Any or
+        // Unknown, since assuming either the default or the value type can
+        // produce incorrect results.
+        if (isAnnotated) {
+            return getDeclaredOrDefaultType();
+        }
+
+        return isAnyOrUnknown(argType) ? argType : UnknownType.create();
+    }
+
     function inferReturnTypeForCallSite(type: FunctionType, callSiteInfo: CallSiteEvaluationInfo): Type | undefined {
         const args = callSiteInfo.args;
         let contextualReturnType: Type | undefined;
@@ -158,11 +210,47 @@ export function createReturnTypeInference(context: Context) {
         // Suppress diagnostics because we don't want to generate errors.
         suppressDiagnostics(functionNode, () => {
             // Argument expressions belong to the caller's contextual cache.
-            const argTypes = functionNode.d.params.map((param) => {
+            const argTypes = functionNode.d.params.map((param, paramIndex) => {
                 const arg = args.find((arg) => param.d.name?.d.value === arg.paramName);
-                return arg?.argument.valueExpression
-                    ? getTypeOfExpression(arg.argument.valueExpression).type
-                    : undefined;
+
+                // A "**" argument whose type is a TypeVar or ParamSpec (e.g. "**kwargs: P.kwargs")
+                // doesn't produce synthesized arguments, but it may supply these parameters.
+                if (
+                    (!arg || arg.isDefaultArg) &&
+                    param.d.category === ParamCategory.Simple &&
+                    param.d.name &&
+                    callSiteInfo.typeVarUnpackedDictParamNames?.includes(param.d.name.d.value)
+                ) {
+                    return getUnpackedDictArgType(
+                        UnknownType.create(),
+                        /* unpackedDictSource */ 'mapping',
+                        /* isUnpackedDictEntryRequired */ false,
+                        param,
+                        paramIndex,
+                        functionTypeResult.functionType
+                    );
+                }
+
+                if (!arg) {
+                    return undefined;
+                }
+
+                if (arg.argument.valueExpression) {
+                    return getTypeOfExpression(arg.argument.valueExpression).type;
+                }
+
+                if (arg.unpackedDictSource && !arg.isDefaultArg && param.d.category === ParamCategory.Simple) {
+                    return getUnpackedDictArgType(
+                        arg.argument.typeResult?.type ?? UnknownType.create(),
+                        arg.unpackedDictSource,
+                        !!arg.isUnpackedDictEntryRequired,
+                        param,
+                        paramIndex,
+                        functionTypeResult.functionType
+                    );
+                }
+
+                return undefined;
             });
 
             // Allocate a new temporary type cache for the context of just

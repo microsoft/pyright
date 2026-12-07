@@ -70,6 +70,10 @@ export interface MatchArgsToParamsResult {
     // Did that unpacked argument map to a variadic parameter?
     unpackedArgMapsToVariadic?: boolean;
 
+    // Names of parameters that may be supplied by an unpacked dictionary
+    // argument whose type is a TypeVar (e.g. "**kwargs: P.kwargs").
+    typeVarUnpackedDictParamNames?: string[];
+
     // A score that indicates how well the overload matches with
     // supplied arguments. Used to pick the "best" for purposes
     // of error reporting when no matches are found. The higher

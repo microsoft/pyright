@@ -415,6 +415,13 @@ export interface ValidateArgTypeParams {
     isParamNameSynthesized?: boolean;
     mapsToVarArgList?: boolean | undefined;
     isinstanceParam?: boolean;
+
+    // Set for arguments synthesized from an unpacked "**" argument that may
+    // supply this parameter. "typedDict" indicates the argument type is the
+    // declared type of a TypedDict entry; "mapping" indicates it is the value
+    // type of some other mapping.
+    unpackedDictSource?: 'typedDict' | 'mapping' | undefined;
+    isUnpackedDictEntryRequired?: boolean;
 }
 
 export interface ExpectedTypeOptions {
@@ -594,6 +601,10 @@ export interface MapSubtypesOptions {
 export interface CallSiteEvaluationInfo {
     errorNode: ExpressionNode;
     args: ValidateArgTypeParams[];
+
+    // Names of parameters that may be supplied by an unpacked dictionary
+    // argument whose type is a TypeVar (e.g. "**kwargs: P.kwargs").
+    typeVarUnpackedDictParamNames?: string[] | undefined;
 }
 
 export interface SymbolDeclInfo {

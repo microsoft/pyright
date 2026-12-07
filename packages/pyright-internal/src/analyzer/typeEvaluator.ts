@@ -8735,6 +8735,7 @@ export function createTypeEvaluator(
         let argIndex = 0;
         let unpackedArgOfUnknownLength = false;
         let unpackedArgMapsToVariadic = false;
+        let typeVarUnpackedDictParamNames: string[] | undefined;
         let reportedArgError = false;
         let isTypeIncomplete = !!typeResult.isIncomplete;
         let isTypeVarTupleFullyMatched = false;
@@ -9225,6 +9226,7 @@ export function createTypeEvaluator(
         if (!reportedArgError) {
             let unpackedDictKeyNames: string[] | undefined;
             let unpackedDictArgType: Type | undefined;
+            let foundTypeVarUnpackedDictArg = false;
 
             // Now consume any keyword arguments.
             while (argIndex < argList.length) {
@@ -9272,6 +9274,8 @@ export function createTypeEvaluator(
                                         },
                                         errorNode: argList[argIndex].valueExpression ?? errorNode,
                                         paramName: name,
+                                        unpackedDictSource: 'typedDict',
+                                        isUnpackedDictEntryRequired: entry.isRequired || entry.isProvided,
                                     });
                                 }
                             } else if (paramDetails.kwargsIndex !== undefined) {
@@ -9359,6 +9363,7 @@ export function createTypeEvaluator(
                             // don't emit this error.
                             if (isTypeVar(argType)) {
                                 isValidMappingType = true;
+                                foundTypeVarUnpackedDictArg = true;
                             } else if (
                                 assignType(
                                     ClassType.cloneAsInstance(prefetched.supportsKeysAndGetItemClass),
@@ -9558,7 +9563,13 @@ export function createTypeEvaluator(
 
             // If there are keyword-only parameters that haven't been matched but we
             // have an unpacked dictionary arg, assume that it applies to them.
-            if (unpackedDictArgType && (!foundUnpackedListArg || paramDetails.argsIndex !== undefined)) {
+            // An unpacked dictionary arg whose type is a TypeVar (e.g. "P.kwargs") isn't
+            // matched to these parameters, but record the names of the parameters it may
+            // supply so call-site return type inference doesn't assume their defaults.
+            if (
+                (unpackedDictArgType || foundTypeVarUnpackedDictArg) &&
+                (!foundUnpackedListArg || paramDetails.argsIndex !== undefined)
+            ) {
                 // Don't consider any position-only parameters, since they cannot be matched to
                 // **kwargs arguments. Consider parameters that are either positional or keyword
                 // if there is no *args argument.
@@ -9570,6 +9581,12 @@ export function createTypeEvaluator(
                         param.name &&
                         paramTracker.lookupDetails(paramInfo).argsReceived === 0
                     ) {
+                        if (!unpackedDictArgType) {
+                            typeVarUnpackedDictParamNames ??= [];
+                            typeVarUnpackedDictParamNames.push(param.name);
+                            return;
+                        }
+
                         const paramType = paramDetails.params[paramIndex].type;
 
                         if (!unpackedDictKeyNames || unpackedDictKeyNames.includes(param.name)) {
@@ -9586,6 +9603,7 @@ export function createTypeEvaluator(
                                         ?.valueExpression ?? errorNode,
                                 paramName: param.name,
                                 isParamNameSynthesized: FunctionParam.isNameSynthesized(param),
+                                unpackedDictSource: 'mapping',
                             });
 
                             paramTracker.markArgReceived(paramDetails.params[paramIndex]);
@@ -9763,6 +9781,7 @@ export function createTypeEvaluator(
             activeParam,
             unpackedArgOfUnknownLength,
             unpackedArgMapsToVariadic,
+            typeVarUnpackedDictParamNames,
             argumentMatchScore: 0,
         };
     }
@@ -10150,7 +10169,11 @@ export function createTypeEvaluator(
 
         // Calculate the return type.
         const returnTypeResult = getEffectiveReturnTypeResult(type, {
-            callSiteInfo: { args: matchResults.argParams, errorNode },
+            callSiteInfo: {
+                args: matchResults.argParams,
+                errorNode,
+                typeVarUnpackedDictParamNames: matchResults.typeVarUnpackedDictParamNames,
+            },
         });
         let returnType = returnTypeResult.type;
         if (returnTypeResult.isIncomplete) {
