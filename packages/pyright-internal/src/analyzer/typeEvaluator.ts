@@ -10462,10 +10462,13 @@ export function createTypeEvaluator(
         constraintSet: ConstraintSet
     ): ParamSpecArgResult {
         const solutionSet = solveConstraintSet(evaluatorInterface, constraintSet);
-        let paramSpecType = solutionSet.getType(paramSpec);
-        paramSpecType = convertTypeToParamSpecValue(paramSpecType ?? paramSpec);
+        let paramSpecType: Type | undefined = solutionSet.getType(paramSpec);
+        if (!paramSpecType && !TypeVarType.isBound(paramSpec)) {
+            paramSpecType = paramSpec.shared.defaultType ?? UnknownType.create();
+        }
+        const resolvedParamSpecType = convertTypeToParamSpecValue(paramSpecType ?? paramSpec);
 
-        const matchResults = matchArgsToParams(errorNode, argList, { type: paramSpecType }, 0);
+        const matchResults = matchArgsToParams(errorNode, argList, { type: resolvedParamSpecType }, 0);
         const functionType = matchResults.overload;
         const constraints = new ConstraintTracker();
 

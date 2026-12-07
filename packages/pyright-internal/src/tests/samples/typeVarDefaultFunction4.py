@@ -99,3 +99,41 @@ def check_inv_outer(x: list[Never]) -> None:
     # This should generate an error because list is invariant.
     inv_outer(x)
 
+
+def forward[**P, T](func: Callable[P, T], *args: P.args, **kwargs: P.kwargs) -> T:
+    return func(*args, **kwargs)
+
+
+def forward_with_default[**P = [int]](func: Callable[P, None], *args: P.args, **kwargs: P.kwargs) -> None:
+    func(*args, **kwargs)
+
+
+def forward_merge[**P](
+    a: Sequence[Callable[P, None]],
+    b: Callable[P, None],
+    *args: P.args,
+    **kwargs: P.kwargs,
+) -> None:
+    b(*args, **kwargs)
+
+
+def take_int(x: int) -> None:
+    pass
+
+
+def check_paramspec_never(never_fn: Never, req: str) -> None:
+    forward(never_fn, req)
+    forward_with_default(never_fn, 1)
+    # This should generate an error because P defaults to [int].
+    forward_with_default(never_fn, "bad")
+    forward_merge((), take_int, 1)
+    # This should generate an error because P is solved to [int] from take_int.
+    forward_merge((), take_int, "bad")
+
+
+def check_bound_paramspec[**P](func: Callable[P, None], *args: P.args, **kwargs: P.kwargs) -> None:
+    forward(func, *args, **kwargs)
+    # This should generate an error because P is bound in this scope.
+    forward(func, 1)
+
+
