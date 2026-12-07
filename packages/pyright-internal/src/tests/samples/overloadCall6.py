@@ -129,8 +129,8 @@ def func6(y: list[Any]):
 
 
 def func6_unknown(y: list):
-    # The same rollback limitation applies to nested Unknown.
-    reveal_type(overload5(y), expected_text="list[int]")
+    # Nested Unknown (missing type information) leaves the overload selection ambiguous.
+    reveal_type(overload5(y), expected_text="Unknown")
 
 
 @overload
@@ -245,8 +245,8 @@ def overload5_unknown(x: list[Any]) -> int:
 
 
 def func6_nested_unknown(x: list):
-    # Known rollback limitation (#11601): the first literal return excludes later results.
-    reveal_type(overload5_unknown(x), expected_text="Literal[1]")
+    # Nested Unknown leaves the selection ambiguous, but the known results coalesce to int.
+    reveal_type(overload5_unknown(x), expected_text="int")
 
 
 @overload
@@ -531,3 +531,31 @@ def overload11(x: Any) -> Any:
 def func20(val: Any):
     if overload11(val):
         reveal_type(val, expected_text="Any")
+
+
+def func21_nested_unknown_coalesced(x: list):
+    # This should generate an error because the coalesced result is int.
+    v: str = overload5_unknown(x)
+
+
+@overload
+def overload12(x: list[int]) -> int: ...
+
+
+@overload
+def overload12(x: Sequence[object]) -> object: ...
+
+
+@overload
+@deprecated("not selected for list arguments")
+def overload12(x: object) -> bytes: ...
+
+
+def overload12(x: object) -> object:
+    return x
+
+
+def func22_nested_unknown_deprecated(x: list):
+    # The deprecated overload is eliminated by an earlier overload that accepts
+    # every materialization, so it is not reported.
+    reveal_type(overload12(x), expected_text="object")

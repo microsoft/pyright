@@ -111,6 +111,7 @@ export interface MatchedOverloadInfo {
     constraints: ConstraintTracker;
     argResults: ArgResult[];
     returnType: Type;
+    specializedInitSelfType?: Type;
 }
 
 export interface ValidateArgTypeOptions {

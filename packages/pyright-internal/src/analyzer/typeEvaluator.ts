@@ -7038,16 +7038,21 @@ export function createTypeEvaluator(
         const specializedInitSelfTypes: Type[] = [];
         let matchedOverloads: MatchedOverloadInfo[] = [];
         let isTypeIncomplete = false;
-        let overloadsUsedForCall: FunctionType[] = [];
+        const overloadsUsedForCall: FunctionType[] = [];
         let isDefinitiveMatchFound = false;
+        let hasInitSelfMaterializationAmbiguity = false;
+        let hasEffectiveInitSelfType = false;
         const speculativeNode = getSpeculativeNodeForCall(errorNode);
 
         for (let expandedTypesIndex = 0; expandedTypesIndex < expandedArgTypes.length; expandedTypesIndex++) {
+            const overloadsUsedStartIndex = overloadsUsedForCall.length;
             let matchedOverload: FunctionType | undefined;
+            let effectiveInitSelfType: Type | undefined;
             const argTypeOverride = expandedArgTypes[expandedTypesIndex];
             const hasArgTypeOverride = argTypeOverride.some((a) => a !== undefined);
             let possibleMatchResults: MatchedOverloadInfo[] = [];
             let possibleMatchInvolvesIncompleteUnknown = false;
+            let possibleMatchesIncludeNestedUnknown = false;
             isDefinitiveMatchFound = false;
 
             for (let overloadIndex = 0; overloadIndex < argParamMatches.length; overloadIndex++) {
@@ -7111,38 +7116,38 @@ export function createTypeEvaluator(
                         constraints: effectiveConstraints,
                         returnType: callResult.returnType,
                         argResults: callResult.argResults ?? [],
+                        specializedInitSelfType: callResult.specializedInitSelfType,
                     };
                     matchedOverloads.push(matchedOverloadInfo);
 
-                    if (callResult.anyOrUnknownArg || matchResults.unpackedArgOfUnknownLength) {
+                    // Nested Unknown detection is deferred until an overload matches so
+                    // non-overloaded calls don't pay for it.
+                    const nestedUnknownArg = getNestedUnknownArg(matchedOverloadInfo);
+                    if (nestedUnknownArg) {
+                        possibleMatchesIncludeNestedUnknown = true;
+                    }
+
+                    const anyOrUnknownArg =
+                        callResult.anyOrUnknownArg && nestedUnknownArg
+                            ? preserveUnknown(callResult.anyOrUnknownArg, nestedUnknownArg)
+                            : callResult.anyOrUnknownArg ?? nestedUnknownArg;
+
+                    // Once a nested Unknown makes an earlier overload a possible match,
+                    // a later overload is also only a possible match. Bidirectional
+                    // inference may have replaced the Unknown in its argument types.
+                    if (
+                        anyOrUnknownArg ||
+                        matchResults.unpackedArgOfUnknownLength ||
+                        possibleMatchesIncludeNestedUnknown
+                    ) {
                         possibleMatchResults.push(matchedOverloadInfo);
 
-                        if (callResult.anyOrUnknownArg) {
-                            if (isIncompleteUnknown(callResult.anyOrUnknownArg)) {
-                                possibleMatchInvolvesIncompleteUnknown = true;
-                            }
+                        if (anyOrUnknownArg && isIncompleteUnknown(anyOrUnknownArg)) {
+                            possibleMatchInvolvesIncompleteUnknown = true;
                         }
                     } else {
                         returnTypes.push(callResult.returnType);
-                        // Each definitive union branch needs its own constructed type;
-                        // __init__ return types alone cannot represent the specialization.
-                        const boundToType = overload.priv.boundToType;
-                        if (
-                            expandedArgTypes.length > 1 &&
-                            overload.shared.name === '__init__' &&
-                            boundToType &&
-                            isClassInstance(boundToType)
-                        ) {
-                            specializedInitSelfTypes.push(
-                                callResult.specializedInitSelfType ??
-                                    solveAndApplyConstraints(boundToType, effectiveConstraints, {
-                                        replaceUnsolved: {
-                                            scopeIds: getTypeVarScopeIds(boundToType),
-                                            tupleClassType: getTupleClassType(),
-                                        },
-                                    })
-                            );
-                        }
+                        effectiveInitSelfType = getEffectiveInitSelfType(matchedOverloadInfo);
                         isDefinitiveMatchFound = true;
                         break;
                     }
@@ -7158,21 +7163,47 @@ export function createTypeEvaluator(
                 possibleMatchResults = filterOverloadMatchesForUnpackedArgs(possibleMatchResults);
                 possibleMatchResults = filterOverloadMatchesForAnyArgs(possibleMatchResults);
 
+                // Keep diagnostic bookkeeping (such as deprecation reporting) aligned
+                // with the candidates that remain possible for this expanded argument list.
+                overloadsUsedForCall.splice(
+                    overloadsUsedStartIndex,
+                    overloadsUsedForCall.length - overloadsUsedStartIndex,
+                    ...possibleMatchResults.map((result) => result.overload)
+                );
+
                 // Did the filtering produce a single result? If so, we're done.
                 if (possibleMatchResults.length === 1) {
-                    overloadsUsedForCall = [possibleMatchResults[0].overload];
                     returnTypes.push(possibleMatchResults[0].returnType);
+                    effectiveInitSelfType = getEffectiveInitSelfType(possibleMatchResults[0]);
                     matchedOverloads = [possibleMatchResults[0]];
                 } else {
+                    // A nested Unknown (as opposed to an explicit Any) in an invariant
+                    // position of the receiver or an argument means the overload
+                    // selection depends on missing type information.
+                    const firstArgParamPairs = getOverloadArgParamPairs(possibleMatchResults[0]);
+                    const ambiguousMatchIncludesNestedUnknown = firstArgParamPairs.some(
+                        (pair, index) =>
+                            !isAnyOrUnknown(pair.argType) &&
+                            !!getUnknownInInvariantPosition(pair.argType) &&
+                            doOverloadParamTypesDiffer(possibleMatchResults, index)
+                    );
+
+                    const isInitSelfMaterializationAmbiguity =
+                        ambiguousMatchIncludesNestedUnknown &&
+                        possibleMatchResults.some((result) => !!result.specializedInitSelfType);
+
                     // Eliminate any return types that are subsumed by other return types.
                     let dedupedMatchResults: Type[] = [];
                     let dedupedResultsIncludeAny = false;
 
                     possibleMatchResults.forEach((result) => {
+                        const resultType = isInitSelfMaterializationAmbiguity
+                            ? getEffectiveOverloadReturnType(result)
+                            : result.returnType;
                         let isSubtypeSubsumed = false;
 
                         for (let dedupedIndex = 0; dedupedIndex < dedupedMatchResults.length; dedupedIndex++) {
-                            if (assignType(dedupedMatchResults[dedupedIndex], result.returnType)) {
+                            if (assignType(dedupedMatchResults[dedupedIndex], resultType)) {
                                 const anyOrUnknown = containsAnyOrUnknown(
                                     dedupedMatchResults[dedupedIndex],
                                     /* recurse */ false
@@ -7183,8 +7214,8 @@ export function createTypeEvaluator(
                                     dedupedResultsIncludeAny = true;
                                 }
                                 break;
-                            } else if (assignType(result.returnType, dedupedMatchResults[dedupedIndex])) {
-                                const anyOrUnknown = containsAnyOrUnknown(result.returnType, /* recurse */ false);
+                            } else if (assignType(resultType, dedupedMatchResults[dedupedIndex])) {
+                                const anyOrUnknown = containsAnyOrUnknown(resultType, /* recurse */ false);
                                 if (!anyOrUnknown) {
                                     dedupedMatchResults[dedupedIndex] = NeverType.createNever();
                                 } else if (isAny(anyOrUnknown)) {
@@ -7195,7 +7226,7 @@ export function createTypeEvaluator(
                         }
 
                         if (!isSubtypeSubsumed) {
-                            dedupedMatchResults.push(result.returnType);
+                            dedupedMatchResults.push(resultType);
                         }
                     });
 
@@ -7203,7 +7234,27 @@ export function createTypeEvaluator(
                     const combinedTypes = combineTypes(dedupedMatchResults);
 
                     let returnType = combinedTypes;
-                    if (dedupedMatchResults.length > 1) {
+                    if (
+                        ambiguousMatchIncludesNestedUnknown &&
+                        (dedupedMatchResults.length !== 1 ||
+                            possibleMatchResults.some(
+                                (result) =>
+                                    !!containsAnyOrUnknown(
+                                        isInitSelfMaterializationAmbiguity
+                                            ? getEffectiveOverloadReturnType(result)
+                                            : result.returnType,
+                                        /* recurse */ true
+                                    )
+                            ))
+                    ) {
+                        // If no candidate's return type contains Any or Unknown and they
+                        // coalesce to a single type, that type is used (as for a top-level
+                        // Unknown argument).
+                        returnType = UnknownType.createPossibleType(
+                            combinedTypes,
+                            possibleMatchInvolvesIncompleteUnknown
+                        );
+                    } else if (dedupedMatchResults.length > 1) {
                         // If one or more of the deduped types is Any or contains Any,
                         // we will assume that the person who defined the overload really
                         // wanted Any rather than Unknown. In cases where the deduped types
@@ -7219,14 +7270,35 @@ export function createTypeEvaluator(
                         }
                     }
 
-                    returnTypes.push(returnType);
+                    if (isInitSelfMaterializationAmbiguity) {
+                        // Overloaded __init__ methods return None. Preserve that ordinary
+                        // return as a placeholder while union-expanded calls are combined,
+                        // and carry the effective constructed type separately for
+                        // validateInitMethod to consume.
+                        effectiveInitSelfType = returnType;
+                        hasInitSelfMaterializationAmbiguity = true;
+                        returnTypes.push(possibleMatchResults[0].returnType);
+                    } else {
+                        returnTypes.push(returnType);
+                    }
                 }
+            }
+
+            if (effectiveInitSelfType) {
+                specializedInitSelfTypes.push(effectiveInitSelfType);
+                hasEffectiveInitSelfType = true;
             }
 
             if (!matchedOverload) {
                 return { argumentErrors: true, isTypeIncomplete, overloadsUsedForCall };
             }
         }
+
+        // Union expansion requires one constructor handoff per expanded argument list.
+        // Materialization ambiguity requires a combined handoff even when there is only
+        // one argument list because multiple overload candidates contribute to its result.
+        const shouldCombineInitSelfTypes =
+            hasInitSelfMaterializationAmbiguity || (expandedArgTypes.length > 1 && hasEffectiveInitSelfType);
 
         // We found a match for all of the expanded argument lists. Copy the
         // resulting type var context back into the caller's type var context.
@@ -7250,7 +7322,7 @@ export function createTypeEvaluator(
         // And run through the first expanded argument list one more time to
         // populate the type cache, without applying a different branch's constraints.
         const finalConstraints =
-            expandedArgTypes.length > 1
+            expandedArgTypes.length > 1 || hasInitSelfMaterializationAmbiguity
                 ? matchedOverloads[0].constraints
                 : constraints ?? matchedOverloads[0].constraints;
         const finalCallResult = validateArgTypesWithContext(
@@ -7271,7 +7343,7 @@ export function createTypeEvaluator(
             returnType: combineTypes(returnTypes),
             isTypeIncomplete,
             specializedInitSelfType:
-                specializedInitSelfTypes.length === expandedArgTypes.length
+                specializedInitSelfTypes.length > 0 && shouldCombineInitSelfTypes
                     ? combineTypes(specializedInitSelfTypes)
                     : finalCallResult.specializedInitSelfType,
             overloadsUsedForCall,
@@ -7295,11 +7367,484 @@ export function createTypeEvaluator(
         return unpackedArgsOverloads;
     }
 
+    // assignType cannot be used for this detection because it accepts Unknown
+    // without exposing whether acceptance depends on an invariant type argument.
+    // This runs for every matched overload, so it avoids allocating a TypeWalker
+    // and infers variance only for type arguments that contain an Unknown.
+    function getUnknownInInvariantPosition(type: Type, recursionCount = 0): UnknownType | undefined {
+        if (recursionCount > maxTypeRecursionCount) {
+            return undefined;
+        }
+        recursionCount++;
+
+        if (isUnion(type)) {
+            let result: UnknownType | undefined;
+            for (const subtype of type.priv.subtypes) {
+                result = preferIncompleteUnknown(result, getUnknownInInvariantPosition(subtype, recursionCount));
+                if (result?.priv.isIncomplete) {
+                    break;
+                }
+            }
+            return result;
+        }
+
+        if (!isClass(type)) {
+            return undefined;
+        }
+
+        let result: UnknownType | undefined;
+
+        // Tuple entries are covariant, but they can contain an invariant type.
+        if (type.priv.tupleTypeArgs) {
+            for (const typeArg of type.priv.tupleTypeArgs) {
+                result = preferIncompleteUnknown(result, getUnknownInInvariantPosition(typeArg.type, recursionCount));
+                if (result?.priv.isIncomplete) {
+                    break;
+                }
+            }
+            return result;
+        }
+
+        const typeArgs = type.priv.typeArgs;
+        if (!typeArgs) {
+            return undefined;
+        }
+
+        let typeParams: TypeVarType[] | undefined;
+        for (let index = 0; index < typeArgs.length; index++) {
+            const typeArg = typeArgs[index];
+
+            // Skip type arguments that cannot contain an Unknown before paying for
+            // variance inference.
+            if (!findUnknownInType(typeArg, /* skipPseudoGeneric */ false, recursionCount)) {
+                continue;
+            }
+
+            if (!typeParams) {
+                inferVarianceForClass(type);
+                typeParams = ClassType.getTypeParams(type);
+            }
+
+            const typeParam = index < typeParams.length ? typeParams[index] : undefined;
+            const variance = typeParam ? TypeVarType.getVariance(typeParam) : Variance.Invariant;
+
+            result = preferIncompleteUnknown(
+                result,
+                variance === Variance.Invariant
+                    ? findUnknownInType(typeArg, /* skipPseudoGeneric */ true, recursionCount)
+                    : getUnknownInInvariantPosition(typeArg, recursionCount)
+            );
+            if (result?.priv.isIncomplete) {
+                break;
+            }
+        }
+
+        return result;
+    }
+
+    // Finds an Unknown anywhere within a type without allocating a TypeWalker.
+    // With skipPseudoGeneric, it visits the same types as containsAnyOrUnknown
+    // with recursion. An incomplete Unknown is preferred.
+    function findUnknownInType(type: Type, skipPseudoGeneric: boolean, recursionCount = 0): UnknownType | undefined {
+        if (recursionCount > maxTypeRecursionCount) {
+            return undefined;
+        }
+        recursionCount++;
+
+        if (isUnknown(type)) {
+            return type;
+        }
+
+        let result: UnknownType | undefined;
+        const visit = (subtype: Type) => {
+            result = preferIncompleteUnknown(result, findUnknownInType(subtype, skipPseudoGeneric, recursionCount));
+            return !!result?.priv.isIncomplete;
+        };
+
+        switch (type.category) {
+            case TypeCategory.Union:
+                type.priv.subtypes.some(visit);
+                break;
+
+            case TypeCategory.Class:
+                if (!skipPseudoGeneric || !ClassType.isPseudoGenericClass(type)) {
+                    if (type.priv.tupleTypeArgs) {
+                        type.priv.tupleTypeArgs.some((typeArg) => visit(typeArg.type));
+                    } else {
+                        type.priv.typeArgs?.some(visit);
+                    }
+                }
+                break;
+
+            case TypeCategory.Function: {
+                for (let i = 0; i < type.shared.parameters.length; i++) {
+                    if (type.shared.parameters[i].name && visit(FunctionType.getParamType(type, i))) {
+                        return result;
+                    }
+                }
+
+                if (!FunctionType.isParamSpecValue(type)) {
+                    const returnType = type.shared.declaredReturnType ?? type.shared.inferredReturnType?.type;
+                    if (returnType) {
+                        visit(returnType);
+                    }
+                }
+                break;
+            }
+
+            case TypeCategory.Overloaded: {
+                if (OverloadedType.getOverloads(type).some(visit)) {
+                    return result;
+                }
+                const impl = OverloadedType.getImplementation(type);
+                if (impl) {
+                    visit(impl);
+                }
+                break;
+            }
+
+            case TypeCategory.OverloadResult:
+                type.priv.candidates.some(visit);
+                break;
+        }
+
+        return result;
+    }
+
+    function preferIncompleteUnknown(
+        type1: UnknownType | undefined,
+        type2: UnknownType | undefined
+    ): UnknownType | undefined {
+        if (!type1) {
+            return type2;
+        }
+        return type2?.priv.isIncomplete && !type1.priv.isIncomplete ? type2 : type1;
+    }
+
+    // Returns the Unknown (if any) nested in an invariant position of the receiver
+    // or of a supplied (non-default) argument whose type isn't itself Any or Unknown.
+    function getNestedUnknownArg(match: MatchedOverloadInfo): UnknownType | undefined {
+        let result: UnknownType | undefined;
+
+        const boundToType = match.overload.priv.boundToType;
+        if (boundToType) {
+            result = getUnknownInInvariantPosition(boundToType);
+        }
+
+        for (let index = 0; index < match.argResults.length; index++) {
+            if (result?.priv.isIncomplete) {
+                break;
+            }
+
+            const argParam =
+                index < match.matchResults.argParams.length ? match.matchResults.argParams[index] : undefined;
+            const argType = match.argResults[index].argType;
+            if (!argParam?.isDefaultArg && !isAnyOrUnknown(argType)) {
+                result = preferIncompleteUnknown(result, getUnknownInInvariantPosition(argType));
+            }
+        }
+
+        return result;
+    }
+
+    // Determines whether the parameter types that the supplied argument at
+    // the specified index maps to differ across the overload matches.
+    function doOverloadParamTypesDiffer(matches: MatchedOverloadInfo[], index: number): boolean {
+        const paramTypes = matches.map((match) => {
+            const argParamPairs = getOverloadArgParamPairs(match);
+            return index < argParamPairs.length ? argParamPairs[index].paramType : UnknownType.create();
+        });
+        return !areTypesSame(paramTypes, { treatAnySameAsUnknown: true });
+    }
+
+    function getEffectiveOverloadReturnType(match: MatchedOverloadInfo): Type {
+        return getEffectiveInitSelfType(match) ?? match.returnType;
+    }
+
+    function getEffectiveInitSelfType(match: MatchedOverloadInfo): Type | undefined {
+        if (match.specializedInitSelfType) {
+            return match.specializedInitSelfType;
+        }
+
+        const boundToType = match.overload.priv.boundToType;
+        if (match.overload.shared.name === '__init__' && boundToType && isClassInstance(boundToType)) {
+            return solveAndApplyConstraints(boundToType, match.constraints, {
+                replaceUnsolved: {
+                    scopeIds: getTypeVarScopeIds(boundToType),
+                    tupleClassType: getTupleClassType(),
+                },
+            });
+        }
+
+        return undefined;
+    }
+
+    function getOverloadArgParamPairs(match: MatchedOverloadInfo): { argType: Type; paramType: Type }[] {
+        const pairs: { argType: Type; paramType: Type }[] = [];
+
+        // argResults and argParams share validation order: supplied arguments in caller
+        // order, followed by synthesized defaults. Preserve that order so the same index
+        // across overloads represents the same supplied argument, even for keyword calls.
+        match.argResults.forEach((argResult, index) => {
+            const argParam =
+                index < match.matchResults.argParams.length ? match.matchResults.argParams[index] : undefined;
+            if (!argParam?.isDefaultArg) {
+                pairs.push({
+                    argType: argResult.argType,
+                    paramType: argParam?.paramType ?? UnknownType.create(),
+                });
+            }
+        });
+
+        if (match.overload.priv.boundToType && match.overload.priv.strippedFirstParamType) {
+            pairs.unshift({
+                argType: match.overload.priv.boundToType,
+                paramType: match.overload.priv.strippedFirstParamType,
+            });
+        }
+
+        return pairs;
+    }
+
+    // assignType tests one gradual source type, whereas overload step 5 asks whether
+    // every materialization of that source is covered. These helpers therefore use a
+    // conservative tri-state proof over supported nominal and tuple relationships:
+    // true means all materializations are covered, false identifies a counterexample,
+    // and undefined means coverage is unproven. New cases must preserve this invariant.
+    type MaterializationCoverage = boolean | undefined;
+
+    function combineMaterializationCoverage(results: MaterializationCoverage[]): MaterializationCoverage {
+        if (results.some((result) => result === false)) {
+            return false;
+        }
+
+        return results.some((result) => result === undefined) ? undefined : true;
+    }
+
+    function areAllMaterializationsEquivalent(
+        destType: Type,
+        srcType: Type,
+        recursionCount = 0
+    ): MaterializationCoverage {
+        if (recursionCount > maxTypeRecursionCount) {
+            return undefined;
+        }
+        recursionCount++;
+
+        if (!containsAnyOrUnknown(srcType, /* recurse */ true)) {
+            return isTypeSame(destType, srcType, { treatAnySameAsUnknown: true });
+        }
+
+        if (isAnyOrUnknown(destType)) {
+            return true;
+        }
+
+        if (isTypeSame(destType, srcType, { treatAnySameAsUnknown: true })) {
+            return true;
+        }
+
+        if (
+            isTypeVar(destType) ||
+            isUnion(destType) ||
+            isFunction(destType) ||
+            isOverloaded(destType) ||
+            (isClass(destType) && ClassType.isProtocolClass(destType))
+        ) {
+            return undefined;
+        }
+
+        if (isAnyOrUnknown(srcType)) {
+            return false;
+        }
+
+        if (isUnion(srcType) || isUnion(destType) || isFunction(srcType) || isFunction(destType)) {
+            return undefined;
+        }
+
+        if (!isClass(destType) || !isClass(srcType)) {
+            return false;
+        }
+
+        if (!ClassType.isSameGenericClass(destType, srcType)) {
+            return false;
+        }
+
+        if (destType.priv.tupleTypeArgs || srcType.priv.tupleTypeArgs) {
+            const destTupleTypeArgs = destType.priv.tupleTypeArgs;
+            const srcTupleTypeArgs = srcType.priv.tupleTypeArgs;
+            if (
+                !destTupleTypeArgs ||
+                !srcTupleTypeArgs ||
+                destTupleTypeArgs.length !== srcTupleTypeArgs.length ||
+                destTupleTypeArgs.some(
+                    (destTypeArg, index) => destTypeArg.isUnbounded !== srcTupleTypeArgs[index].isUnbounded
+                )
+            ) {
+                return false;
+            }
+
+            return combineMaterializationCoverage(
+                srcTupleTypeArgs.map((srcTypeArg, index) =>
+                    areAllMaterializationsEquivalent(destTupleTypeArgs[index].type, srcTypeArg.type, recursionCount)
+                )
+            );
+        }
+
+        const destTypeArgs = destType.priv.typeArgs;
+        const srcTypeArgs = srcType.priv.typeArgs;
+        if (!destTypeArgs || !srcTypeArgs || destTypeArgs.length !== srcTypeArgs.length) {
+            return false;
+        }
+
+        return combineMaterializationCoverage(
+            srcTypeArgs.map((srcTypeArg, index) =>
+                areAllMaterializationsEquivalent(destTypeArgs[index], srcTypeArg, recursionCount)
+            )
+        );
+    }
+
+    function areAllMaterializationsAssignable(
+        destType: Type,
+        srcType: Type,
+        recursionCount = 0
+    ): MaterializationCoverage {
+        if (recursionCount > maxTypeRecursionCount) {
+            return undefined;
+        }
+        recursionCount++;
+
+        if (!containsAnyOrUnknown(srcType, /* recurse */ true)) {
+            return assignType(destType, srcType);
+        }
+
+        if (isAnyOrUnknown(destType)) {
+            return true;
+        }
+
+        if (isTypeSame(destType, srcType, { treatAnySameAsUnknown: true })) {
+            return true;
+        }
+
+        if (
+            isTypeVar(destType) ||
+            isUnion(destType) ||
+            isFunction(destType) ||
+            isOverloaded(destType) ||
+            (isClass(destType) && ClassType.isProtocolClass(destType))
+        ) {
+            return undefined;
+        }
+
+        if (isAnyOrUnknown(srcType)) {
+            return assignType(destType, getObjectType());
+        }
+
+        if (
+            isUnion(srcType) ||
+            isUnion(destType) ||
+            isFunction(srcType) ||
+            isFunction(destType) ||
+            isOverloaded(srcType) ||
+            isOverloaded(destType)
+        ) {
+            return undefined;
+        }
+
+        if (!isClass(destType) || !isClass(srcType)) {
+            return false;
+        }
+
+        if (isTupleClass(destType) && isTupleClass(srcType)) {
+            const destTupleTypeArgs = destType.priv.tupleTypeArgs;
+            const srcTupleTypeArgs = srcType.priv.tupleTypeArgs;
+            if (!destTupleTypeArgs || !srcTupleTypeArgs) {
+                return undefined;
+            }
+
+            if (destTupleTypeArgs.length === 1 && destTupleTypeArgs[0].isUnbounded) {
+                return combineMaterializationCoverage(
+                    srcTupleTypeArgs.map((srcTypeArg) =>
+                        areAllMaterializationsAssignable(destTupleTypeArgs[0].type, srcTypeArg.type, recursionCount)
+                    )
+                );
+            }
+
+            if (
+                destTupleTypeArgs.length !== srcTupleTypeArgs.length ||
+                destTupleTypeArgs.some(
+                    (destTypeArg, index) => destTypeArg.isUnbounded !== srcTupleTypeArgs[index].isUnbounded
+                )
+            ) {
+                return false;
+            }
+
+            return combineMaterializationCoverage(
+                srcTupleTypeArgs.map((srcTypeArg, index) =>
+                    areAllMaterializationsAssignable(destTupleTypeArgs[index].type, srcTypeArg.type, recursionCount)
+                )
+            );
+        }
+
+        let specializedSrcType: ClassType | undefined;
+        if (ClassType.isSameGenericClass(destType, srcType)) {
+            specializedSrcType = srcType;
+        } else {
+            const instantiableDestType = isClassInstance(destType) ? ClassType.cloneAsInstantiable(destType) : destType;
+            const baseClass = srcType.shared.mro.find(
+                (mroClass) => isClass(mroClass) && ClassType.isSameGenericClass(instantiableDestType, mroClass)
+            );
+            if (baseClass && isClass(baseClass)) {
+                specializedSrcType = specializeForBaseClass(srcType, baseClass);
+            }
+        }
+
+        if (!specializedSrcType) {
+            return ClassType.isBuiltIn(destType, 'object') ? true : undefined;
+        }
+
+        const typeParams = ClassType.getTypeParams(destType);
+        if (typeParams.length === 0) {
+            return true;
+        }
+
+        const destTypeArgs = destType.priv.typeArgs;
+        const srcTypeArgs = specializedSrcType.priv.typeArgs;
+        if (!destTypeArgs) {
+            return true;
+        }
+        if (!srcTypeArgs) {
+            return false;
+        }
+
+        inferVarianceForClass(destType);
+        return combineMaterializationCoverage(
+            srcTypeArgs.map((srcTypeArg, index) => {
+                const destTypeArg = index < destTypeArgs.length ? destTypeArgs[index] : UnknownType.create();
+                const typeParam = index < typeParams.length ? typeParams[index] : undefined;
+                const variance = typeParam ? TypeVarType.getVariance(typeParam) : Variance.Invariant;
+
+                if (variance === Variance.Covariant) {
+                    return areAllMaterializationsAssignable(destTypeArg, srcTypeArg, recursionCount);
+                }
+
+                if (variance === Variance.Invariant) {
+                    return areAllMaterializationsEquivalent(destTypeArg, srcTypeArg, recursionCount);
+                }
+
+                return undefined;
+            })
+        );
+    }
+
     // Determines whether multiple incompatible overloads match
     // due to an Any or Unknown argument type.
     function filterOverloadMatchesForAnyArgs(matches: MatchedOverloadInfo[]): MatchedOverloadInfo[] {
         if (matches.length < 2) {
             return matches;
+        }
+
+        if (getOverloadArgParamPairs(matches[0]).some((pair) => getUnknownInInvariantPosition(pair.argType))) {
+            return filterOverloadMatchesForNestedUnknownArgs(matches);
         }
 
         // If all of the return types match, select the first one.
@@ -7339,6 +7884,86 @@ export function createTypeEvaluator(
         // an indeterminate number of parameters, which means that the overload
         // selection is ambiguous.
         if (foundAmbiguousAnyArg || matches.some((match) => match.argResults.length !== firstArgResults.length)) {
+            return matches;
+        }
+
+        return [matches[0]];
+    }
+
+    // Applies overload step 5 when the receiver or an argument contains Unknown
+    // in an invariant position. An overload that covers all materializations
+    // eliminates only the overloads that follow it.
+    function filterOverloadMatchesForNestedUnknownArgs(matches: MatchedOverloadInfo[]): MatchedOverloadInfo[] {
+        let firstArgParamPairs = getOverloadArgParamPairs(matches[0]);
+
+        if (
+            areTypesSame(
+                matches.map((match) => getEffectiveOverloadReturnType(match)),
+                { treatAnySameAsUnknown: true }
+            )
+        ) {
+            return [matches[0]];
+        }
+
+        let materializationCheckSupported = true;
+        for (let matchIndex = 0; matchIndex < matches.length; matchIndex++) {
+            const argParamPairs = getOverloadArgParamPairs(matches[matchIndex]);
+            const coverage =
+                argParamPairs.length === firstArgParamPairs.length
+                    ? combineMaterializationCoverage(
+                          argParamPairs.map((pair, index) =>
+                              areAllMaterializationsAssignable(pair.paramType, firstArgParamPairs[index].argType)
+                          )
+                      )
+                    : false;
+
+            if (coverage === undefined) {
+                materializationCheckSupported = false;
+                break;
+            }
+
+            if (coverage) {
+                matches = matches.slice(0, matchIndex + 1);
+                break;
+            }
+        }
+
+        if (materializationCheckSupported) {
+            if (matches.length < 2) {
+                return matches;
+            }
+
+            if (
+                areTypesSame(
+                    matches.map((match) => getEffectiveOverloadReturnType(match)),
+                    { treatAnySameAsUnknown: true }
+                )
+            ) {
+                return [matches[0]];
+            }
+
+            firstArgParamPairs = getOverloadArgParamPairs(matches[0]);
+            for (let i = 0; i < firstArgParamPairs.length; i++) {
+                if (
+                    getUnknownInInvariantPosition(firstArgParamPairs[i].argType) &&
+                    doOverloadParamTypesDiffer(matches, i)
+                ) {
+                    return matches;
+                }
+            }
+        }
+
+        let foundAmbiguousAnyArg = false;
+        for (let i = 0; i < firstArgParamPairs.length; i++) {
+            if (isAnyOrUnknown(firstArgParamPairs[i].argType) && doOverloadParamTypesDiffer(matches, i)) {
+                foundAmbiguousAnyArg = true;
+            }
+        }
+
+        if (
+            foundAmbiguousAnyArg ||
+            matches.some((match) => getOverloadArgParamPairs(match).length !== firstArgParamPairs.length)
+        ) {
             return matches;
         }
 

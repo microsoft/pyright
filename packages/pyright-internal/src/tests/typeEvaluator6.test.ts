@@ -89,7 +89,7 @@ test('OverloadCall5', () => {
 
 test('OverloadCall6', () => {
     const analysisResults = TestUtils.typeAnalyzeSampleFiles(['overloadCall6.py']);
-    TestUtils.validateResults(analysisResults, 2, 0, undefined, undefined, undefined, 1);
+    TestUtils.validateResults(analysisResults, 3, 0, undefined, undefined, undefined, 1);
     assert.deepStrictEqual(analysisResults[0].deprecateds[0].range, {
         start: { line: 290, character: 16 },
         end: { line: 290, character: 42 },
@@ -129,33 +129,33 @@ test('OverloadCall12', () => {
     assert.deepStrictEqual(
         analysisResults[0].errors.map((diagnostic) => [diagnostic.range.start.line + 1, diagnostic.getRule()]),
         [
-            [59, DiagnosticRule.reportOperatorIssue],
-            [315, DiagnosticRule.reportCallIssue],
-            [315, DiagnosticRule.reportArgumentType],
-            [81, DiagnosticRule.reportCallIssue],
-            [219, DiagnosticRule.reportArgumentType],
+            [60, DiagnosticRule.reportOperatorIssue],
+            [321, DiagnosticRule.reportCallIssue],
+            [321, DiagnosticRule.reportArgumentType],
+            [83, DiagnosticRule.reportCallIssue],
+            [224, DiagnosticRule.reportArgumentType],
         ]
     );
 });
 
 test('OverloadCall13', () => {
     const analysisResults = TestUtils.typeAnalyzeSampleFiles(['overloadCall13.py']);
-    TestUtils.validateResults(analysisResults, 12, 0, 11, undefined, 0);
+    TestUtils.validateResults(analysisResults, 10, 0, 11, undefined, 0);
     // Both Never calls and the previously unreachable Unknown fallbacks must be analyzed.
     assert.deepStrictEqual(
         analysisResults[0].infos.map((diagnostic) => diagnostic.message),
         [
-            'Type of "unknown_result" is "Container[Any]"',
-            'Type of "unknown_result.item()" is "Any"',
-            'Type of "nested(unknown)" is "dict[str, list[int]]"',
-            'Type of "different_shapes(unknown)" is "tuple[int]"',
-            'Type of "different_families(unknown)" is "list[int]"',
-            'Type of "unconstrained_result(unknown)" is "list[int]"',
-            'Type of "optional_result(unknown)" is "list[int] | None"',
+            'Type of "unknown_result" is "Unknown"',
+            'Type of "unknown_result.item()" is "Unknown"',
+            'Type of "nested(unknown)" is "Unknown"',
+            'Type of "different_shapes(unknown)" is "Unknown"',
+            'Type of "different_families(unknown)" is "Unknown"',
+            'Type of "unconstrained_result(unknown)" is "Unknown"',
+            'Type of "optional_result(unknown)" is "Unknown"',
             'Type of "never_result(value)" is "Never"',
-            'Type of "never_result(unknown)" is "Never"',
-            'Type of "Constructed(unknown)" is "Constructed[int]"',
-            'Type of "covariant_result(unknown)" is "Covariant[int]"',
+            'Type of "never_result(unknown)" is "list[str]"',
+            'Type of "Constructed(unknown)" is "Unknown"',
+            'Type of "covariant_result(unknown)" is "Unknown"',
         ]
     );
     assert.deepStrictEqual(
@@ -163,26 +163,22 @@ test('OverloadCall13', () => {
         [
             [39, DiagnosticRule.reportAttributeAccessIssue],
             [40, DiagnosticRule.reportAttributeAccessIssue],
-            [41, DiagnosticRule.reportAttributeAccessIssue],
-            [62, DiagnosticRule.reportAssignmentType],
-            [70, DiagnosticRule.reportAttributeAccessIssue],
-            [87, DiagnosticRule.reportAssignmentType],
-            [94, DiagnosticRule.reportAttributeAccessIssue],
-            [181, DiagnosticRule.reportAttributeAccessIssue],
-            [209, DiagnosticRule.reportAttributeAccessIssue],
-            [212, DiagnosticRule.reportAttributeAccessIssue],
-            [65, DiagnosticRule.reportArgumentType],
-            [91, DiagnosticRule.reportArgumentType],
+            [63, DiagnosticRule.reportAssignmentType],
+            [72, DiagnosticRule.reportAttributeAccessIssue],
+            [89, DiagnosticRule.reportAssignmentType],
+            [96, DiagnosticRule.reportAttributeAccessIssue],
+            [187, DiagnosticRule.reportAttributeAccessIssue],
+            [215, DiagnosticRule.reportAttributeAccessIssue],
+            [66, DiagnosticRule.reportArgumentType],
+            [93, DiagnosticRule.reportArgumentType],
         ]
     );
     const expectedAttributes = [
-        ['nonexistent_member', 'Container[Any]'],
         ['nonexistent_member', 'Container[Any]'],
         ['nonexistent_member', 'Container[int]'],
         ['nonexistent_member', 'list[int]'],
         ['nonexistent_member', 'list[int]'],
         ['nonexistent_member', 'Constructed[int]'],
-        ['upper', 'int'],
         ['upper', 'int'],
     ];
     const attributeErrors = analysisResults[0].errors.filter(

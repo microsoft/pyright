@@ -28,17 +28,18 @@ def check_copy(value: Container[Any], unknown: Container, concrete: Container[in
     int_result: Container[int] = result
     float_result: Container[float] = result
 
-    # Known rollback limitation: the first Never-specialized self erases Unknown to Any.
+    # Nested Unknown (missing type information) leaves the overload selection ambiguous.
     unknown_result = unknown.copy()
-    reveal_type(unknown_result, expected_text="Container[Any]")
-    reveal_type(unknown_result.item(), expected_text="Any")
+    reveal_type(unknown_result, expected_text="Unknown")
+    reveal_type(unknown_result.item(), expected_text="Unknown")
     assert_type(concrete.copy(), Container[int])
     assert_type(concrete.copy().item(), int)
 
     # Each of these should generate an error for the nonexistent attribute.
     result.nonexistent_member()
-    unknown_result.nonexistent_member()
     concrete.copy().nonexistent_member()
+    # The Unknown result does not generate an error.
+    unknown_result.nonexistent_member()
 
 
 IntResult: TypeAlias = dict[str, list[int]]
@@ -64,7 +65,8 @@ def check_nested(value: list[Any], unknown: list) -> None:
     # This should generate an error: the rollback rejects a supported mutation.
     result["key"].append("value")
     assert_type(result["key"][0], int)
-    reveal_type(nested(unknown), expected_text="dict[str, list[int]]")
+    # Nested Unknown (missing type information) leaves the overload selection ambiguous.
+    reveal_type(nested(unknown), expected_text="Unknown")
 
     # This should generate an error for the nonexistent attribute.
     result["key"].nonexistent_member()
@@ -140,10 +142,11 @@ def check_fallbacks(value: list[Any], unknown: list) -> None:
     assert_type(different_families(value), list[int])
     assert_type(unconstrained_result(value), list[int])
     assert_type(optional_result(value), list[int] | None)
-    reveal_type(different_shapes(unknown), expected_text="tuple[int]")
-    reveal_type(different_families(unknown), expected_text="list[int]")
-    reveal_type(unconstrained_result(unknown), expected_text="list[int]")
-    reveal_type(optional_result(unknown), expected_text="list[int] | None")
+    # Nested Unknown (missing type information) leaves the overload selection ambiguous.
+    reveal_type(different_shapes(unknown), expected_text="Unknown")
+    reveal_type(different_families(unknown), expected_text="Unknown")
+    reveal_type(unconstrained_result(unknown), expected_text="Unknown")
+    reveal_type(optional_result(unknown), expected_text="Unknown")
 
 
 # Keep Never calls in separate functions so neither hides the other Unknown,
@@ -154,7 +157,9 @@ def check_never_any(value: list[Any]) -> None:
 
 
 def check_never_unknown(unknown: list) -> None:
-    reveal_type(never_result(unknown), expected_text="Never")
+    # Nested Unknown leaves the selection ambiguous. The Never result is subsumed,
+    # so the remaining known result is used.
+    reveal_type(never_result(unknown), expected_text="list[str]")
 
 
 class Constructed(Generic[_T]):
@@ -174,7 +179,8 @@ def check_constructor(value: list[Any], unknown: list) -> None:
     # Known rollback limitation: inferred construction drops the str alternative.
     assert_type(result, Constructed[int])
     assert_type(result.item(), int)
-    reveal_type(Constructed(unknown), expected_text="Constructed[int]")
+    # Nested Unknown (missing type information) leaves the overload selection ambiguous.
+    reveal_type(Constructed(unknown), expected_text="Unknown")
     assert_type(Constructed[int](value), Constructed[int])
 
     # This should generate an error for the nonexistent attribute.
@@ -204,11 +210,11 @@ def covariant_result(value: Any) -> Any:
 def check_covariant(value: list[Any], unknown: list, concrete: Covariant[str]) -> None:
     # Known rollback limitation: first-match Covariant[int] rejects operations on Covariant[str].
     assert_type(covariant_result(value), Covariant[int])
-    reveal_type(covariant_result(unknown), expected_text="Covariant[int]")
+    reveal_type(covariant_result(unknown), expected_text="Unknown")
     # This should generate an error despite str.upper being supported by a materialization.
     covariant_result(value).get().upper()
     covariant_result(value).get().bit_length()
-    # This should generate the same error for the independently checked Unknown path.
+    # The independently checked Unknown path is ambiguous, so it does not generate an error.
     covariant_result(unknown).get().upper()
     covariant_result(unknown).get().bit_length()
     assert_type(concrete.get(), str)
