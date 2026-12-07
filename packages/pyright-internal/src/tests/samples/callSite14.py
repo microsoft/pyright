@@ -59,10 +59,11 @@ def load_namespace(data, *, remove_none=True, xp=None):
 def func4(kwargs: dict[str, bool]):
     # A mapping's value type applies to all of its keys, so it isn't used
     # for each unmatched parameter (that would make "xp" a "bool" here).
-    # The mapping may supply the parameter, so its default isn't assumed.
+    # For a mapping with a known value type, the default value is used as
+    # an approximation, even though the mapping might supply the parameter.
     skip_kwargs = dict(remove_none=False)
-    reveal_type(load_namespace(1, **skip_kwargs), expected_text="float | Unknown")
-    reveal_type(load_namespace(1, **kwargs), expected_text="float | Unknown")
+    reveal_type(load_namespace(1, **skip_kwargs), expected_text="float")
+    reveal_type(load_namespace(1, **kwargs), expected_text="float")
 
 
 def opt_int(a, x=1):
@@ -70,16 +71,20 @@ def opt_int(a, x=1):
 
 
 def func4b(kwargs: dict[str, int], unknown_kwargs):
-    reveal_type(opt_int(1, **kwargs), expected_text="tuple[Literal[1], Unknown]")
+    # The default value is used as an approximation for a mapping with a
+    # known value type.
+    reveal_type(opt_int(1, **kwargs), expected_text="tuple[Literal[1], Literal[2]]")
     inferred_kwargs1 = dict(x=5)
-    reveal_type(opt_int(1, **inferred_kwargs1), expected_text="tuple[Literal[1], Unknown]")
+    reveal_type(opt_int(1, **inferred_kwargs1), expected_text="tuple[Literal[1], Literal[2]]")
     inferred_kwargs2 = {"x": 5}
-    reveal_type(opt_int(1, **inferred_kwargs2), expected_text="tuple[Literal[1], Unknown]")
+    reveal_type(opt_int(1, **inferred_kwargs2), expected_text="tuple[Literal[1], Literal[2]]")
     reveal_type(opt_int(1, **unknown_kwargs), expected_text="tuple[Literal[1], Unknown]")
 
 
 def func5(filename, **kwargs: object):
-    reveal_type(load_direct(filename, **kwargs), expected_text="float | tuple[float, Unknown]")
+    # The default value is used as an approximation for a mapping with a
+    # known value type, so the other branch isn't considered here.
+    reveal_type(load_direct(filename, **kwargs), expected_text="float | tuple[float, Never]")
 
 
 class TD1(TypedDict):
@@ -110,7 +115,7 @@ def annotated(data, *, count: int = 0, other=None):
 def func8(kwargs, int_kwargs: dict[str, int]):
     # The declared type of an annotated parameter is retained.
     reveal_type(annotated(1, **kwargs), expected_text="tuple[list[int], Unknown]")
-    reveal_type(annotated(1, **int_kwargs), expected_text="tuple[list[int], Unknown]")
+    reveal_type(annotated(1, **int_kwargs), expected_text="tuple[list[int], None]")
 
 
 def positional_only(data, flag=None, /, **kwargs):

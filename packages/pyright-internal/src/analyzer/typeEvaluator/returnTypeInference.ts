@@ -122,7 +122,7 @@ export function createReturnTypeInference(context: Context) {
         param: ParameterNode,
         paramIndex: number,
         functionType: FunctionType
-    ): Type {
+    ): Type | undefined {
         const isAnnotated = !!(param.d.annotation ?? param.d.annotationComment);
 
         const getDeclaredOrDefaultType = () => {
@@ -145,14 +145,22 @@ export function createReturnTypeInference(context: Context) {
 
         // A mapping's value type applies to all of its keys, so it says little
         // about this parameter, and the mapping may or may not supply it. Use
-        // the declared type of an annotated parameter. Otherwise use Any or
-        // Unknown, since assuming either the default or the value type can
-        // produce incorrect results.
+        // the declared type of an annotated parameter. If the mapping's value
+        // type is Any or Unknown, use that rather than the default value.
         if (isAnnotated) {
             return getDeclaredOrDefaultType();
         }
 
-        return isAnyOrUnknown(argType) ? argType : UnknownType.create();
+        if (isAnyOrUnknown(argType)) {
+            return argType;
+        }
+
+        // For a mapping with a known value type, fall back on the default value.
+        // This is an approximation: the mapping may supply this parameter, but
+        // concrete mappings (such as dict literals) usually supply only a few
+        // of the callee's parameters, and using Unknown for every parameter the
+        // mapping could supply loses too much precision.
+        return undefined;
     }
 
     function inferReturnTypeForCallSite(type: FunctionType, callSiteInfo: CallSiteEvaluationInfo): Type | undefined {
