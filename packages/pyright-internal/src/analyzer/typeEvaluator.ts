@@ -638,7 +638,6 @@ export function createTypeEvaluator(
         typeCache = new Map<number, TypeCacheEntry>();
         typeFormTypeCache = new Map<number, TypeFormTypeCacheEntry[]>();
         effectiveTypeCache = new Map<number, Map<number, EffectiveTypeResult>>();
-        boundMethodSpecialization.clearCache();
         exceptionTargetSymbolCache = new Map<number, boolean>();
         expectedTypeCache = new Map<number, ExpectedTypeCacheEntry>();
         asymmetricAccessorAssignmentCache = new Set<number>();
@@ -19102,7 +19101,6 @@ export function createTypeEvaluator(
     const boundMethodSpecialization = createBoundMethodSpecialization({
         assignType,
         getEffectiveReturnType,
-        isSpeculativeMode: () => speculativeTypeTracker.isSpeculative(/* node */ undefined),
         printType,
         solveAndApplyConstraints,
     });
