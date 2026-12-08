@@ -8,6 +8,12 @@
 
 import * as assert from 'assert';
 
+import {
+    EvaluatorTypeState,
+    getDisjointBase,
+    registerPendingClassMethodSynthesis,
+    registerPendingDataClassSlots,
+} from '../analyzer/evaluatorTypeState';
 import { applyTypeNarrowingCallback } from '../analyzer/typeGuards';
 import {
     ClassType,
@@ -33,17 +39,18 @@ test('DisjointBaseDoesNotSynthesizeDataClassMethods', () => {
         /* effectiveMetaclass */ undefined
     );
 
+    const state = new EvaluatorTypeState();
     let synthesizedSlots = false;
     let synthesizedMethods = false;
-    classType.shared.synthesizeDataClassSlotsDeferred = () => {
+    registerPendingDataClassSlots(state, classType, () => {
         synthesizedSlots = true;
         classType.shared.hasNonEmptySlots = true;
-    };
-    classType.shared.synthesizeMethodsDeferred = () => {
+    });
+    registerPendingClassMethodSynthesis(state, classType, () => {
         synthesizedMethods = true;
-    };
+    });
 
-    assert.strictEqual(ClassType.getDisjointBase(classType), classType);
+    assert.strictEqual(getDisjointBase(state, classType), classType);
     assert.strictEqual(synthesizedSlots, true);
     assert.strictEqual(synthesizedMethods, false);
 });

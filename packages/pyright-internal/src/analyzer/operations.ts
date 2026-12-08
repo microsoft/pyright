@@ -133,9 +133,18 @@ function shouldPrioritizeReflectedMethod(
         return false;
     }
 
-    const rightMember = getClassMemberIterator(rightType, methodName, MemberAccessFlags.SkipInstanceMembers).next()
-        .value;
-    const leftMember = getClassMemberIterator(leftType, methodName, MemberAccessFlags.SkipInstanceMembers).next().value;
+    const rightMember = getClassMemberIterator(
+        evaluator,
+        rightType,
+        methodName,
+        MemberAccessFlags.SkipInstanceMembers
+    ).next().value;
+    const leftMember = getClassMemberIterator(
+        evaluator,
+        leftType,
+        methodName,
+        MemberAccessFlags.SkipInstanceMembers
+    ).next().value;
     if (!rightMember || rightMember.symbol === leftMember?.symbol) {
         return false;
     }
@@ -412,8 +421,8 @@ export function getTypeOfBinaryOperation(
     // interpreted as a union operator?
     if (
         node.d.operator === OperatorType.BitwiseOr &&
-        !customMetaclassSupportsMethod(leftType, '__or__') &&
-        !customMetaclassSupportsMethod(rightType, '__ror__')
+        !customMetaclassSupportsMethod(evaluator, leftType, '__or__') &&
+        !customMetaclassSupportsMethod(evaluator, rightType, '__ror__')
     ) {
         let adjustedRightType = rightType;
         let adjustedLeftType = leftType;
@@ -1180,7 +1189,7 @@ function calcLiteralForBinaryOp(operator: OperatorType, leftType: Type, rightTyp
     return undefined;
 }
 
-export function customMetaclassSupportsMethod(type: Type, methodName: string): boolean {
+export function customMetaclassSupportsMethod(evaluator: TypeEvaluator, type: Type, methodName: string): boolean {
     if (!isInstantiableClass(type)) {
         return false;
     }
@@ -1194,7 +1203,7 @@ export function customMetaclassSupportsMethod(type: Type, methodName: string): b
         return false;
     }
 
-    const memberInfo = lookUpClassMember(metaclass, methodName);
+    const memberInfo = lookUpClassMember(evaluator, metaclass, methodName);
     if (!memberInfo) {
         return false;
     }

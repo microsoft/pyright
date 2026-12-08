@@ -694,9 +694,9 @@ function _getSubclassMemberVariableDeclarations(
         subtype = evaluator.makeTopLevelTypeVarsConcrete(subtype);
 
         const ownMember = isInstantiableClass(subtype)
-            ? lookUpClassMember(subtype, node.d.value, MemberAccessFlags.SkipBaseClasses)
+            ? lookUpClassMember(evaluator, subtype, node.d.value, MemberAccessFlags.SkipBaseClasses)
             : isClassInstance(subtype)
-            ? lookUpObjectMember(subtype, node.d.value, MemberAccessFlags.SkipBaseClasses)
+            ? lookUpObjectMember(evaluator, subtype, node.d.value, MemberAccessFlags.SkipBaseClasses)
             : undefined;
         if (!ownMember) {
             return;

@@ -1,5 +1,6 @@
 import { AnalyzerNodeInfoReader, getInfoReader } from '../analyzer/analyzerNodeInfo';
 import { Declaration } from '../analyzer/declaration';
+import { getClassSymbolTable } from '../analyzer/evaluatorTypeState';
 import { getScopeForNode } from '../analyzer/scopeUtils';
 import { TypeEvaluator } from '../analyzer/typeEvaluatorTypes';
 import { ClassType, Type } from '../analyzer/types';
@@ -111,9 +112,6 @@ export function getEffectiveTypeOfDeclaration(
     return evaluator?.getInferredTypeOfDeclaration(symbol, decl);
 }
 
-export function getSymbolTable(classType: ClassType) {
-    // Ensure any deferred method synthesis has run so callers observe a complete symbol table.
-    classType.shared.synthesizeMethodsDeferred?.();
-
-    return classType.shared.fields;
+export function getSymbolTable(evaluator: TypeEvaluator, classType: ClassType) {
+    return getClassSymbolTable(evaluator, classType);
 }

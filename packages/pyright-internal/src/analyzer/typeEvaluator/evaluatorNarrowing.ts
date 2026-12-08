@@ -144,12 +144,12 @@ export function createEvaluatorNarrowing(context: Context) {
                     return true;
                 }
 
-                const lenMethod = lookUpObjectMember(type, '__len__');
+                const lenMethod = lookUpObjectMember(evaluatorInterface, type, '__len__');
                 if (lenMethod) {
                     return true;
                 }
 
-                const boolMethod = lookUpObjectMember(type, '__bool__');
+                const boolMethod = lookUpObjectMember(evaluatorInterface, type, '__bool__');
                 if (boolMethod) {
                     const boolMethodType = getTypeOfMember(boolMethod);
 
@@ -245,7 +245,7 @@ export function createEvaluatorNarrowing(context: Context) {
                     return true;
                 }
 
-                const boolMethod = lookUpObjectMember(type, '__bool__');
+                const boolMethod = lookUpObjectMember(evaluatorInterface, type, '__bool__');
                 if (boolMethod) {
                     const boolMethodType = getTypeOfMember(boolMethod);
 

@@ -11,6 +11,7 @@
 import * as assert from 'assert';
 
 import { ConstraintTracker } from '../analyzer/constraintTracker';
+import { getEvaluatorTypeState } from '../analyzer/evaluatorTypeState';
 import { assignClassToProtocol, tryFastRejectSequenceProtocol } from '../analyzer/protocols';
 import { AssignTypeFlags } from '../analyzer/typeEvaluatorTypes';
 import { AnyType, ClassType, isClassInstance, TypeVarType, UnknownType } from '../analyzer/types';
@@ -677,9 +678,9 @@ test('Protocol36UncertainElementType', () => {
     );
 
     const getFastCacheEntryCount = () => {
-        const protocolCache = concreteSourceType.shared.protocolCompatibility as
-            | Map<string, { isFastRejection?: boolean }[]>
-            | undefined;
+        const protocolCache = getEvaluatorTypeState(state.program.evaluator!).protocolCompatibility.get(
+            concreteSourceType.shared
+        );
         return protocolCache
             ? Array.from(protocolCache.values()).reduce(
                   (count, entries) => count + entries.filter((entry) => entry.isFastRejection).length,

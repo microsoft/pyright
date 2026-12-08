@@ -832,6 +832,7 @@ function createFunctionFromMetaclassCall(
     }
 
     const callInfo = lookUpClassMember(
+        evaluator,
         metaclass,
         '__call__',
         MemberAccessFlags.SkipInstanceMembers |
@@ -887,6 +888,7 @@ function createFunctionFromNewMethod(
     retainUnboundOverloads: boolean
 ): FunctionType | OverloadedType | undefined {
     const newInfo = lookUpClassMember(
+        evaluator,
         classType,
         '__new__',
         MemberAccessFlags.SkipInstanceMembers |
@@ -1015,6 +1017,7 @@ function createFunctionFromInitMethod(
 ): FunctionType | OverloadedType | undefined {
     // Use the __init__ method if available. It's usually more detailed.
     const initInfo = lookUpClassMember(
+        evaluator,
         classType,
         '__init__',
         MemberAccessFlags.SkipInstanceMembers |

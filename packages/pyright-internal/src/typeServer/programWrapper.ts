@@ -47,7 +47,7 @@ import { IPythonMode } from '../analyzer/sourceFile';
 import { SourceFileInfo } from '../analyzer/sourceFileInfo';
 import { Symbol, SymbolTable } from '../analyzer/symbol';
 import { ensureExpectedTypeCandidates, ExpectedTypeResult } from '../analyzer/typeEvaluatorTypes';
-import { isClass, isFunctionOrOverloaded, Type } from '../analyzer/types';
+import { isFunctionOrOverloaded, Type } from '../analyzer/types';
 import { ConfigOptions, ExecutionEnvironment } from '../common/configOptions';
 import { ConsoleInterface } from '../common/console';
 import { fail } from '../common/debug';
@@ -678,17 +678,6 @@ export class ProgramWrapper implements IProgram {
         // already.
         if (result && isFunctionOrOverloaded(result)) {
             this._program.evaluator?.inferReturnTypeIfNecessary(result);
-        }
-
-        // Temporary problem. If this is a class, the protocol compatibility
-        // map stores Pyright types in it. Remove it.
-        if (result && isClass(result) && result.shared.protocolCompatibility) {
-            result = { ...result, shared: { ...result.shared, protocolCompatibility: undefined } };
-        }
-
-        // Remove all cached values. They need to be recomputed on the client side.
-        if (result && result.cached) {
-            result = { ...result, cached: undefined };
         }
 
         return result;

@@ -15,6 +15,7 @@ import { DecoratorNode, FunctionNode, ParamCategory, ParseNode } from '../parser
 import { AnalyzerNodeInfoAccessor } from './analyzerNodeInfo';
 import { ConstraintSolution } from './constraintSolution';
 import { ConstraintTracker } from './constraintTracker';
+import { getClassSymbolTable } from './evaluatorTypeState';
 import { getClassFullName, getTypeAnnotationForParam, getTypeSourceId } from './parseTreeUtils';
 import { Symbol, SymbolFlags } from './symbol';
 import { AssignTypeFlags, TypeEvaluator } from './typeEvaluatorTypes';
@@ -80,7 +81,7 @@ export function createProperty(
 
     // Clone the symbol table of the old class type.
     const fields = ClassType.getSymbolTable(propertyClass);
-    ClassType.getSymbolTable(decoratorType).forEach((symbol, name) => {
+    getClassSymbolTable(evaluator, decoratorType).forEach((symbol, name) => {
         const ignoredMethods = ['__get__', '__set__', '__delete__'];
 
         if (!symbol.isIgnoredForProtocolMatch()) {
@@ -90,8 +91,8 @@ export function createProperty(
         }
     });
 
+    propertyClass.priv.isPropertyAsymmetricDescriptor = false;
     const propertyObject = ClassType.cloneAsInstance(propertyClass);
-    propertyClass.priv.isAsymmetricDescriptor = false;
 
     // Update the __set__ and __delete__ methods if present.
     updateGetSetDelMethodForClonedProperty(evaluator, propertyObject);
@@ -128,7 +129,7 @@ export function clonePropertyWithSetter(
 
     const classType = prop as ClassType;
     const flagsToClone = classType.shared.flags;
-    let isAsymmetricDescriptor = !!classType.priv.isAsymmetricDescriptor;
+    let isAsymmetricDescriptor = !!classType.priv.isPropertyAsymmetricDescriptor;
 
     // Verify parameters for fset.
     // We'll skip this test if the diagnostic rule is disabled because it
@@ -182,7 +183,7 @@ export function clonePropertyWithSetter(
 
     propertyClass.priv.fgetInfo = classType.priv.fgetInfo;
     propertyClass.priv.fdelInfo = classType.priv.fdelInfo;
-    propertyClass.priv.isAsymmetricDescriptor = isAsymmetricDescriptor;
+    propertyClass.priv.isPropertyAsymmetricDescriptor = isAsymmetricDescriptor;
     const propertyObject = ClassType.cloneAsInstance(propertyClass);
 
     // Clone the symbol table of the old class type.
@@ -246,8 +247,8 @@ export function clonePropertyWithDeleter(
 
     propertyClass.priv.fgetInfo = classType.priv.fgetInfo;
     propertyClass.priv.fsetInfo = classType.priv.fsetInfo;
+    propertyClass.priv.isPropertyAsymmetricDescriptor = classType.priv.isPropertyAsymmetricDescriptor ?? false;
     const propertyObject = ClassType.cloneAsInstance(propertyClass);
-    propertyClass.priv.isAsymmetricDescriptor = classType.priv.isAsymmetricDescriptor ?? false;
 
     // Clone the symbol table of the old class type.
     const fields = ClassType.getSymbolTable(propertyClass);

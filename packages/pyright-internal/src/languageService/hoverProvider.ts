@@ -22,6 +22,7 @@ import {
 import * as ParseTreeUtils from '../analyzer/parseTreeUtils';
 import { SourceMapper } from '../analyzer/sourceMapper';
 import { SynthesizedTypeInfo } from '../analyzer/symbol';
+import { getTypedDictKnownItem } from '../analyzer/typedDicts';
 import { isBuiltInModule } from '../analyzer/typeDocStringUtils';
 import { PrintTypeOptions, TypeEvaluator } from '../analyzer/typeEvaluatorTypes';
 import { convertToInstance, doForEachSubtype, isMaybeDescriptorInstance } from '../analyzer/typeUtils';
@@ -651,7 +652,7 @@ export class HoverProvider {
         const seenEntries = new Set<string>();
         doForEachSubtype(type, (subtype) => {
             if (isClassInstance(subtype) && ClassType.isTypedDictClass(subtype)) {
-                const entry = subtype.shared.typedDictEntries?.knownItems.get(node.d.value);
+                const entry = getTypedDictKnownItem(subtype, node.d.value);
                 if (entry) {
                     // e.g. (key) name: str
                     const text = '(key) ' + node.d.value + ': ' + this._evaluator.printType(entry.valueType);

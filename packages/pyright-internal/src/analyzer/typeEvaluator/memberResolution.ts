@@ -36,10 +36,12 @@ import {
     ResolvedAliasInfo,
     synthesizeAliasDeclaration,
 } from '../declarationUtils';
+import { EvaluatorTypeState, getClassSymbolTable } from '../evaluatorTypeState';
 import { getParamListDetails } from '../parameterUtils';
 import * as ParseTreeUtils from '../parseTreeUtils';
 import { Scope, ScopeType, SymbolWithScope } from '../scope';
 import { Symbol, SynthesizedTypeInfo } from '../symbol';
+import { getTypedDictKnownItem } from '../typedDicts';
 import { EvaluatorOptions, MemberAccessTypeResult, SymbolResolutionStackEntry } from '../typeEvaluator/internals';
 import {
     AbstractSymbol,
@@ -125,6 +127,7 @@ interface Context {
     readonly codeFlowEngine: CodeFlowEngine;
     readonly evaluateTypesForStatement: (node: ParseNode) => void;
     readonly evaluatorOptions: EvaluatorOptions;
+    readonly evaluatorTypeState: EvaluatorTypeState;
     readonly getAbstractSymbolInfo: (classType: ClassType, symbolName: string) => AbstractSymbol | undefined;
     readonly getBoundMagicMethod: (
         classType: ClassType,
@@ -207,6 +210,7 @@ export function createMemberResolution(context: Context) {
         codeFlowEngine,
         evaluateTypesForStatement,
         evaluatorOptions,
+        evaluatorTypeState,
         getAbstractSymbolInfo,
         getBoundMagicMethod,
         getEffectiveTypeOfSymbol,
@@ -456,9 +460,14 @@ export function createMemberResolution(context: Context) {
     }
 
     function isAsymmetricDescriptorClass(classType: ClassType): boolean {
-        // If the value has already been cached in this type, return the cached value.
-        if (classType.priv.isAsymmetricDescriptor !== undefined) {
-            return classType.priv.isAsymmetricDescriptor;
+        // Check creation-time flag for @property classes first, then the evaluator cache.
+        if (classType.priv.isPropertyAsymmetricDescriptor !== undefined) {
+            return classType.priv.isPropertyAsymmetricDescriptor;
+        }
+
+        const cachedAsymmetric = context.evaluatorTypeState.isAsymmetricDescriptor.get(classType.priv);
+        if (cachedAsymmetric !== undefined) {
+            return cachedAsymmetric;
         }
 
         let isAsymmetric = false;
@@ -467,8 +476,8 @@ export function createMemberResolution(context: Context) {
         // Ignore instance members so an instance attribute that happens to share
         // a dunder name doesn't shadow the descriptor protocol during this check.
         const accessorFlags = MemberAccessFlags.SkipInstanceMembers | MemberAccessFlags.SkipAttributeAccessOverride;
-        const getterSymbolResult = lookUpClassMember(classType, '__get__', accessorFlags);
-        const setterSymbolResult = lookUpClassMember(classType, '__set__', accessorFlags);
+        const getterSymbolResult = lookUpClassMember(evaluatorTypeState, classType, '__get__', accessorFlags);
+        const setterSymbolResult = lookUpClassMember(evaluatorTypeState, classType, '__set__', accessorFlags);
 
         if (!getterSymbolResult || !setterSymbolResult) {
             isAsymmetric = false;
@@ -534,7 +543,7 @@ export function createMemberResolution(context: Context) {
         }
 
         // Cache the value for next time.
-        classType.priv.isAsymmetricDescriptor = isAsymmetric;
+        context.evaluatorTypeState.isAsymmetricDescriptor.set(classType.priv, isAsymmetric);
         return isAsymmetric;
     }
 
@@ -890,6 +899,7 @@ export function createMemberResolution(context: Context) {
                         const parameterDetails = getParamListDetails(type);
                         if (parameterDetails.unpackedKwargsTypedDictType) {
                             const lookupResults = lookUpClassMember(
+                                evaluatorTypeState,
                                 parameterDetails.unpackedKwargsTypedDictType,
                                 paramName
                             );
@@ -931,9 +941,9 @@ export function createMemberResolution(context: Context) {
                 // is a valid entry in the TypedDict to avoid resolving declarations for
                 // synthesized symbols such as 'get'.
                 if (isClassInstance(subtype) && ClassType.isTypedDictClass(subtype)) {
-                    const entry = subtype.shared.typedDictEntries?.knownItems.get(node.d.value);
+                    const entry = getTypedDictKnownItem(subtype, node.d.value);
                     if (entry) {
-                        const symbol = lookUpObjectMember(subtype, node.d.value)?.symbol;
+                        const symbol = lookUpObjectMember(evaluatorTypeState, subtype, node.d.value)?.symbol;
 
                         if (symbol) {
                             _addSymbolDeclInfo(symbol, decls, synthesizedTypes);
@@ -990,15 +1000,20 @@ export function createMemberResolution(context: Context) {
                     if (isInstantiableClass(subtype)) {
                         // Try to find a member that has a declared type. If so, that
                         // overrides any inferred types.
-                        let member = lookUpClassMember(subtype, memberName, MemberAccessFlags.DeclaredTypesOnly);
+                        let member = lookUpClassMember(
+                            evaluatorTypeState,
+                            subtype,
+                            memberName,
+                            MemberAccessFlags.DeclaredTypesOnly
+                        );
                         if (!member) {
-                            member = lookUpClassMember(subtype, memberName);
+                            member = lookUpClassMember(evaluatorTypeState, subtype, memberName);
                         }
 
                         if (!member) {
                             const metaclass = subtype.shared.effectiveMetaclass;
                             if (metaclass && isInstantiableClass(metaclass)) {
-                                member = lookUpClassMember(metaclass, memberName);
+                                member = lookUpClassMember(evaluatorTypeState, metaclass, memberName);
                             }
                         }
 
@@ -1008,9 +1023,14 @@ export function createMemberResolution(context: Context) {
                     } else if (isClassInstance(subtype)) {
                         // Try to find a member that has a declared type. If so, that
                         // overrides any inferred types.
-                        let member = lookUpObjectMember(subtype, memberName, MemberAccessFlags.DeclaredTypesOnly);
+                        let member = lookUpObjectMember(
+                            evaluatorTypeState,
+                            subtype,
+                            memberName,
+                            MemberAccessFlags.DeclaredTypesOnly
+                        );
                         if (!member) {
-                            member = lookUpObjectMember(subtype, memberName);
+                            member = lookUpObjectMember(evaluatorTypeState, subtype, memberName);
                         }
                         if (member) {
                             symbol = member.symbol;
@@ -1126,9 +1146,14 @@ export function createMemberResolution(context: Context) {
                     if (isInstantiableClass(subtype)) {
                         // Try to find a member that has a declared type. If so, that
                         // overrides any inferred types.
-                        let member = lookUpClassMember(subtype, memberName, MemberAccessFlags.DeclaredTypesOnly);
+                        let member = lookUpClassMember(
+                            evaluatorTypeState,
+                            subtype,
+                            memberName,
+                            MemberAccessFlags.DeclaredTypesOnly
+                        );
                         if (!member) {
-                            member = lookUpClassMember(subtype, memberName);
+                            member = lookUpClassMember(evaluatorTypeState, subtype, memberName);
                         }
 
                         if (member) {
@@ -1218,7 +1243,7 @@ export function createMemberResolution(context: Context) {
         // a normal function wouldn't be compatible with.
         for (const mroClass of objType.shared.mro) {
             if (isClass(mroClass) && ClassType.isProtocolClass(mroClass)) {
-                for (const field of ClassType.getSymbolTable(mroClass)) {
+                for (const field of getClassSymbolTable(evaluatorTypeState, mroClass)) {
                     const fieldName = field[0];
                     const fieldSymbol = field[1];
 
@@ -1272,7 +1297,7 @@ export function createMemberResolution(context: Context) {
                 // See if this class is introducing a new abstract symbol that has not been
                 // introduced previously or if it is overriding an abstract symbol with
                 // a non-abstract one.
-                ClassType.getSymbolTable(mroClass).forEach((symbol, symbolName) => {
+                getClassSymbolTable(evaluatorTypeState, mroClass).forEach((symbol, symbolName) => {
                     const abstractSymbolInfo = getAbstractSymbolInfo(mroClass, symbolName);
 
                     if (abstractSymbolInfo) {
@@ -1433,15 +1458,26 @@ export function createMemberResolution(context: Context) {
     }
 
     function isClassWithAsymmetricAttributeAccessor(classType: ClassType): boolean {
-        // If the value has already been cached in this type, return the cached value.
-        if (classType.priv.isAsymmetricAttributeAccessor !== undefined) {
-            return classType.priv.isAsymmetricAttributeAccessor;
+        // If the value has already been cached, return the cached value.
+        const cachedAsymmetric = context.evaluatorTypeState.isAsymmetricAttributeAccessor.get(classType.priv);
+        if (cachedAsymmetric !== undefined) {
+            return cachedAsymmetric;
         }
 
         let isAsymmetric = false;
 
-        const getterSymbolResult = lookUpClassMember(classType, '__getattr__', MemberAccessFlags.SkipBaseClasses);
-        const setterSymbolResult = lookUpClassMember(classType, '__setattr__', MemberAccessFlags.SkipBaseClasses);
+        const getterSymbolResult = lookUpClassMember(
+            evaluatorTypeState,
+            classType,
+            '__getattr__',
+            MemberAccessFlags.SkipBaseClasses
+        );
+        const setterSymbolResult = lookUpClassMember(
+            evaluatorTypeState,
+            classType,
+            '__setattr__',
+            MemberAccessFlags.SkipBaseClasses
+        );
 
         if (!getterSymbolResult || !setterSymbolResult) {
             isAsymmetric = false;
@@ -1465,7 +1501,7 @@ export function createMemberResolution(context: Context) {
         }
 
         // Cache the value for next time.
-        classType.priv.isAsymmetricAttributeAccessor = isAsymmetric;
+        context.evaluatorTypeState.isAsymmetricAttributeAccessor.set(classType.priv, isAsymmetric);
         return isAsymmetric;
     }
 

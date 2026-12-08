@@ -303,7 +303,7 @@ export class SourceMapper {
                 continue;
             }
 
-            const member = lookUpClassMember(classResults.classType, memberName);
+            const member = lookUpClassMember(this._evaluator, classResults.classType, memberName);
             if (member) {
                 for (const decl of member.symbol.getDeclarations()) {
                     declAdder(decl, recursiveDeclCache, result);
@@ -768,7 +768,7 @@ export class SourceMapper {
             if (type.category === TypeCategory.Module) {
                 currentSymbol = this._lookUpModuleSymbol(type.priv.fileUri, symbolParts[index]);
             } else if (type.category === TypeCategory.Class) {
-                currentSymbol = lookUpClassMember(type, symbolParts[index])?.symbol;
+                currentSymbol = lookUpClassMember(this._evaluator, type, symbolParts[index])?.symbol;
             } else {
                 return false;
             }

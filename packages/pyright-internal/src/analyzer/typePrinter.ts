@@ -13,6 +13,7 @@ import { assert } from '../common/debug';
 import { ParamCategory } from '../parser/parseNodes';
 import { isTypedKwargs } from './parameterUtils';
 import * as ParseTreeUtils from './parseTreeUtils';
+import { getTypedDictCachedEntries } from './typedDicts';
 import { printBytesLiteral, printStringLiteral } from './typePrinterUtils';
 import {
     ClassType,
@@ -1269,7 +1270,8 @@ function printFunctionPartsInternal(
             printTypeFlags & PrintTypeFlags.ExpandTypedDictArgs &&
             paramType.category === TypeCategory.Class
         ) {
-            paramType.shared.typedDictEntries!.knownItems.forEach((v, k) => {
+            const tdEntries = getTypedDictCachedEntries(paramType);
+            tdEntries?.knownItems.forEach((v, k) => {
                 const valueTypeString = printTypeInternal(
                     v.valueType,
                     printTypeFlags,
@@ -1281,7 +1283,7 @@ function printFunctionPartsInternal(
                 paramTypeStrings.push(`${k}: ${valueTypeString}`);
             });
 
-            const extraItemsType = paramType.shared.typedDictEntries?.extraItems?.valueType;
+            const extraItemsType = tdEntries?.extraItems?.valueType;
             if (extraItemsType && !isNever(extraItemsType)) {
                 const valueTypeString = printTypeInternal(
                     extraItemsType,

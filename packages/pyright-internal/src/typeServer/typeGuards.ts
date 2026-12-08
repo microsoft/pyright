@@ -39,7 +39,7 @@ export function enumerateLiteralsForType(evaluator: ITypeServerEvaluator, type: 
 
         // Enumerate all of the values in this enumeration.
         const enumList: ClassType[] = [];
-        const fields = getSymbolTable(type);
+        const fields = getSymbolTable(evaluator, type);
         forEach(fields, (symbol, name) => {
             if (!symbol.isIgnoredForProtocolMatch()) {
                 let symbolType = evaluator.getEffectiveTypeOfSymbol(symbol);

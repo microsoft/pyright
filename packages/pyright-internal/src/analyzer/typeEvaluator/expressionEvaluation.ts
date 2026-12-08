@@ -748,6 +748,7 @@ export function createExpressionEvaluation(context: Context) {
                             const classTypeInfo = getTypeOfClass(enclosingClass);
                             if (classTypeInfo) {
                                 const classMemberInfo = lookUpClassMember(
+                                    evaluatorInterface,
                                     classTypeInfo.classType,
                                     expression.d.value,
                                     MemberAccessFlags.SkipInstanceMembers | MemberAccessFlags.DeclaredTypesOnly
@@ -809,6 +810,7 @@ export function createExpressionEvaluation(context: Context) {
                     (baseSubtype) => {
                         if (isClassInstance(baseSubtype)) {
                             const classMemberInfo = lookUpObjectMember(
+                                evaluatorInterface,
                                 baseSubtype,
                                 memberName,
                                 MemberAccessFlags.DeclaredTypesOnly
@@ -824,6 +826,7 @@ export function createExpressionEvaluation(context: Context) {
                             bindFunction = !classMemberInfo?.isInstanceMember;
                         } else if (isInstantiableClass(baseSubtype)) {
                             const classMemberInfo = lookUpClassMember(
+                                evaluatorInterface,
                                 baseSubtype,
                                 memberName,
                                 MemberAccessFlags.SkipInstanceMembers | MemberAccessFlags.DeclaredTypesOnly
@@ -1052,6 +1055,7 @@ export function createExpressionEvaluation(context: Context) {
                     let hasExplicitIterMember = false;
                     if (!isAsync && isClassInstance(subtype)) {
                         hasExplicitIterMember = !!lookUpObjectMember(
+                            evaluatorInterface,
                             subtype,
                             iterMethodName,
                             MemberAccessFlags.SkipInstanceMembers |
@@ -1285,6 +1289,7 @@ export function createExpressionEvaluation(context: Context) {
                 if (tupleType) {
                     // Skip this if a subclass overrides the tuple's __getitem__ method.
                     const getItemMember = lookUpObjectMember(
+                        evaluatorInterface,
                         baseType,
                         '__getitem__',
                         MemberAccessFlags.SkipInstanceMembers
@@ -1939,7 +1944,13 @@ export function createExpressionEvaluation(context: Context) {
             }
 
             const lookupResults = bindToType
-                ? lookUpClassMember(bindToType, memberName, MemberAccessFlags.Default, effectiveTargetClass)
+                ? lookUpClassMember(
+                      evaluatorInterface,
+                      bindToType,
+                      memberName,
+                      MemberAccessFlags.Default,
+                      effectiveTargetClass
+                  )
                 : undefined;
 
             let resultType: Type;

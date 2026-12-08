@@ -100,6 +100,7 @@ import { Declaration, DeclarationType, isAliasDeclaration, isVariableDeclaration
 import { getNameNodeForDeclaration } from './declarationUtils';
 import { deprecatedAliases, deprecatedSpecialForms } from './deprecatedSymbols';
 import { getEnumDeclaredValueType, isEnumClassWithMembers, transformTypeForEnumMember } from './enums';
+import { getClassSymbolTable, getDisjointBase } from './evaluatorTypeState';
 import { ImportResolver, createImportedModuleDescriptor } from './importResolver';
 import { ImportResult, ImportType } from './importResult';
 import { getRelativeModuleName, getTopLevelImports } from './importStatementUtils';
@@ -116,7 +117,7 @@ import { evaluateStaticBoolExpression } from './staticExpressions';
 import { Symbol } from './symbol';
 import * as SymbolNameUtils from './symbolNameUtils';
 import { getLastTypedDeclarationForSymbol } from './symbolUtils';
-import { getEffectiveExtraItemsEntryType, getTypedDictMembersForClass } from './typedDicts';
+import { getTypedDictCachedEntries, getTypedDictEntryOrExtraItems, getTypedDictMembersForClass } from './typedDicts';
 import {
     Arg,
     AssignTypeFlags,
@@ -568,9 +569,10 @@ export class Checker extends ParseTreeWalker {
                 const kwargsIndex = functionTypeResult.functionType.shared.parameters.length - 1;
                 const kwargsType = FunctionType.getParamType(functionTypeResult.functionType, kwargsIndex);
 
-                if (isClass(kwargsType) && kwargsType.shared.typedDictEntries) {
+                const kwargsEntries = isClass(kwargsType) ? getTypedDictCachedEntries(kwargsType) : undefined;
+                if (kwargsEntries) {
                     const overlappingEntries = new Set<string>();
-                    kwargsType.shared.typedDictEntries.knownItems.forEach((_, name) => {
+                    kwargsEntries.knownItems.forEach((_, name) => {
                         if (keywordNames.has(name)) {
                             overlappingEntries.add(name);
                         }
@@ -5028,8 +5030,13 @@ export class Checker extends ParseTreeWalker {
     // Validates that any overridden member variables are not marked
     // as Final in parent classes.
     private _validateFinalMemberOverrides(classType: ClassType) {
-        ClassType.getSymbolTable(classType).forEach((localSymbol, name) => {
-            const parentSymbol = lookUpClassMember(classType, name, MemberAccessFlags.SkipOriginalClass);
+        getClassSymbolTable(this._evaluator, classType).forEach((localSymbol, name) => {
+            const parentSymbol = lookUpClassMember(
+                this._evaluator,
+                classType,
+                name,
+                MemberAccessFlags.SkipOriginalClass
+            );
 
             if (parentSymbol && isInstantiableClass(parentSymbol.classType) && !SymbolNameUtils.isPrivateName(name)) {
                 // Did the parent class explicitly declare the variable as final?
@@ -5108,7 +5115,7 @@ export class Checker extends ParseTreeWalker {
             }
         }
 
-        ClassType.getSymbolTable(classType).forEach((symbol, name) => {
+        getClassSymbolTable(this._evaluator, classType).forEach((symbol, name) => {
             // Determine whether this is an enum member. We ignore the presence
             // of an annotation in this case because the runtime does. From a
             // type checking perspective, if the runtime treats the assignment
@@ -5245,6 +5252,7 @@ export class Checker extends ParseTreeWalker {
         }
 
         const postInitMember = lookUpClassMember(
+            this._evaluator,
             classType,
             '__post_init__',
             MemberAccessFlags.SkipBaseClasses | MemberAccessFlags.DeclaredTypesOnly
@@ -5264,7 +5272,7 @@ export class Checker extends ParseTreeWalker {
         const initOnlySymbolMap = new Map<string, Symbol>();
         ClassType.getReverseMro(classType).forEach((mroClass) => {
             if (isClass(mroClass) && ClassType.isDataClass(mroClass)) {
-                ClassType.getSymbolTable(mroClass).forEach((symbol, name) => {
+                getClassSymbolTable(this._evaluator, mroClass).forEach((symbol, name) => {
                     if (symbol.isInitVar()) {
                         initOnlySymbolMap.set(name, symbol);
                     }
@@ -5425,17 +5433,22 @@ export class Checker extends ParseTreeWalker {
         // variables. We need to make sure these are initialized.
         const abstractSymbols = new Map<string, ClassMember>();
         if (ClassType.isFinal(classType)) {
-            getProtocolSymbolsRecursive(classType, abstractSymbols, ClassTypeFlags.SupportsAbstractMethods);
+            getProtocolSymbolsRecursive(
+                this._evaluator,
+                classType,
+                abstractSymbols,
+                ClassTypeFlags.SupportsAbstractMethods
+            );
         }
 
         // If this is a dataclass, get all of the entries so we can tell which
         // ones are initialized by the synthesized __init__ method.
         const dataClassEntries: DataClassEntry[] = [];
         if (ClassType.isDataClass(classType)) {
-            addInheritedDataClassEntries(classType, dataClassEntries);
+            addInheritedDataClassEntries(this._evaluator, classType, dataClassEntries);
         }
 
-        ClassType.getSymbolTable(classType).forEach((localSymbol, name) => {
+        getClassSymbolTable(this._evaluator, classType).forEach((localSymbol, name) => {
             abstractSymbols.delete(name);
 
             // This applies only to instance members.
@@ -5494,7 +5507,12 @@ export class Checker extends ParseTreeWalker {
 
             // If the symbol is declared by its parent, we can assume it
             // is initialized there.
-            const parentSymbol = lookUpClassMember(classType, name, MemberAccessFlags.SkipOriginalClass);
+            const parentSymbol = lookUpClassMember(
+                this._evaluator,
+                classType,
+                name,
+                MemberAccessFlags.SkipOriginalClass
+            );
             if (parentSymbol) {
                 return;
             }
@@ -5666,7 +5684,7 @@ export class Checker extends ParseTreeWalker {
             return;
         }
 
-        ClassType.getSymbolTable(classType).forEach((symbol, name) => {
+        getClassSymbolTable(this._evaluator, classType).forEach((symbol, name) => {
             const decls = symbol.getDeclarations();
             const isDefinedBySlots = decls.some(
                 (decl) => decl.type === DeclarationType.Variable && decl.isDefinedBySlots
@@ -5850,7 +5868,7 @@ export class Checker extends ParseTreeWalker {
                 continue;
             }
 
-            const candidate = ClassType.getDisjointBase(baseClass);
+            const candidate = getDisjointBase(this._evaluator, baseClass);
             if (!candidate) {
                 // The base class is invalid or its disjoint base is unknown; an
                 // unknown disjoint base cannot relate two otherwise-incompatible
@@ -6008,10 +6026,10 @@ export class Checker extends ParseTreeWalker {
             }
 
             // Retrieve all of the specialized symbols from the base class and its ancestors.
-            return getClassFieldsRecursive(specializedBaseClass);
+            return getClassFieldsRecursive(this._evaluator, specializedBaseClass);
         });
 
-        const childClassSymbolMap = getClassFieldsRecursive(classType);
+        const childClassSymbolMap = getClassFieldsRecursive(this._evaluator, classType);
 
         for (let symbolMapBaseIndex = 1; symbolMapBaseIndex < baseClassSymbolMaps.length; symbolMapBaseIndex++) {
             const baseSymbolMap = baseClassSymbolMaps[symbolMapBaseIndex];
@@ -6088,7 +6106,7 @@ export class Checker extends ParseTreeWalker {
             this._evaluator.getTypeClassType()
         );
 
-        const childOverrideSymbol = ClassType.getSymbolTable(childClassType).get(memberName);
+        const childOverrideSymbol = getClassSymbolTable(this._evaluator, childClassType).get(memberName);
         const childOverrideType = childOverrideSymbol
             ? this._evaluator.getEffectiveTypeOfSymbol(childOverrideSymbol)
             : undefined;
@@ -6189,25 +6207,20 @@ export class Checker extends ParseTreeWalker {
                     }
                 }
 
-                let overriddenTDEntry: TypedDictEntry | undefined;
-                if (overriddenClassAndSymbol.classType.shared.typedDictEntries) {
-                    overriddenTDEntry =
-                        overriddenClassAndSymbol.classType.shared.typedDictEntries.knownItems.get(memberName) ??
-                        overriddenClassAndSymbol.classType.shared.typedDictEntries.extraItems ??
-                        getEffectiveExtraItemsEntryType(this._evaluator, overriddenClassAndSymbol.classType);
-
-                    if (overriddenTDEntry?.isReadOnly) {
-                        isInvariant = false;
-                    }
+                const overriddenTDEntry = getTypedDictEntryOrExtraItems(
+                    this._evaluator,
+                    overriddenClassAndSymbol.classType,
+                    memberName
+                );
+                if (overriddenTDEntry?.isReadOnly) {
+                    isInvariant = false;
                 }
 
-                let overrideTDEntry: TypedDictEntry | undefined;
-                if (overrideClassAndSymbol.classType.shared.typedDictEntries) {
-                    overrideTDEntry =
-                        overrideClassAndSymbol.classType.shared.typedDictEntries.knownItems.get(memberName) ??
-                        overrideClassAndSymbol.classType.shared.typedDictEntries.extraItems ??
-                        getEffectiveExtraItemsEntryType(this._evaluator, overrideClassAndSymbol.classType);
-                }
+                const overrideTDEntry = getTypedDictEntryOrExtraItems(
+                    this._evaluator,
+                    overrideClassAndSymbol.classType,
+                    memberName
+                );
 
                 if (
                     !this._evaluator.assignType(
@@ -6428,7 +6441,7 @@ export class Checker extends ParseTreeWalker {
     // are decorated. For example, if the first overload is not marked @final
     // but subsequent ones are, an error should be reported.
     private _validateOverloadDecoratorConsistency(classType: ClassType) {
-        ClassType.getSymbolTable(classType).forEach((symbol, name) => {
+        getClassSymbolTable(this._evaluator, classType).forEach((symbol, name) => {
             const primaryDecl = getLastTypedDeclarationForSymbol(symbol);
 
             if (!primaryDecl || primaryDecl.type !== DeclarationType.Function) {
@@ -6672,7 +6685,7 @@ export class Checker extends ParseTreeWalker {
     // types as the original method. Also marks the class as abstract if one
     // or more abstract methods are not overridden.
     private _validateBaseClassOverrides(classType: ClassType) {
-        ClassType.getSymbolTable(classType).forEach((symbol, name) => {
+        getClassSymbolTable(this._evaluator, classType).forEach((symbol, name) => {
             // Private symbols do not need to match in type since their
             // names are mangled, and subclasses can't access the value in
             // the parent class.
@@ -6713,7 +6726,12 @@ export class Checker extends ParseTreeWalker {
                 }
 
                 assert(isClass(mroBaseClass));
-                const baseClassAndSymbol = lookUpClassMember(mroBaseClass, name, MemberAccessFlags.Default);
+                const baseClassAndSymbol = lookUpClassMember(
+                    this._evaluator,
+                    mroBaseClass,
+                    name,
+                    MemberAccessFlags.Default
+                );
                 if (!baseClassAndSymbol) {
                     continue;
                 }
@@ -7158,23 +7176,12 @@ export class Checker extends ParseTreeWalker {
             let overrideTDEntry: TypedDictEntry | undefined;
 
             if (!overrideSymbol.isIgnoredForProtocolMatch()) {
-                if (baseClass.shared.typedDictEntries) {
-                    overriddenTDEntry =
-                        baseClass.shared.typedDictEntries.knownItems.get(memberName) ??
-                        baseClass.shared.typedDictEntries.extraItems ??
-                        getEffectiveExtraItemsEntryType(this._evaluator, baseClass);
-
-                    if (overriddenTDEntry?.isReadOnly) {
-                        isInvariant = false;
-                    }
+                overriddenTDEntry = getTypedDictEntryOrExtraItems(this._evaluator, baseClass, memberName);
+                if (overriddenTDEntry?.isReadOnly) {
+                    isInvariant = false;
                 }
 
-                if (childClassType.shared.typedDictEntries) {
-                    overrideTDEntry =
-                        childClassType.shared.typedDictEntries.knownItems.get(memberName) ??
-                        childClassType.shared.typedDictEntries.extraItems ??
-                        getEffectiveExtraItemsEntryType(this._evaluator, childClassType);
-                }
+                overrideTDEntry = getTypedDictEntryOrExtraItems(this._evaluator, childClassType, memberName);
             }
 
             let diagAddendum = new DiagnosticAddendum();
@@ -7631,7 +7638,7 @@ export class Checker extends ParseTreeWalker {
             effectiveFlags |= MemberAccessFlags.SkipObjectBaseClass;
         }
 
-        const methodMember = lookUpClassMember(classType, methodType.shared.name, effectiveFlags);
+        const methodMember = lookUpClassMember(this._evaluator, classType, methodType.shared.name, effectiveFlags);
         if (!methodMember) {
             return;
         }

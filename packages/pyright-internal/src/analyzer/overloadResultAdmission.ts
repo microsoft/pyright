@@ -428,7 +428,7 @@ export function admitLocalOverloadResults(
                     const receiverType = receiverSymbol && evaluator.getDeclaredTypeOfSymbol(receiverSymbol).type;
                     const method =
                         receiverType && isClassInstance(receiverType)
-                            ? lookUpClassMember(receiverType, producer.d.member.d.value)
+                            ? lookUpClassMember(evaluator, receiverType, producer.d.member.d.value)
                             : undefined;
                     const producerType = method && evaluator.getDeclaredTypeOfSymbol(method.symbol).type;
                     if (!producerType || !isFunctionOrOverloaded(producerType)) {
@@ -446,7 +446,7 @@ export function admitLocalOverloadResults(
                         if (!returnType || !isClassInstance(returnType)) {
                             return false;
                         }
-                        const member = lookUpClassMember(returnType, call.d.leftExpr.d.member.d.value);
+                        const member = lookUpClassMember(evaluator, returnType, call.d.leftExpr.d.member.d.value);
                         const memberType = member && evaluator.getDeclaredTypeOfSymbol(member.symbol).type;
                         if (
                             !memberType ||
