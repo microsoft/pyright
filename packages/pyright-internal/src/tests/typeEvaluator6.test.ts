@@ -928,6 +928,26 @@ test('MatchMapping3', () => {
     );
 });
 
+test('TypedDictKeyPresence1', () => {
+    const configOptions = new ConfigOptions(Uri.empty());
+
+    configOptions.defaultPythonVersion = pythonVersion3_13;
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['typedDictKeyPresence1.py'], configOptions);
+    TestUtils.validateResults(analysisResults, 0);
+});
+
+test('TypedDictKeyPresence2', () => {
+    const configOptions = new ConfigOptions(Uri.empty());
+
+    configOptions.defaultPythonVersion = pythonVersion3_13;
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['typedDictKeyPresence2.py'], configOptions);
+    TestUtils.validateResults(analysisResults, 6);
+    assert.strictEqual(
+        analysisResults[0].errors.filter((diag) => diag.getRule() === DiagnosticRule.reportReturnType).length,
+        6
+    );
+});
+
 test('MatchLiteral1', () => {
     const configOptions = new ConfigOptions(Uri.empty());
 

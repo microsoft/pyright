@@ -3799,8 +3799,15 @@ export class Binder extends ParseTreeWalker {
                 this._currentScopeCodeFlowExpressions!.add(createKeyForReference(node));
             }
 
-            // Key presence changes the containing TypedDict's narrowed type.
-            if (node.nodeType === ParseNodeType.Index && isCodeFlowSupportedForReference(node.d.leftExpr)) {
+            // Key presence changes the containing TypedDict's narrowed type. Only track
+            // the base for targets the code flow engine narrows; tracking it for every
+            // index target (e.g. "args[i] = v" in a loop) forces needless loop analysis.
+            // This must stay in sync with the code flow engine, which uses the same helper.
+            if (
+                node.nodeType === ParseNodeType.Index &&
+                isCodeFlowSupportedForReference(node.d.leftExpr) &&
+                ParseTreeUtils.getTypedDictKeyPresenceTarget(node, unbound)
+            ) {
                 this._currentScopeCodeFlowExpressions!.add(createKeyForReference(node.d.leftExpr));
             }
 
