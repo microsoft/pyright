@@ -163,9 +163,12 @@ export function validateConstructorArgs(
     }
 
     // Determine whether the class overrides the object.__new__ method.
-    const newMethodDiag = new DiagnosticAddendum();
-    const newMethodTypeResult = getBoundNewMethod(evaluator, errorNode, type, newMethodDiag);
+    // Defer DiagnosticAddendum creation to the error path so missing __new__
+    // lookups do not eagerly format member-not-found messages.
+    let newMethodTypeResult = getBoundNewMethod(evaluator, errorNode, type, /* diag */ undefined);
     if (newMethodTypeResult?.typeErrors) {
+        const newMethodDiag = new DiagnosticAddendum();
+        newMethodTypeResult = getBoundNewMethod(evaluator, errorNode, type, newMethodDiag);
         evaluator.addDiagnostic(DiagnosticRule.reportGeneralTypeIssues, newMethodDiag.getString(), errorNode);
     }
 
@@ -329,9 +332,12 @@ function validateNewAndInitMethods(
         }
 
         // Determine whether the class overrides the object.__init__ method.
-        const initMethodDiag = new DiagnosticAddendum();
-        initMethodTypeResult = getBoundInitMethod(evaluator, errorNode, initMethodBindToType, initMethodDiag);
+        // Defer DiagnosticAddendum creation to the error path so missing __init__
+        // lookups do not eagerly format member-not-found messages.
+        initMethodTypeResult = getBoundInitMethod(evaluator, errorNode, initMethodBindToType, /* diag */ undefined);
         if (initMethodTypeResult?.typeErrors) {
+            const initMethodDiag = new DiagnosticAddendum();
+            initMethodTypeResult = getBoundInitMethod(evaluator, errorNode, initMethodBindToType, initMethodDiag);
             evaluator.addDiagnostic(DiagnosticRule.reportGeneralTypeIssues, initMethodDiag.getString(), errorNode);
         }
 
