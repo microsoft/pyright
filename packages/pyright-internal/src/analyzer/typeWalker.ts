@@ -154,7 +154,7 @@ export class TypeWalker {
         }
 
         if (!this._isWalkCanceled && !FunctionType.isParamSpecValue(type)) {
-            const returnType = type.shared.declaredReturnType ?? type.shared.inferredReturnType?.type;
+            const returnType = FunctionType.getEffectiveReturnType(type);
             if (returnType) {
                 this.walk(returnType);
             }

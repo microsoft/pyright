@@ -45,7 +45,6 @@ import {
     TypeVarKind,
     TypeVarScopeId,
     TypeVarType,
-    UnionType,
     Variance,
 } from './types';
 import {
@@ -797,7 +796,7 @@ function assignUnconstrainedTypeVar(
             // application expands the nested member indefinitely.
             const rejectCyclicLowerBound =
                 ((flags & AssignTypeFlags.RejectCyclicLowerBound) !== 0 && typeVarOccursIn(destType, adjSrcType)) ||
-                (constraints && typeVarOccursInExpandingUnion(destType, adjSrcType));
+                (constraints && typeVarOccursIn(destType, adjSrcType));
             if (rejectCyclicLowerBound) {
                 diag?.addMessage(
                     LocAddendum.typeAssignmentMismatch().format(evaluator.printSrcDestTypes(adjSrcType, destType))
@@ -1337,23 +1336,24 @@ function assignParamSpec(
     return isAssignable;
 }
 
-function isSameTypeVar(typeVar1: TypeVarType, typeVar2: TypeVarType): boolean {
-    const freeTypeVar1 = typeVar1.priv.freeTypeVar ?? typeVar1;
-    const freeTypeVar2 = typeVar2.priv.freeTypeVar ?? typeVar2;
-    return (
-        freeTypeVar1.shared.name === freeTypeVar2.shared.name && freeTypeVar1.priv.scopeId === freeTypeVar2.priv.scopeId
-    );
+function isSameTypeVar(typeVar1: TypeVarType, typeVar2: TypeVarType, treatBoundTypeVarAsSame = false): boolean {
+    if (treatBoundTypeVarAsSame) {
+        typeVar1 = typeVar1.priv.freeTypeVar ?? typeVar1;
+        typeVar2 = typeVar2.priv.freeTypeVar ?? typeVar2;
+    }
+
+    return typeVar1.shared.name === typeVar2.shared.name && typeVar1.priv.scopeId === typeVar2.priv.scopeId;
 }
 
 class TypeVarOccursWalker extends TypeWalker {
     found = false;
 
-    constructor(private _typeVar: TypeVarType) {
+    constructor(private _typeVar: TypeVarType, private _treatBoundTypeVarAsSame: boolean) {
         super();
     }
 
     override visitTypeVar(type: TypeVarType): void {
-        if (isSameTypeVar(type, this._typeVar)) {
+        if (isSameTypeVar(type, this._typeVar, this._treatBoundTypeVarAsSame)) {
             this.found = true;
             this.cancelWalk();
         }
@@ -1366,11 +1366,10 @@ class TypeVarOccursWalker extends TypeWalker {
 // during widening. A bare top-level reference is fine (`T := T` is the
 // identity); a top-level union member can be subtracted before solving;
 // only a strictly nested reference (`T := F[T]`) has no finite solution.
-function typeVarOccursIn(typeVar: TypeVarType, type: Type): boolean {
+function typeVarOccursIn(typeVar: TypeVarType, type: Type, treatBoundTypeVarAsSame = false): boolean {
     // A bare top-level TypeVar reference is not a cycle. Compare by name +
     // scope id rather than identity since pyright sometimes clones TypeVars.
-    // Bound and free forms of the same TypeVar also represent one variable.
-    if (isTypeVar(type) && isSameTypeVar(type, typeVar)) {
+    if (isTypeVar(type) && isSameTypeVar(type, typeVar, treatBoundTypeVarAsSame)) {
         return false;
     }
 
@@ -1378,41 +1377,14 @@ function typeVarOccursIn(typeVar: TypeVarType, type: Type): boolean {
     // count occurrences strictly inside other types.
     if (isUnion(type)) {
         for (const subtype of type.priv.subtypes) {
-            if (typeVarOccursIn(typeVar, subtype)) {
+            if (typeVarOccursIn(typeVar, subtype, treatBoundTypeVarAsSame)) {
                 return true;
             }
         }
         return false;
     }
 
-    const walker = new TypeVarOccursWalker(typeVar);
-    walker.walk(type);
-    return walker.found;
-}
-
-class ExpandingUnionTypeVarWalker extends TypeWalker {
-    found = false;
-
-    constructor(private _typeVar: TypeVarType) {
-        super();
-    }
-
-    override visitUnion(type: UnionType): void {
-        const hasTopLevelTypeVar = type.priv.subtypes.some(
-            (subtype) => isTypeVar(subtype) && isSameTypeVar(subtype, this._typeVar)
-        );
-        if (hasTopLevelTypeVar && type.priv.subtypes.some((subtype) => typeVarOccursIn(this._typeVar, subtype))) {
-            this.found = true;
-            this.cancelWalk();
-            return;
-        }
-
-        super.visitUnion(type);
-    }
-}
-
-function typeVarOccursInExpandingUnion(typeVar: TypeVarType, type: Type): boolean {
-    const walker = new ExpandingUnionTypeVarWalker(typeVar);
+    const walker = new TypeVarOccursWalker(typeVar, treatBoundTypeVarAsSame);
     walker.walk(type);
     return walker.found;
 }
@@ -1421,7 +1393,7 @@ class TypeVarCollector extends TypeWalker {
     readonly typeVars: TypeVarType[] = [];
 
     override visitTypeVar(type: TypeVarType): void {
-        if (!this.typeVars.some((typeVar) => isSameTypeVar(typeVar, type))) {
+        if (!this.typeVars.some((typeVar) => isSameTypeVar(typeVar, type, /* treatBoundTypeVarAsSame */ true))) {
             this.typeVars.push(type);
         }
     }
@@ -1431,7 +1403,11 @@ export function doesTypeVarBecomeNested(oldType: Type, newType: Type): boolean {
     const walker = new TypeVarCollector();
     walker.walk(oldType);
 
-    return walker.typeVars.some((typeVar) => !typeVarOccursIn(typeVar, oldType) && typeVarOccursIn(typeVar, newType));
+    return walker.typeVars.some(
+        (typeVar) =>
+            !typeVarOccursIn(typeVar, oldType, /* treatBoundTypeVarAsSame */ true) &&
+            typeVarOccursIn(typeVar, newType, /* treatBoundTypeVarAsSame */ true)
+    );
 }
 
 // For normal TypeVars, the constraint solver can widen a type by combining
