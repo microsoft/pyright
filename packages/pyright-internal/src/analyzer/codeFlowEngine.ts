@@ -185,7 +185,7 @@ interface CodeFlowTypeCache {
 }
 
 class CodeFlowAnalyzerImpl implements CodeFlowAnalyzer {
-    private readonly _flowNodeTypeCacheSet = new Map<string, CodeFlowTypeCache>();
+    private _flowNodeTypeCacheSet: Map<string, CodeFlowTypeCache> | undefined;
 
     constructor(
         private readonly _getTypeFromCodeFlow: (
@@ -201,6 +201,7 @@ class CodeFlowAnalyzerImpl implements CodeFlowAnalyzer {
         reference: CodeFlowReferenceExpressionNode | undefined,
         options?: FlowNodeTypeOptions
     ): FlowNodeTypeResult {
+        this._flowNodeTypeCacheSet ??= new Map<string, CodeFlowTypeCache>();
         return this._getTypeFromCodeFlow(this._flowNodeTypeCacheSet, flowNode, reference, options);
     }
 }
@@ -252,6 +253,7 @@ export function getCodeFlowEngine(
     const isReachableRecursionSet = new Set<number>();
     const reachabilityCache = new Map<number, Reachability>();
     const reachabilityFromCache = new Map<number, Map<number, Reachability>>();
+    const freePendingNodeSets: Set<number>[] = [];
     const callIsNoReturnCache = new Map<number, boolean>();
     const classNewNotNoReturnCache = new Set<ClassDetailsShared>();
     const isExceptionContextManagerCache = new Map<number, boolean>();
@@ -538,7 +540,7 @@ export function getCodeFlowEngine(
         function preventRecursion<T>(flowNode: FlowNode, callback: () => T): T {
             let pendingNodes = flowNodeTypeCache.pendingNodes;
             if (!pendingNodes) {
-                pendingNodes = new Set<number>();
+                pendingNodes = freePendingNodeSets.pop() ?? new Set<number>();
                 flowNodeTypeCache.pendingNodes = pendingNodes;
             }
             pendingNodes.add(flowNode.id);
@@ -548,6 +550,9 @@ export function getCodeFlowEngine(
                 pendingNodes.delete(flowNode.id);
                 if (pendingNodes.size === 0) {
                     flowNodeTypeCache.pendingNodes = undefined;
+                    if (freePendingNodeSets.length < 8) {
+                        freePendingNodeSets.push(pendingNodes);
+                    }
                 }
                 return result;
             } catch (e) {
@@ -556,6 +561,9 @@ export function getCodeFlowEngine(
                 pendingNodes.delete(flowNode.id);
                 if (pendingNodes.size === 0) {
                     flowNodeTypeCache.pendingNodes = undefined;
+                    if (freePendingNodeSets.length < 8) {
+                        freePendingNodeSets.push(pendingNodes);
+                    }
                 }
                 throw e;
             }
@@ -2520,6 +2528,7 @@ export function getCodeFlowEngine(
         isReachableRecursionSet.clear();
         reachabilityCache.clear();
         reachabilityFromCache.clear();
+        freePendingNodeSets.length = 0;
         callIsNoReturnCache.clear();
         classNewNotNoReturnCache.clear();
         isExceptionContextManagerCache.clear();
