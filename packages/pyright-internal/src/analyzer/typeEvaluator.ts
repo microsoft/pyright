@@ -19196,6 +19196,7 @@ export function createTypeEvaluator(
     const returnTypeInference = createReturnTypeInference({
         codeFlowEngine,
         convertSpecialFormToRuntimeValue,
+        getTupleClassType,
         getTypeOfExpression,
         getTypeOfFunction,
         inferFunctionReturnType,
