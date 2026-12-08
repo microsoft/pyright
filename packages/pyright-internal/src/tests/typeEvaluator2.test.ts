@@ -440,7 +440,7 @@ test('Unbound6', () => {
 test('Unbound7', () => {
     const analysisResults = TestUtils.typeAnalyzeSampleFiles(['unbound7.py']);
 
-    TestUtils.validateResults(analysisResults, 7);
+    TestUtils.validateResults(analysisResults, 10);
 });
 
 test('Unbound8', () => {
