@@ -44,14 +44,14 @@ export function getFileLevelDirectives(
     useStrict: boolean,
     diagnostics: CommentDiagnostic[]
 ): DiagnosticRuleSet {
-    let ruleSet = cloneDiagnosticRuleSet(defaultRuleSet);
-    let isModified = false;
+    let ruleSet: DiagnosticRuleSet | undefined;
 
     if (useStrict) {
+        ruleSet = cloneDiagnosticRuleSet(defaultRuleSet);
         _applyStrictRules(ruleSet);
-        isModified = true;
     }
 
+    const commentPrefix = 'pyright:';
     for (let i = 0; i < tokens.count; i++) {
         const token = tokens.getItemAt(i);
         if (token.comments) {
@@ -61,19 +61,40 @@ export function getFileLevelDirectives(
                     length: comment.length,
                 });
 
+                if (!value.startsWith(commentPrefix)) {
+                    continue;
+                }
+
+                const operands = value.substring(commentPrefix.length);
+
+                // Handle (actual ignore) "ignore" directives.
+                if (operands.trim().startsWith('ignore')) {
+                    continue;
+                }
+
                 const isCommentOnOwnLine = (): boolean => {
                     const curTokenLineOffset = convertOffsetToPosition(comment.start, lines).character;
                     return curTokenLineOffset <= 1;
                 };
 
-                ruleSet = _parsePyrightComment(value, textRange, isCommentOnOwnLine, ruleSet, diagnostics);
-                isModified = true;
+                if (!ruleSet) {
+                    ruleSet = cloneDiagnosticRuleSet(defaultRuleSet);
+                }
+
+                ruleSet = _parsePyrightComment(
+                    operands,
+                    commentPrefix.length,
+                    textRange,
+                    isCommentOnOwnLine,
+                    ruleSet,
+                    diagnostics
+                );
             }
         }
     }
 
     // If we didn't make any modifications, use the default rule set to save memory.
-    return isModified ? ruleSet : defaultRuleSet;
+    return ruleSet ?? defaultRuleSet;
 }
 
 function _applyStrictRules(ruleSet: DiagnosticRuleSet) {
@@ -140,55 +161,45 @@ function _overwriteRules(ruleSet: DiagnosticRuleSet, overrideRuleSet: Diagnostic
 }
 
 function _parsePyrightComment(
-    commentValue: string,
+    operands: string,
+    commentPrefixLength: number,
     commentRange: TextRange,
     isCommentOnOwnLine: () => boolean,
     ruleSet: DiagnosticRuleSet,
     diagnostics: CommentDiagnostic[]
 ) {
-    // Is this a pyright comment?
-    const commentPrefix = 'pyright:';
-    if (commentValue.startsWith(commentPrefix)) {
-        const operands = commentValue.substring(commentPrefix.length);
+    if (!isCommentOnOwnLine()) {
+        const diagAddendum = new DiagnosticAddendum();
+        diagAddendum.addMessage(LocAddendum.pyrightCommentIgnoreTip());
+        const diag: CommentDiagnostic = {
+            message: LocMessage.pyrightCommentNotOnOwnLine() + diagAddendum.getString(),
+            range: commentRange,
+        };
 
-        // Handle (actual ignore) "ignore" directives.
-        if (operands.trim().startsWith('ignore')) {
-            return ruleSet;
-        }
+        diagnostics.push(diag);
+    }
 
-        if (!isCommentOnOwnLine()) {
-            const diagAddendum = new DiagnosticAddendum();
-            diagAddendum.addMessage(LocAddendum.pyrightCommentIgnoreTip());
-            const diag: CommentDiagnostic = {
-                message: LocMessage.pyrightCommentNotOnOwnLine() + diagAddendum.getString(),
-                range: commentRange,
-            };
+    const operandList = operands.split(',');
 
-            diagnostics.push(diag);
-        }
+    // If it contains a "strict" operand, replace the existing
+    // diagnostic rules with their strict counterparts.
+    if (operandList.some((s) => s.trim() === strictSetting)) {
+        _applyStrictRules(ruleSet);
+    } else if (operandList.some((s) => s.trim() === standardSetting)) {
+        _applyStandardRules(ruleSet);
+    } else if (operandList.some((s) => s.trim() === basicSetting)) {
+        _applyBasicRules(ruleSet);
+    }
 
-        const operandList = operands.split(',');
+    let rangeOffset = 0;
+    for (const operand of operandList) {
+        const [trimmedOperand, operandRange] = _trimTextWithRange(operand, {
+            start: commentRange.start + commentPrefixLength + rangeOffset,
+            length: operand.length,
+        });
 
-        // If it contains a "strict" operand, replace the existing
-        // diagnostic rules with their strict counterparts.
-        if (operandList.some((s) => s.trim() === strictSetting)) {
-            _applyStrictRules(ruleSet);
-        } else if (operandList.some((s) => s.trim() === standardSetting)) {
-            _applyStandardRules(ruleSet);
-        } else if (operandList.some((s) => s.trim() === basicSetting)) {
-            _applyBasicRules(ruleSet);
-        }
-
-        let rangeOffset = 0;
-        for (const operand of operandList) {
-            const [trimmedOperand, operandRange] = _trimTextWithRange(operand, {
-                start: commentRange.start + commentPrefix.length + rangeOffset,
-                length: operand.length,
-            });
-
-            ruleSet = _parsePyrightOperand(trimmedOperand, operandRange, ruleSet, diagnostics);
-            rangeOffset += operand.length + 1;
-        }
+        ruleSet = _parsePyrightOperand(trimmedOperand, operandRange, ruleSet, diagnostics);
+        rangeOffset += operand.length + 1;
     }
 
     return ruleSet;
