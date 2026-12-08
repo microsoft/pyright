@@ -30,7 +30,7 @@ import {
     Type,
     UnknownType,
 } from '../types';
-import { InferenceContext, stripTypeForm } from '../typeUtils';
+import { containsAnyOrUnknown, InferenceContext, stripTypeForm } from '../typeUtils';
 
 interface Context {
     readonly codeFlowEngine: CodeFlowEngine;
@@ -143,10 +143,8 @@ export function createReturnTypeInference(context: Context) {
             return combineTypes([argType, getDeclaredOrDefaultType()]);
         }
 
-        // A mapping's value type applies to all of its keys, so it says little
-        // about this parameter, and the mapping may or may not supply it. Use
-        // the declared type of an annotated parameter. If the mapping's value
-        // type is Any or Unknown, use that rather than the default value.
+        // Use the declared type of an annotated parameter. If the mapping's
+        // value type is Any or Unknown, use that rather than the default value.
         if (isAnnotated) {
             return getDeclaredOrDefaultType();
         }
@@ -155,11 +153,19 @@ export function createReturnTypeInference(context: Context) {
             return argType;
         }
 
-        // For a mapping with a known value type, fall back on the default value.
-        // This is an approximation: the mapping may supply this parameter, but
-        // concrete mappings (such as dict literals) usually supply only a few
-        // of the callee's parameters, and using Unknown for every parameter the
-        // mapping could supply loses too much precision.
+        // If the mapping's value type includes Any or Unknown (as in "Any | None"),
+        // the mapping may supply any value for this parameter, so combine its
+        // value type with the default value.
+        if (containsAnyOrUnknown(argType, /* recurse */ false)) {
+            return param.d.defaultValue ? combineTypes([argType, getDeclaredOrDefaultType()]) : argType;
+        }
+
+        // For a mapping with a fully known value type, fall back on the default
+        // value. This is an approximation: the mapping may supply this parameter,
+        // but its value type applies to all of its keys, and concrete mappings
+        // (such as dict literals) usually supply only a few of the callee's
+        // parameters. Using the value type for every parameter the mapping could
+        // supply produces many false positives.
         return undefined;
     }
 

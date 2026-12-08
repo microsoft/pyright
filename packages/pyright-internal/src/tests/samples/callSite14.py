@@ -82,9 +82,17 @@ def func4b(kwargs: dict[str, int], unknown_kwargs):
 
 
 def func5(filename, **kwargs: object):
-    # The default value is used as an approximation for a mapping with a
-    # known value type, so the other branch isn't considered here.
+    # Known limitation: for a mapping with a fully known value type, the
+    # default value is used as an approximation, so the other branch isn't
+    # considered here even though "kwargs" may supply "descr_file_name" at
+    # runtime.
     reveal_type(load_direct(filename, **kwargs), expected_text="float | tuple[float, Never]")
+
+
+def func5b(filename, kwargs1: dict[str, Any | None], kwargs2: dict[str, int | Any]):
+    # A value type that includes Any is combined with the default value.
+    reveal_type(load_direct(filename, **kwargs1), expected_text="float | tuple[float, Any]")
+    reveal_type(opt_int(1, **kwargs2), expected_text="tuple[Literal[1], int | Any]")
 
 
 class TD1(TypedDict):
@@ -179,6 +187,8 @@ def decorator2(fn: Callable[P, R]) -> Callable[P, R]:
         reveal_type(g, expected_text="None")
 
         # A TypeVar unpacked dictionary is matched like other mappings.
+        # Known limitation: "*xs" may supply "flag" at runtime, but the
+        # default value is used for it.
         xs = [1]
         any_kwargs: dict[str, Any] = {}
         reveal_type(star_opt(*xs, **kwargs), expected_text="None")
