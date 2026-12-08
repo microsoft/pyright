@@ -335,7 +335,6 @@ import {
     isMetaclassInstance,
     isNoneInstance,
     isOptionalType,
-    isOverlapOnlyByOmission,
     isPartlyUnknown,
     isProperty,
     isSentinelLiteral,
@@ -3383,6 +3382,18 @@ export function createTypeEvaluator(
                 );
 
                 type = UnknownType.create();
+
+                // Typeshed removed the "ellipsis" pseudo-type from builtins
+                // (python/typeshed#15712), but older third-party stubs (e.g. NumPy < 2.2)
+                // still refer to it. Recover by treating it as "types.EllipsisType" in
+                // stubs so these annotations don't silently degrade to Unknown. This can
+                // be removed once stubs that use "ellipsis" are no longer in common use.
+                if (name === 'ellipsis' && fileInfo.isStubFile) {
+                    const ellipsisType = getBuiltInType(node, 'EllipsisType');
+                    if (isInstantiableClass(ellipsisType)) {
+                        type = ellipsisType;
+                    }
+                }
             }
         }
 
@@ -4856,9 +4867,18 @@ export function createTypeEvaluator(
             memberInfo.symbol.getTypedDeclarations().some((decl) => decl.type === DeclarationType.Function)
         ) {
             const inferredMember = lookUpClassMember(evaluatorTypeState, classType, memberName, flags);
+
+            // If the member is also assigned through "cls.x" in a method, it isn't purely a
+            // class-level alias, so retain the declared type. Inferring it could recurse through
+            // the value being assigned, and an older alias further up the MRO may be stale.
             if (
-                inferredMember?.isClassMember &&
+                inferredMember &&
+                !inferredMember.isTypeDeclared &&
+                inferredMember.isClassMember &&
                 !inferredMember.isInstanceMember &&
+                !inferredMember.symbol
+                    .getDeclarations()
+                    .some((decl) => decl.type === DeclarationType.Variable && decl.isDefinedByMemberAccess) &&
                 isFunctionOrOverloaded(getTypeOfMember(inferredMember))
             ) {
                 memberInfo = inferredMember;
@@ -18621,53 +18641,6 @@ export function createTypeEvaluator(
         }
     }
 
-    // Determines whether the dest accepts every argument list the source
-    // accepts, apart from parameters that overlap only when omitted.
-    function isParamListOverlapOnlyByOmission(
-        destType: FunctionType,
-        srcType: FunctionType,
-        destParamDetails: ParamListDetails,
-        srcParamDetails: ParamListDetails,
-        recursionCount: number
-    ): boolean {
-        if (destParamDetails.params.length !== srcParamDetails.params.length) {
-            return false;
-        }
-
-        const destScopeIds = getTypeVarScopeIds(destType);
-        const srcScopeIds = getTypeVarScopeIds(srcType);
-        const constraints = new ConstraintTracker();
-
-        return destParamDetails.params.every((destParam, index) => {
-            const srcParam = srcParamDetails.params[index];
-
-            if (
-                destParam.kind !== srcParam.kind ||
-                destParam.param.category !== srcParam.param.category ||
-                destParam.param.name !== srcParam.param.name
-            ) {
-                return false;
-            }
-
-            if (destParam.defaultType && srcParam.defaultType) {
-                if (isOverlapOnlyByOmission(destParam.type, destParam.defaultType, srcParam.type)) {
-                    return true;
-                }
-            } else if (srcParam.defaultType) {
-                return false;
-            }
-
-            return assignType(
-                makeTypeVarsFree(destParam.type, destScopeIds),
-                makeTypeVarsBound(srcParam.type, srcScopeIds),
-                /* diag */ undefined,
-                constraints,
-                AssignTypeFlags.Default,
-                recursionCount
-            );
-        });
-    }
-
     function assignFunction(
         destType: FunctionType,
         srcType: FunctionType,
@@ -19078,6 +19051,7 @@ export function createTypeEvaluator(
         codeFlowEngine,
         convertSpecialFormToRuntimeValue,
         evaluatorTypeState,
+        getTupleClassType,
         getTypeOfExpression,
         getTypeOfFunction,
         inferFunctionReturnType,
@@ -19162,7 +19136,6 @@ export function createTypeEvaluator(
         evaluatorInterface,
         getEffectiveReturnType,
         inferVarianceForClass,
-        isParamListOverlapOnlyByOmission,
         isTypeSubsumedByOtherType,
         makeTopLevelTypeVarsConcrete,
         get prefetched() {

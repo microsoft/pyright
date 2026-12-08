@@ -264,7 +264,16 @@ test('OverloadOverlap1', () => {
 
     configOptions.diagnosticRuleSet.reportOverlappingOverload = 'error';
     analysisResults = TestUtils.typeAnalyzeSampleFiles(['overloadOverlap1.py'], configOptions);
-    TestUtils.validateResults(analysisResults, 26);
+    const overlapLines = analysisResults[0].errors
+        .filter((diag) => diag.getRule() === DiagnosticRule.reportOverlappingOverload)
+        .map((diag) => diag.range.start.line + 1);
+    for (const line of [756, 767, 778, 787]) {
+        assert.ok(!overlapLines.includes(line), `Unexpected overlap error at line ${line}`);
+    }
+    for (const line of [535, 544, 553, 562, 571, 580, 590, 599, 608]) {
+        assert.ok(overlapLines.includes(line), `Missing overlap error at line ${line}`);
+    }
+    TestUtils.validateResults(analysisResults, 40);
 });
 
 test('TypeGuard1', () => {
@@ -928,6 +937,26 @@ test('MatchMapping3', () => {
     );
 });
 
+test('TypedDictKeyPresence1', () => {
+    const configOptions = new ConfigOptions(Uri.empty());
+
+    configOptions.defaultPythonVersion = pythonVersion3_13;
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['typedDictKeyPresence1.py'], configOptions);
+    TestUtils.validateResults(analysisResults, 0);
+});
+
+test('TypedDictKeyPresence2', () => {
+    const configOptions = new ConfigOptions(Uri.empty());
+
+    configOptions.defaultPythonVersion = pythonVersion3_13;
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['typedDictKeyPresence2.py'], configOptions);
+    TestUtils.validateResults(analysisResults, 6);
+    assert.strictEqual(
+        analysisResults[0].errors.filter((diag) => diag.getRule() === DiagnosticRule.reportReturnType).length,
+        6
+    );
+});
+
 test('MatchLiteral1', () => {
     const configOptions = new ConfigOptions(Uri.empty());
 
@@ -1312,6 +1341,15 @@ test('Constructor35', () => {
 test('Constructor36', () => {
     const analysisResults = TestUtils.typeAnalyzeSampleFiles(['constructor36.py']);
     TestUtils.validateResults(analysisResults, 1);
+});
+
+test('Constructor37', () => {
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['constructor37.py']);
+    TestUtils.validateResults(analysisResults, 4);
+    assert.deepStrictEqual(
+        analysisResults[0].errors.map((diag) => diag.range.start.line + 1).sort((left, right) => left - right),
+        [30, 33, 36, 36]
+    );
 });
 
 test('ConstructorCallable1', () => {

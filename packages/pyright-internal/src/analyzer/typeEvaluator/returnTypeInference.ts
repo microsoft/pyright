@@ -7,11 +7,12 @@
  */
 
 import { assert } from '../../common/debug';
-import { ExpressionNode, FunctionNode, ParseNode } from '../../parser/parseNodes';
+import { ArgCategory, ExpressionNode, FunctionNode, ParamCategory, ParseNode } from '../../parser/parseNodes';
 import * as AnalyzerNodeInfo from '../analyzerNodeInfo';
 import { CodeFlowEngine } from '../codeFlowEngine';
 import { EvaluatorTypeState } from '../evaluatorTypeState';
 import * as ParseTreeUtils from '../parseTreeUtils';
+import { makeTupleObject } from '../tuples';
 import { SpeculativeTypeTracker } from '../typeCacheUtils';
 import { ReturnTypeInferenceContext, TypeCacheEntry, TypeFormTypeCacheEntry } from '../typeEvaluator/internals';
 import {
@@ -20,14 +21,16 @@ import {
     FunctionTypeResult,
     TypeEvaluator,
     TypeResult,
+    ValidateArgTypeParams,
 } from '../typeEvaluatorTypes';
-import { FunctionType, isTypeSame, isUnknown, removeUnbound, Type, UnknownType } from '../types';
+import { FunctionType, isTypeSame, isUnknown, removeUnbound, TupleTypeArg, Type, UnknownType } from '../types';
 import { InferenceContext, stripTypeForm } from '../typeUtils';
 
 interface Context {
     readonly codeFlowEngine: CodeFlowEngine;
     readonly convertSpecialFormToRuntimeValue: (type: Type, flags: EvalFlags, convertModule?: boolean) => Type;
     readonly evaluatorTypeState: EvaluatorTypeState;
+    readonly getTupleClassType: TypeEvaluator['getTupleClassType'];
     readonly getTypeOfExpression: TypeEvaluator['getTypeOfExpression'];
     readonly getTypeOfFunction: (node: FunctionNode) => FunctionTypeResult | undefined;
     readonly inferFunctionReturnType: (
@@ -65,6 +68,7 @@ export function createReturnTypeInference(context: Context) {
         codeFlowEngine,
         convertSpecialFormToRuntimeValue,
         evaluatorTypeState,
+        getTupleClassType,
         getTypeOfExpression,
         getTypeOfFunction,
         inferFunctionReturnType,
@@ -158,11 +162,34 @@ export function createReturnTypeInference(context: Context) {
         // for the same reason we don't do literal math in loops.
         const stripLiteralArgTypes = ParseTreeUtils.isWithinLoop(callSiteInfo.errorNode);
 
+        const stripArgType = (argType: Type) =>
+            stripTypeForm(
+                convertSpecialFormToRuntimeValue(stripLiteralValue(argType), EvalFlags.None, /* convertModule */ true)
+            );
+
         // Suppress diagnostics because we don't want to generate errors.
         suppressDiagnostics(functionNode, () => {
             // Argument expressions belong to the caller's contextual cache.
             const argTypes = functionNode.d.params.map((param) => {
-                const arg = args.find((arg) => param.d.name?.d.value === arg.paramName);
+                const paramName = param.d.name?.d.value;
+                if (!paramName) {
+                    return undefined;
+                }
+
+                if (param.d.category === ParamCategory.ArgsList) {
+                    return getVarArgListType(paramName, args, stripLiteralArgTypes ? stripArgType : undefined);
+                }
+
+                // Keyword args matched to a **kwargs parameter are labeled with
+                // the keyword name rather than the parameter name, so they can't
+                // be mapped by name. Leave **kwargs unbound.
+                if (param.d.category === ParamCategory.KwargsDict) {
+                    return undefined;
+                }
+
+                const arg = args.find(
+                    (arg) => arg.paramName === paramName && arg.paramCategory !== ParamCategory.KwargsDict
+                );
                 return arg?.argument.valueExpression
                     ? getTypeOfExpression(arg.argument.valueExpression).type
                     : undefined;
@@ -216,13 +243,7 @@ export function createReturnTypeInference(context: Context) {
                         }
 
                         if (stripLiteralArgTypes) {
-                            paramType = stripTypeForm(
-                                convertSpecialFormToRuntimeValue(
-                                    stripLiteralValue(paramType),
-                                    EvalFlags.None,
-                                    /* convertModule */ true
-                                )
-                            );
+                            paramType = stripArgType(paramType);
                         }
 
                         paramTypes.push(paramType);
@@ -293,6 +314,61 @@ export function createReturnTypeInference(context: Context) {
         }
 
         return undefined;
+    }
+
+    // Builds the tuple bound to a *args parameter from the arguments that map to it.
+    // Returns undefined (leaving the parameter Unknown) if no arguments map to it or
+    // the arguments can't be represented precisely.
+    function getVarArgListType(
+        paramName: string,
+        args: ValidateArgTypeParams[],
+        stripArgType: ((type: Type) => Type) | undefined
+    ): Type | undefined {
+        const varArgs = args.filter(
+            (arg) => arg.paramName === paramName && arg.paramCategory !== ParamCategory.KwargsDict
+        );
+        if (varArgs.length === 0) {
+            return undefined;
+        }
+
+        const tupleTypeArgs: TupleTypeArg[] = [];
+        for (const arg of varArgs) {
+            let entry: TupleTypeArg;
+
+            if (arg.argument.argCategory === ArgCategory.Simple && arg.argument.valueExpression) {
+                entry = { type: getTypeOfExpression(arg.argument.valueExpression).type, isUnbounded: false };
+            } else if (
+                arg.paramCategory === ParamCategory.ArgsList &&
+                arg.argument.argCategory === ArgCategory.Simple &&
+                !arg.argument.valueExpression &&
+                arg.argument.typeResult
+            ) {
+                // An unpacked iterable argument; its type is the element type.
+                entry = { type: arg.argument.typeResult.type, isUnbounded: true };
+            } else {
+                return undefined;
+            }
+
+            if (stripArgType) {
+                entry = { ...entry, type: stripArgType(entry.type) };
+            }
+
+            tupleTypeArgs.push(entry);
+        }
+
+        // If no argument type is known, leave the parameter Unknown. A tuple of
+        // Unknowns would count as a known argument type and trigger call-site
+        // inference that would otherwise be skipped.
+        if (tupleTypeArgs.every((entry) => isUnknown(entry.type))) {
+            return undefined;
+        }
+
+        // A tuple can contain at most one unbounded entry.
+        if (tupleTypeArgs.filter((entry) => entry.isUnbounded).length > 1) {
+            return undefined;
+        }
+
+        return makeTupleObject({ getTupleClassType }, tupleTypeArgs);
     }
 
     return {
