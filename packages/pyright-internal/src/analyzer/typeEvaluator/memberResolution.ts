@@ -134,12 +134,8 @@ interface Context {
         diag?: DiagnosticAddendum,
         recursionCount?: number
     ) => FunctionType | OverloadedType | undefined;
+    readonly getEffectiveTypeOfClassMember: (symbol: Symbol, isClassAccess: boolean) => EffectiveTypeResult;
     readonly getEffectiveTypeOfSymbol: (symbol: Symbol) => Type;
-    readonly getEffectiveTypeOfSymbolForUsage: (
-        symbol: Symbol,
-        usageNode?: NameNode,
-        useLastDecl?: boolean
-    ) => EffectiveTypeResult;
     readonly getExpectedType: (node: ExpressionNode) => ExpectedTypeResult | undefined;
     readonly getInferredTypeOfDeclaration: (symbol: Symbol, decl: Declaration) => Type | undefined;
     readonly getScopeForNode: (node: ParseNode) => Scope | undefined;
@@ -160,6 +156,7 @@ interface Context {
     readonly getTypeOfClass: (node: ClassNode) => ClassTypeResult | undefined;
     readonly getTypeOfFunction: (node: FunctionNode) => FunctionTypeResult | undefined;
     readonly inferReturnTypeIfNecessary: (type: Type) => void;
+    readonly isConcreteDescriptor: (type: Type) => boolean;
     readonly isFlowPathBetweenNodes: (sourceNode: ParseNode, sinkNode: ParseNode, allowSelf?: boolean) => boolean;
     readonly isLegalTypeAliasExpressionForm: (node: ExpressionNode, allowStrLiteral: boolean) => boolean;
     readonly isSymbolValidTypeExpression: (type: Type, includesVarDecl: boolean) => boolean;
@@ -209,8 +206,8 @@ export function createMemberResolution(context: Context) {
         evaluatorOptions,
         getAbstractSymbolInfo,
         getBoundMagicMethod,
+        getEffectiveTypeOfClassMember,
         getEffectiveTypeOfSymbol,
-        getEffectiveTypeOfSymbolForUsage,
         getExpectedType,
         getInferredTypeOfDeclaration,
         getScopeForNode,
@@ -222,6 +219,7 @@ export function createMemberResolution(context: Context) {
         getTypeOfClass,
         getTypeOfFunction,
         inferReturnTypeIfNecessary,
+        isConcreteDescriptor,
         isFlowPathBetweenNodes,
         isLegalTypeAliasExpressionForm,
         isSymbolValidTypeExpression,
@@ -334,7 +332,8 @@ export function createMemberResolution(context: Context) {
         errorNode: ExpressionNode | undefined,
         member: ClassMember,
         selfClass: ClassType | TypeVarType | undefined,
-        flags: MemberAccessFlags
+        flags: MemberAccessFlags,
+        isClassAccess = false
     ): TypeResult | undefined {
         if (isAnyOrUnknown(member.classType)) {
             return {
@@ -347,7 +346,7 @@ export function createMemberResolution(context: Context) {
             return undefined;
         }
 
-        const typeResult = getEffectiveTypeOfSymbolForUsage(member.symbol);
+        const typeResult = getEffectiveTypeOfClassMember(member.symbol, isClassAccess);
 
         if (!typeResult) {
             return undefined;
@@ -368,6 +367,9 @@ export function createMemberResolution(context: Context) {
         inferReturnTypeIfNecessary(typeResult.type);
 
         // Check for ambiguous accesses to attributes with generic types?
+        // An unannotated class-level descriptor written via `self.x = ...` is marked
+        // as an instance member by the binder, but class-level access resolves to the
+        // class descriptor itself rather than an instance variable.
         if (
             errorNode &&
             selfClass &&
@@ -375,7 +377,14 @@ export function createMemberResolution(context: Context) {
             member.isInstanceMember &&
             isClass(member.unspecializedClassType) &&
             (flags & MemberAccessFlags.DisallowGenericInstanceVariableAccess) !== 0 &&
-            requiresSpecialization(typeResult.type, { ignoreSelf: true, ignoreImplicitTypeArgs: true })
+            requiresSpecialization(typeResult.type, { ignoreSelf: true, ignoreImplicitTypeArgs: true }) &&
+            !(
+                isClassAccess &&
+                member.isClassMember &&
+                !member.isSlotsMember &&
+                !member.isTypeDeclared &&
+                isConcreteDescriptor(typeResult.type)
+            )
         ) {
             const specializedType = partiallySpecializeType(
                 typeResult.type,
