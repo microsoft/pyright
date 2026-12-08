@@ -1,0 +1,67 @@
+name: AI-assisted issue report
+description: Prepare an issue report with an AI agent
+labels:
+    - ai-assisted
+body:
+    - type: markdown
+      attributes:
+          value: |
+              Use the [Pyright Report Issue skill](https://github.com/microsoft/pyright/blob/main/.github/skills/pyright-report-issue/SKILL.md) to prepare this report. If the skill is not installed, give your agent the linked file and ask it to follow the instructions. A person must review and own the report before submitting it. AI-generated text must be clearly identified and accompanied by the reporter's own explanation, as described in the [AI contribution policy](https://github.com/microsoft/pyright/blob/main/AI_POLICY.md).
+    - type: textarea
+      id: user_goal
+      attributes:
+          label: Your description and goal
+          description: In your own words, what were you trying to do and what problem or suggestion do you have?
+      validations:
+          required: true
+    - type: input
+      id: pyright_version
+      attributes:
+          label: Pyright version
+          description: Include the version and whether you used the CLI, language server, VS Code extension, or Pylance. For a version-independent suggestion, enter "not applicable".
+      validations:
+          required: true
+    - type: textarea
+      id: setup_and_action
+      attributes:
+          label: Setup and action
+          description: For a bug, provide the smallest self-contained Python example and the command or editor action that triggers it. For a suggestion, describe the relevant workflow. Include relevant configuration and dependencies.
+      validations:
+          required: true
+    - type: textarea
+      id: expected_and_actual
+      attributes:
+          label: Expected and actual behavior
+          description: Describe the current and expected behavior, or the desired behavior for a suggestion. Explain why it matters.
+      validations:
+          required: true
+    - type: textarea
+      id: environment
+      attributes:
+          label: Relevant environment details
+          description: Include Python version, operating system, type-checking mode, configuration, or other details relevant to reproducing the issue.
+    - type: textarea
+      id: agent_info
+      attributes:
+          label: Agent information
+          description: Identify the agent harness and version, model, and Pyright Report Issue skill version. Do not guess information that is unavailable.
+          placeholder: |
+              Harness and version:
+              Model:
+              Pyright Report Issue skill version: 1.1
+      validations:
+          required: true
+    - type: textarea
+      id: ai_disclosure
+      attributes:
+          label: AI-assisted content and your explanation
+          description: Identify any text drafted by AI (for example, prefix it with "AI-assisted draft") and add your own explanation. Enter "No AI-generated report text" if applicable.
+      validations:
+          required: true
+    - type: checkboxes
+      id: human_review
+      attributes:
+          label: Reporter review
+          options:
+              - label: I reviewed this report, added my own explanation, and take responsibility for its contents.
+                required: true
