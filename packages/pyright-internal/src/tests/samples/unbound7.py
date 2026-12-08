@@ -216,3 +216,18 @@ def example_with_nonlocal_in_runtime_branch():
         outer_value = 2
 
     return inner
+
+
+runtime_only_value = "outer"
+
+
+def example_with_read_before_runtime_only_assignment():
+    # Known tradeoff, matching Pyright 1.1.413: this should not generate an
+    # error, although CPython raises UnboundLocalError here. Assignments in
+    # branches skipped only because TYPE_CHECKING is assumed true do not
+    # create local bindings, so the read resolves to the module variable.
+    result = runtime_only_value
+    reveal_type(result, expected_text="str")
+    if not TYPE_CHECKING:
+        runtime_only_value = "local"
+    return result
