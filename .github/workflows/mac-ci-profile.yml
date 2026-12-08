@@ -1,0 +1,76 @@
+name: 'macOS Jest profiling experiment'
+
+on:
+  push:
+    branches:
+      - bschnurr/mac-ci-profile
+
+permissions:
+  contents: read
+
+jobs:
+  profile:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      NODE_VERSION: '24.22.2'
+    defaults:
+      run:
+        working-directory: packages/pyright-internal
+        shell: bash
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: pnpm/action-setup@5eea8caf49c844361c1e9ddc1324e179c54b58e9 # v6
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'pnpm'
+          cache-dependency-path: 'pnpm-lock.yaml'
+
+      - uses: ./.github/actions/standard-npm-install
+
+      - name: Record runner resources
+        run: |
+          mkdir -p "$RUNNER_TEMP/mac-ci-profile"
+          node -e 'const os = require("os"); console.log(JSON.stringify({ node: process.version, cpus: os.cpus(), totalMemory: os.totalmem(), freeMemory: os.freemem(), heap: require("v8").getHeapStatistics() }, null, 2))' > "$RUNNER_TEMP/mac-ci-profile/resources.json"
+          vm_stat > "$RUNNER_TEMP/mac-ci-profile/vm-before.txt"
+          sysctl vm.swapusage > "$RUNNER_TEMP/mac-ci-profile/swap-before.txt"
+
+      - name: Build test server
+        run: pnpm run webpack:testserver
+
+      - name: Profile full single-worker test suite
+        run: |
+          set -o pipefail
+          /usr/bin/time -lp node \
+            --cpu-prof \
+            --cpu-prof-interval=5000 \
+            --cpu-prof-dir="$RUNNER_TEMP/mac-ci-profile" \
+            --max-old-space-size=8192 \
+            --expose-gc \
+            ./node_modules/jest/bin/jest \
+            --forceExit \
+            --testPathIgnorePatterns src/tests/benchmarks \
+            --maxWorkers=1 \
+            --json \
+            --outputFile="$RUNNER_TEMP/mac-ci-profile/test-results.json" \
+            2>&1 | tee "$RUNNER_TEMP/mac-ci-profile/test.log"
+
+      - name: Record final memory counters
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/mac-ci-profile"
+          vm_stat > "$RUNNER_TEMP/mac-ci-profile/vm-after.txt"
+          sysctl vm.swapusage > "$RUNNER_TEMP/mac-ci-profile/swap-after.txt"
+
+      - name: Upload CPU profile and test evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mac-ci-profile-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/mac-ci-profile/
+          if-no-files-found: error
+          retention-days: 7
