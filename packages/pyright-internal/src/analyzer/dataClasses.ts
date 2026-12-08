@@ -388,7 +388,8 @@ export function synthesizeDataClassMethods(
                                 evaluateStaticBoolExpression(
                                     initArg.d.valueExpr,
                                     fileInfo.executionEnvironment,
-                                    fileInfo.definedConstants
+                                    fileInfo.definedConstants,
+                                    nodeInfo
                                 ) ?? includeInInit;
                         } else {
                             includeInInit =
@@ -407,7 +408,8 @@ export function synthesizeDataClassMethods(
                                 evaluateStaticBoolExpression(
                                     kwOnlyArg.d.valueExpr,
                                     fileInfo.executionEnvironment,
-                                    fileInfo.definedConstants
+                                    fileInfo.definedConstants,
+                                    nodeInfo
                                 ) ?? isKeywordOnly;
                         } else {
                             isKeywordOnly =
@@ -1391,7 +1393,8 @@ export function validateDataClassTransformDecorator(
                 const value = evaluateStaticBoolExpression(
                     arg.d.valueExpr,
                     fileInfo.executionEnvironment,
-                    fileInfo.definedConstants
+                    fileInfo.definedConstants,
+                    nodeInfo
                 );
                 if (value === undefined) {
                     evaluator.addDiagnostic(
@@ -1410,7 +1413,8 @@ export function validateDataClassTransformDecorator(
                 const value = evaluateStaticBoolExpression(
                     arg.d.valueExpr,
                     fileInfo.executionEnvironment,
-                    fileInfo.definedConstants
+                    fileInfo.definedConstants,
+                    nodeInfo
                 );
                 if (value === undefined) {
                     evaluator.addDiagnostic(
@@ -1429,7 +1433,8 @@ export function validateDataClassTransformDecorator(
                 const value = evaluateStaticBoolExpression(
                     arg.d.valueExpr,
                     fileInfo.executionEnvironment,
-                    fileInfo.definedConstants
+                    fileInfo.definedConstants,
+                    nodeInfo
                 );
                 if (value === undefined) {
                     evaluator.addDiagnostic(
@@ -1448,7 +1453,8 @@ export function validateDataClassTransformDecorator(
                 const value = evaluateStaticBoolExpression(
                     arg.d.valueExpr,
                     fileInfo.executionEnvironment,
-                    fileInfo.definedConstants
+                    fileInfo.definedConstants,
+                    nodeInfo
                 );
                 if (value === undefined) {
                     evaluator.addDiagnostic(
@@ -1569,7 +1575,12 @@ function applyDataClassBehaviorOverride(
     nodeInfo: AnalyzerNodeInfoAccessor
 ) {
     const fileInfo = nodeInfo.getFileInfo(errorNode);
-    const value = evaluateStaticBoolExpression(argValueExpr, fileInfo.executionEnvironment, fileInfo.definedConstants);
+    const value = evaluateStaticBoolExpression(
+        argValueExpr,
+        fileInfo.executionEnvironment,
+        fileInfo.definedConstants,
+        nodeInfo
+    );
 
     applyDataClassBehaviorOverrideValue(evaluator, errorNode, classType, argName, value, behaviors);
 }

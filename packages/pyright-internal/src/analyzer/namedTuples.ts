@@ -74,7 +74,8 @@ export function createNamedTupleType(
             const renameValue = evaluateStaticBoolExpression(
                 renameArg.valueExpression,
                 fileInfo.executionEnvironment,
-                fileInfo.definedConstants
+                fileInfo.definedConstants,
+                nodeInfo
             );
             if (renameValue === true) {
                 allowRename = true;
