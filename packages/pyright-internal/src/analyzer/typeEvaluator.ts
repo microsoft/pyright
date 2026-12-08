@@ -7707,8 +7707,15 @@ export function createTypeEvaluator(
             return assignType(destType, srcType);
         }
 
-        if (isAnyOrUnknown(destType)) {
+        // An explicit Any parameter accepts every materialization. An Unknown
+        // parameter type typically comes from a partially-Unknown receiver whose
+        // type arguments specialize the parameter, so it doesn't prove coverage.
+        if (isAny(destType)) {
             return true;
+        }
+
+        if (isUnknown(destType)) {
+            return undefined;
         }
 
         if (isTypeSame(destType, srcType, { treatAnySameAsUnknown: true })) {

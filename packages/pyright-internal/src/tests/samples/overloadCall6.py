@@ -583,3 +583,31 @@ def func22_nested_unknown_deprecated(x: list):
     # every materialization, so it is not reported. The int and object results
     # aren't equivalent, so the call evaluates to Unknown.
     reveal_type(overload12(x), expected_text="Unknown")
+
+
+class Mapper13(Generic[_T]):
+    def __init__(self, mapping: dict[_T, str]) -> None:
+        self._m = mapping
+
+    @overload
+    def conv(self, key: _T) -> str: ...
+    @overload
+    def conv(self, key: _T | None) -> str | None: ...
+    def conv(self, key: _T | None) -> str | None:
+        return self._m.get(key)  # type: ignore
+
+
+def make_mapper13(raw_keys):
+    return Mapper13({k: "s" for k in raw_keys})
+
+
+def func23_receiver_unknown_param(raw_keys, key: Any):
+    # The receiver's Unknown type argument specializes overload 1's parameter
+    # to Unknown, which doesn't prove that overload 1 covers every
+    # materialization. A key of None would select overload 2.
+    m = make_mapper13(raw_keys)
+    v = m.conv(key)
+    reveal_type(v, expected_text="str | None")
+    if v is None:
+        # This should generate an error.
+        v.upper()
