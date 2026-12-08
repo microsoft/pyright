@@ -25,16 +25,16 @@ import trStrings = require('./package.nls.tr.json');
 import zhCnStrings = require('./package.nls.zh-cn.json');
 import zhTwStrings = require('./package.nls.zh-tw.json');
 
+const placeholderRegex = /\{([^{}]+)\}/g;
+
 export class ParameterizedString<T extends {}> {
     constructor(private _formatString: string) {}
 
     format(params: T): string {
-        let str = this._formatString;
-        Object.keys(params).forEach((key) => {
-            const value = (params as any)[key].toString();
-            str = str.replace(new RegExp(`{${key}}`, 'g'), () => value);
-        });
-        return str;
+        const paramMap = params as Record<string, { toString(): string }>;
+        return this._formatString.replace(placeholderRegex, (match, key: string) =>
+            Object.prototype.hasOwnProperty.call(paramMap, key) ? paramMap[key].toString() : match
+        );
     }
 
     getFormatString() {

@@ -1384,14 +1384,13 @@ export function createTypeEvaluator(
             addExpectedTypeCacheEntry(node, inferenceContext.expectedType);
 
             if (!typeResult.isIncomplete && !typeResult.expectedTypeDiagAddendum) {
-                const diag = new DiagnosticAddendum();
-
                 // Make sure the resulting type is assignable to the expected type.
+                // Defer DiagnosticAddendum creation/formatting to the failure path.
                 if (
                     !assignType(
                         inferenceContext.expectedType,
                         typeResult.type,
-                        diag,
+                        /* diag */ undefined,
                         /* constraints */ undefined,
                         AssignTypeFlags.Default
                     )
@@ -1400,8 +1399,21 @@ export function createTypeEvaluator(
                     // type result because the (non-error) version may already
                     // be cached.
                     typeResult = { ...typeResult, typeErrors: true };
-                    typeResult.expectedTypeDiagAddendum = diag;
-                    diag.addTextRange(node);
+
+                    // Skip formatting diagnostic addenda during speculative evaluation
+                    // (e.g. overload matching), since speculative diagnostics are discarded.
+                    if (!isSpeculativeModeInUse(node)) {
+                        const diag = new DiagnosticAddendum();
+                        assignType(
+                            inferenceContext.expectedType,
+                            typeResult.type,
+                            diag,
+                            /* constraints */ undefined,
+                            AssignTypeFlags.Default
+                        );
+                        typeResult.expectedTypeDiagAddendum = diag;
+                        diag.addTextRange(node);
+                    }
                 }
             }
         }
@@ -10751,8 +10763,6 @@ export function createTypeEvaluator(
 
         const condition = argType.props?.condition;
 
-        let diag = options?.skipReportError ? undefined : new DiagnosticAddendum();
-
         if (isParamSpec(argParam.paramType)) {
             // Handle the case where we're assigning a *args or **kwargs argument
             // to a *P.args or **P.kwargs parameter.
@@ -10777,7 +10787,7 @@ export function createTypeEvaluator(
             assignTypeFlags |= AssignTypeFlags.ArgAssignmentFirstPass;
         }
 
-        if (!assignType(argParam.paramType, argType, diag?.createAddendum(), constraints, assignTypeFlags)) {
+        if (!assignType(argParam.paramType, argType, /* diag */ undefined, constraints, assignTypeFlags)) {
             if (!options?.skipReportError) {
                 // Mismatching parameter types are common in untyped code; don't bother spending time
                 // printing types if the diagnostic is disabled.
@@ -10787,6 +10797,23 @@ export function createTypeEvaluator(
                     !canSkipDiagnosticForNode(argParam.errorNode) &&
                     !isTypeIncomplete
                 ) {
+                    let diag: DiagnosticAddendum;
+                    if (expectedTypeDiag) {
+                        // If we have an expected type diagnostic addendum, use that
+                        // instead of the local diagnostic addendum because it will
+                        // be more informative.
+                        diag = expectedTypeDiag;
+                    } else {
+                        diag = new DiagnosticAddendum();
+                        assignType(
+                            argParam.paramType,
+                            argType,
+                            diag.createAddendum(),
+                            constraints.clone(),
+                            assignTypeFlags
+                        );
+                    }
+
                     const argTypeText = printType(argType);
                     const paramTypeText = printType(argParam.paramType);
 
@@ -10821,18 +10848,11 @@ export function createTypeEvaluator(
                         }
                     }
 
-                    // If we have an expected type diagnostic addendum, use that
-                    // instead of the local diagnostic addendum because it will
-                    // be more informative.
-                    if (expectedTypeDiag) {
-                        diag = expectedTypeDiag;
-                    }
-
                     addDiagnostic(
                         DiagnosticRule.reportArgumentType,
-                        message + diag?.getString(),
+                        message + diag.getString(),
                         argParam.errorNode,
-                        diag?.getEffectiveTextRange() ?? argParam.errorNode
+                        diag.getEffectiveTextRange() ?? argParam.errorNode
                     );
                 }
             }

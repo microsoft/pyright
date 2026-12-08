@@ -931,8 +931,8 @@ export function createTypeCompatibility(context: Context) {
         }
 
         // For union destinations, we just need to match one of the types.
-        const diagAddendum = diag ? new DiagnosticAddendum() : undefined;
-
+        // Defer creating and populating diagnostic addenda until all subtypes fail
+        // so successful union matches avoid formatting discarded diagnostics.
         let foundMatch = false;
 
         // We special-case "None" so we can handle Optional[T]
@@ -953,12 +953,12 @@ export function createTypeCompatibility(context: Context) {
             // If the srcType is a literal, try to use the fast-path lookup
             // in case the destType is a union with hundreds of literals.
             return true;
-        } else if (!requiresSpecialization(destType) || (!constraints && !diag)) {
+        } else if (!requiresSpecialization(destType) || !constraints) {
             // Does the union contain any type variables that need to be solved?
-            // If not (or if there is no constraint tracker to populate and no diagnostic
-            // ordering to preserve), we can stop at the first matching subtype.
+            // If not (or if there is no constraint tracker to populate),
+            // we can stop at the first matching subtype.
             for (const subtype of destType.priv.subtypes) {
-                if (assignType(subtype, srcType, diagAddendum?.createAddendum(), constraints, flags, recursionCount)) {
+                if (assignType(subtype, srcType, /* diag */ undefined, constraints, flags, recursionCount)) {
                     foundMatch = true;
                     break;
                 }
@@ -981,16 +981,7 @@ export function createTypeCompatibility(context: Context) {
                     // Make a temporary clone of the constraints. We don't want to modify
                     // the original constraints until we find the "optimal" typeVar mapping.
                     const constraintsClone = constraints?.clone();
-                    if (
-                        assignType(
-                            subtype,
-                            srcType,
-                            diagAddendum?.createAddendum(),
-                            constraintsClone,
-                            flags,
-                            recursionCount
-                        )
-                    ) {
+                    if (assignType(subtype, srcType, /* diag */ undefined, constraintsClone, flags, recursionCount)) {
                         foundMatch = true;
                         if (constraintsClone) {
                             // Ask the constraints to compute a "score" for the current
@@ -1045,7 +1036,7 @@ export function createTypeCompatibility(context: Context) {
                 foundMatch = assignType(
                     destType,
                     makeTopLevelTypeVarsConcrete(srcType),
-                    diagAddendum?.createAddendum(),
+                    /* diag */ undefined,
                     constraints,
                     flags,
                     recursionCount
@@ -1054,7 +1045,47 @@ export function createTypeCompatibility(context: Context) {
         }
 
         if (!foundMatch) {
-            if (diag && diagAddendum) {
+            if (diag) {
+                const diagAddendum = new DiagnosticAddendum();
+                if (!requiresSpecialization(destType)) {
+                    for (const subtype of destType.priv.subtypes) {
+                        assignType(
+                            subtype,
+                            srcType,
+                            diagAddendum.createAddendum(),
+                            constraints?.clone(),
+                            flags,
+                            recursionCount
+                        );
+                    }
+                } else {
+                    doForEachSubtype(
+                        destType,
+                        (subtype) => {
+                            assignType(
+                                subtype,
+                                srcType,
+                                diagAddendum.createAddendum(),
+                                constraints?.clone(),
+                                flags,
+                                recursionCount
+                            );
+                        },
+                        /* sortSubtypes */ true
+                    );
+                }
+
+                if (isTypeVar(srcType) && TypeVarType.hasConstraints(srcType)) {
+                    assignType(
+                        destType,
+                        makeTopLevelTypeVarsConcrete(srcType),
+                        diagAddendum.createAddendum(),
+                        constraints?.clone(),
+                        flags,
+                        recursionCount
+                    );
+                }
+
                 diag.addMessage(LocAddendum.typeAssignmentMismatch().format(printSrcDestTypes(srcType, destType)));
                 diag.addAddendum(diagAddendum);
             }
