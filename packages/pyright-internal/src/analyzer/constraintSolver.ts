@@ -45,6 +45,7 @@ import {
     TypeVarKind,
     TypeVarScopeId,
     TypeVarType,
+    UnionType,
     Variance,
 } from './types';
 import {
@@ -790,14 +791,14 @@ function assignUnconstrainedTypeVar(
             // solution, so report the assignment as a failure rather than
             // letting the analyzer hang. See microsoft/pyright#11413.
             //
-            // Top-level union members that are exactly `destType` (e.g.
-            // `T := T | int` arising from protocol matching against `T | int`)
-            // are not considered cyclic; existing logic can remove the
-            // redundant member.
-            if (
-                (constraints || (flags & AssignTypeFlags.RejectCyclicLowerBound) !== 0) &&
-                typeVarOccursIn(destType, adjSrcType)
-            ) {
+            // A union member that is exactly `destType` can normally be
+            // removed when constraints are solved. If another member of the
+            // same union nests `destType`, however, repeated constraint
+            // application expands the nested member indefinitely.
+            const rejectCyclicLowerBound =
+                ((flags & AssignTypeFlags.RejectCyclicLowerBound) !== 0 && typeVarOccursIn(destType, adjSrcType)) ||
+                (constraints && typeVarOccursInExpandingUnion(destType, adjSrcType));
+            if (rejectCyclicLowerBound) {
                 diag?.addMessage(
                     LocAddendum.typeAssignmentMismatch().format(evaluator.printSrcDestTypes(adjSrcType, destType))
                 );
@@ -1385,6 +1386,33 @@ function typeVarOccursIn(typeVar: TypeVarType, type: Type): boolean {
     }
 
     const walker = new TypeVarOccursWalker(typeVar);
+    walker.walk(type);
+    return walker.found;
+}
+
+class ExpandingUnionTypeVarWalker extends TypeWalker {
+    found = false;
+
+    constructor(private _typeVar: TypeVarType) {
+        super();
+    }
+
+    override visitUnion(type: UnionType): void {
+        const hasTopLevelTypeVar = type.priv.subtypes.some(
+            (subtype) => isTypeVar(subtype) && isSameTypeVar(subtype, this._typeVar)
+        );
+        if (hasTopLevelTypeVar && type.priv.subtypes.some((subtype) => typeVarOccursIn(this._typeVar, subtype))) {
+            this.found = true;
+            this.cancelWalk();
+            return;
+        }
+
+        super.visitUnion(type);
+    }
+}
+
+function typeVarOccursInExpandingUnion(typeVar: TypeVarType, type: Type): boolean {
+    const walker = new ExpandingUnionTypeVarWalker(typeVar);
     walker.walk(type);
     return walker.found;
 }
