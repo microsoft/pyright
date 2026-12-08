@@ -3078,3 +3078,34 @@ test.each([false, true])(
         }
     }
 );
+
+test.each([false, true])(
+    'Program.dispose releases evaluator caches and controller references, experimentalOverloadResults=%s',
+    (enabled) => {
+        const harness = create(readerFixture, enabled ? undefined : false);
+        try {
+            harness.analyze();
+            const evaluator = harness.program.evaluator!;
+            assert.ok(evaluator.getTypeCacheEntryCount() > 0);
+            if (enabled) {
+                assert.ok(harness.program.experimentalOverloadResultController);
+            }
+
+            harness.dispose();
+
+            assert.strictEqual(harness.program.experimentalOverloadResultController, undefined);
+            assert.strictEqual(evaluator.getTypeCacheEntryCount(), 0);
+            if (enabled) {
+                assert.throws(
+                    () => evaluator.getTypeResult(harness.name('ret', 'invalid_expected_type')),
+                    /Retired overload-result controller/
+                );
+            }
+
+            // Disposing a second time must remain a safe no-op.
+            harness.dispose();
+        } finally {
+            harness.dispose();
+        }
+    }
+);

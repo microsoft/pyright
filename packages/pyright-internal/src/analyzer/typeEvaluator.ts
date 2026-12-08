@@ -641,6 +641,10 @@ export function createTypeEvaluator(
         exceptionTargetSymbolCache = new Map<number, boolean>();
         expectedTypeCache = new Map<number, ExpectedTypeCacheEntry>();
         asymmetricAccessorAssignmentCache = new Set<number>();
+        deferredClassCompletions = [];
+        prefetched = undefined;
+        codeFlowEngine.clearCache();
+        speculativeTypeTracker.clearCache();
     }
 
     function readTypeCacheEntry(node: ParseNode) {
