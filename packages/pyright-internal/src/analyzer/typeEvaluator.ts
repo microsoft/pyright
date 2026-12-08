@@ -180,6 +180,8 @@ import {
     addContextualTypeCacheEntry,
     contextualTypeCacheEntryMatches,
     findContextualTypeCacheEntry,
+    NodeIdCache,
+    NodeIdMap,
     SpeculativeModeOptions,
     SpeculativeTypeTracker,
     useNodeCacheIsolation,
@@ -554,7 +556,7 @@ export function createTypeEvaluator(
 
     let functionRecursionMap = new Map<number, FunctionRecursionInfo[]>();
     let codeFlowAnalyzerCache = new Map<number, CodeFlowAnalyzerCacheEntry[]>();
-    let typeCache = new Map<number, TypeCacheEntry>();
+    let typeCache = new NodeIdCache<TypeCacheEntry>();
     let contextualLambdaTypeCache: ContextualLambdaTypeCache | undefined;
     let typeFormTypeCache = new Map<number, TypeFormTypeCacheEntry[]>();
     let effectiveTypeCache = new Map<number, Map<string, EffectiveTypeResult>>();
@@ -635,7 +637,7 @@ export function createTypeEvaluator(
         operationController?.dispose?.();
         functionRecursionMap = new Map<number, FunctionRecursionInfo[]>();
         codeFlowAnalyzerCache = new Map<number, CodeFlowAnalyzerCacheEntry[]>();
-        typeCache = new Map<number, TypeCacheEntry>();
+        typeCache = new NodeIdCache<TypeCacheEntry>();
         typeFormTypeCache = new Map<number, TypeFormTypeCacheEntry[]>();
         effectiveTypeCache = new Map<number, Map<string, EffectiveTypeResult>>();
         exceptionTargetSymbolCache = new Map<number, boolean>();
@@ -778,7 +780,7 @@ export function createTypeEvaluator(
 
         // Should we use a temporary cache associated with a contextual
         // analysis of a function, contextualized based on call-site argument types?
-        const typeCacheToUse =
+        const typeCacheToUse: NodeIdMap<TypeCacheEntry> =
             returnTypeInferenceTypeCache && isNodeInReturnTypeInferenceContext(node)
                 ? returnTypeInferenceTypeCache
                 : typeCache;
@@ -5177,20 +5179,18 @@ export function createTypeEvaluator(
             accessMethodName = '__delete__';
         }
 
-        const subDiag = diag ? new DiagnosticAddendum() : undefined;
-
         const methodTypeResult = getTypeOfBoundMember(
             errorNode,
             concreteMemberType,
             accessMethodName,
             /* usage */ undefined,
-            subDiag,
+            /* diag */ undefined,
             MemberAccessFlags.SkipInstanceMembers | MemberAccessFlags.SkipAttributeAccessOverride
         );
 
         const deferredMethodType =
             usage.method === 'get'
-                ? getDescriptorGetMethodWithDeferredSelfSpecialization(concreteMemberType, subDiag)
+                ? getDescriptorGetMethodWithDeferredSelfSpecialization(concreteMemberType, /* diag */ undefined)
                 : undefined;
 
         if ((!methodTypeResult || methodTypeResult.typeErrors) && !deferredMethodType) {
@@ -5211,13 +5211,6 @@ export function createTypeEvaluator(
 
         const methodClassType = methodTypeResult?.classType ?? concreteMemberType;
         let methodType = deferredMethodType ?? methodTypeResult!.type;
-
-        if (!methodClassType) {
-            if (diag && subDiag) {
-                diag.addAddendum(subDiag);
-            }
-            return { type: UnknownType.create(), typeErrors: true };
-        }
 
         if (!isFunctionOrOverloaded(methodType)) {
             if (isAnyOrUnknown(methodType)) {
