@@ -624,7 +624,9 @@ function assignBoundTypeVar(
     // Emit an error unless this is a synthesized type variable used
     // for pseudo-generic classes.
     if (!destType.shared.isSynthesized || TypeVarType.isSelf(destType)) {
-        diag?.addMessage(LocAddendum.typeAssignmentMismatch().format(evaluator.printSrcDestTypes(srcType, destType)));
+        diag?.addMessage(() =>
+            LocAddendum.typeAssignmentMismatch().format(evaluator.printSrcDestTypes(srcType, destType))
+        );
     }
 
     return false;
@@ -676,7 +678,7 @@ function assignUnconstrainedTypeVar(
             if (isEffectivelyInstantiable(concreteAdjSrcType)) {
                 adjSrcType = convertToInstance(concreteAdjSrcType);
             } else {
-                diag?.addMessage(
+                diag?.addMessage(() =>
                     LocAddendum.typeAssignmentMismatch().format(evaluator.printSrcDestTypes(srcType, destType))
                 );
                 return false;
@@ -687,7 +689,7 @@ function assignUnconstrainedTypeVar(
         TypeBase.isInstantiable(srcType) &&
         isTypeSame(convertToInstance(srcType), destType)
     ) {
-        diag?.addMessage(
+        diag?.addMessage(() =>
             LocAddendum.typeAssignmentMismatch().format(evaluator.printSrcDestTypes(adjSrcType, destType))
         );
         return false;
@@ -739,10 +741,9 @@ function assignUnconstrainedTypeVar(
                 )
             ) {
                 if (diag && diagAddendum) {
-                    diag.addMessage(
-                        LocAddendum.typeAssignmentMismatch().format(
-                            evaluator.printSrcDestTypes(curUpperBound, adjSrcType)
-                        )
+                    const upper = curUpperBound;
+                    diag.addMessage(() =>
+                        LocAddendum.typeAssignmentMismatch().format(evaluator.printSrcDestTypes(upper, adjSrcType))
                     );
                     diag.addAddendum(diagAddendum);
                 }
@@ -763,10 +764,10 @@ function assignUnconstrainedTypeVar(
                 )
             ) {
                 if (diag && diagAddendum) {
-                    diag.addMessage(
-                        LocAddendum.typeAssignmentMismatch().format(
-                            evaluator.printSrcDestTypes(curLowerBound, newUpperBound!)
-                        )
+                    const lower = curLowerBound;
+                    const upper = newUpperBound!;
+                    diag.addMessage(() =>
+                        LocAddendum.typeAssignmentMismatch().format(evaluator.printSrcDestTypes(lower, upper))
                     );
                     diag.addAddendum(diagAddendum);
                 }
@@ -793,7 +794,7 @@ function assignUnconstrainedTypeVar(
                 (constraints || (flags & AssignTypeFlags.RejectCyclicLowerBound) !== 0) &&
                 typeVarOccursIn(destType, adjSrcType)
             ) {
-                diag?.addMessage(
+                diag?.addMessage(() =>
                     LocAddendum.typeAssignmentMismatch().format(evaluator.printSrcDestTypes(adjSrcType, destType))
                 );
                 return false;
@@ -873,10 +874,9 @@ function assignUnconstrainedTypeVar(
                         recursionCount
                     );
                     if (!widenedType) {
-                        diag?.addMessage(
-                            LocAddendum.typeAssignmentMismatch().format(
-                                evaluator.printSrcDestTypes(curLowerBound, adjSrcType)
-                            )
+                        const lower = curLowerBound;
+                        diag?.addMessage(() =>
+                            LocAddendum.typeAssignmentMismatch().format(evaluator.printSrcDestTypes(lower, adjSrcType))
                         );
                         return false;
                     }
@@ -935,10 +935,9 @@ function assignUnconstrainedTypeVar(
                 )
             ) {
                 if (diag && diagAddendum) {
-                    diag.addMessage(
-                        LocAddendum.typeAssignmentMismatch().format(
-                            evaluator.printSrcDestTypes(newLowerBound, adjSrcType)
-                        )
+                    const lower = newLowerBound;
+                    diag.addMessage(() =>
+                        LocAddendum.typeAssignmentMismatch().format(evaluator.printSrcDestTypes(lower, adjSrcType))
                     );
                 }
                 return false;
@@ -959,10 +958,10 @@ function assignUnconstrainedTypeVar(
                     )
                 ) {
                     if (diag && diagAddendum) {
-                        diag.addMessage(
-                            LocAddendum.typeAssignmentMismatch().format(
-                                evaluator.printSrcDestTypes(newLowerBound, curUpperBound)
-                            )
+                        const lower = newLowerBound;
+                        const upper = curUpperBound;
+                        diag.addMessage(() =>
+                            LocAddendum.typeAssignmentMismatch().format(evaluator.printSrcDestTypes(lower, upper))
                         );
                     }
                     return false;

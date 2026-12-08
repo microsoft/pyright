@@ -17742,7 +17742,7 @@ export function createTypeEvaluator(
                         if (destTypeParam) {
                             const childDiag = diag.createAddendum();
 
-                            childDiag.addMessage(
+                            childDiag.addMessage(() =>
                                 errorSource().format({
                                     name: TypeVarType.getReadableName(destTypeParam),
                                     ...printSrcDestTypes(srcTypeArg, destTypeArg),
@@ -18086,7 +18086,9 @@ export function createTypeEvaluator(
                 }
 
                 if (!isUnion(destType)) {
-                    diag?.addMessage(LocAddendum.typeAssignmentMismatch().format(printSrcDestTypes(srcType, destType)));
+                    diag?.addMessage(() =>
+                        LocAddendum.typeAssignmentMismatch().format(printSrcDestTypes(srcType, destType))
+                    );
                     return false;
                 }
             }
@@ -18115,7 +18117,9 @@ export function createTypeEvaluator(
                     return true;
                 }
 
-                diag?.addMessage(LocAddendum.typeAssignmentMismatch().format(printSrcDestTypes(srcType, destType)));
+                diag?.addMessage(() =>
+                    LocAddendum.typeAssignmentMismatch().format(printSrcDestTypes(srcType, destType))
+                );
                 return false;
             }
 
@@ -18185,7 +18189,9 @@ export function createTypeEvaluator(
                     return true;
                 }
 
-                diag?.addMessage(LocAddendum.typeAssignmentMismatch().format(printSrcDestTypes(srcType, destType)));
+                diag?.addMessage(() =>
+                    LocAddendum.typeAssignmentMismatch().format(printSrcDestTypes(srcType, destType))
+                );
                 return false;
             }
         }
@@ -18201,7 +18207,7 @@ export function createTypeEvaluator(
                         isInstantiableClass(srcType) &&
                         !srcType.priv.includeSubclasses
                     ) {
-                        diag?.addMessage(
+                        diag?.addMessage(() =>
                             LocAddendum.protocolSourceIsNotConcrete().format({
                                 sourceType: printType(convertToInstance(srcType)),
                                 destType: printType(destType),
@@ -18236,7 +18242,9 @@ export function createTypeEvaluator(
                     return true;
                 }
 
-                diag?.addMessage(LocAddendum.typeAssignmentMismatch().format(printSrcDestTypes(srcType, destType)));
+                diag?.addMessage(() =>
+                    LocAddendum.typeAssignmentMismatch().format(printSrcDestTypes(srcType, destType))
+                );
                 return false;
             }
         }
@@ -18629,7 +18637,7 @@ export function createTypeEvaluator(
             return false;
         }
 
-        diag?.addMessage(LocAddendum.typeAssignmentMismatch().format(printSrcDestTypes(srcType, destType)));
+        diag?.addMessage(() => LocAddendum.typeAssignmentMismatch().format(printSrcDestTypes(srcType, destType)));
 
         return false;
     }

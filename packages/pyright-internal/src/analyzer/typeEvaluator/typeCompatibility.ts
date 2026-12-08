@@ -319,7 +319,7 @@ export function createTypeCompatibility(context: Context) {
                     recursionCount
                 )
             ) {
-                diag?.addMessage(
+                diag?.addMessage(() =>
                     LocAddendum.protocolIncompatible().format({
                         sourceType: printType(convertToInstance(srcType)),
                         destType: printType(convertToInstance(destType)),
@@ -359,30 +359,30 @@ export function createTypeCompatibility(context: Context) {
         }
 
         if (diag) {
-            const destErrorType = reportErrorsUsingObjType ? ClassType.cloneAsInstance(destType) : destType;
-            const srcErrorType = reportErrorsUsingObjType ? ClassType.cloneAsInstance(srcType) : srcType;
+            diag.addMessage(() => {
+                const destErrorType = reportErrorsUsingObjType ? ClassType.cloneAsInstance(destType) : destType;
+                const srcErrorType = reportErrorsUsingObjType ? ClassType.cloneAsInstance(srcType) : srcType;
 
-            let destErrorTypeText = printType(destErrorType);
-            let srcErrorTypeText = printType(srcErrorType);
+                let destErrorTypeText = printType(destErrorType);
+                let srcErrorTypeText = printType(srcErrorType);
 
-            // If the text is the same, use the fully-qualified name rather than the short name.
-            if (destErrorTypeText === srcErrorTypeText && destType.shared.fullName && srcType.shared.fullName) {
-                destErrorTypeText = destType.shared.fullName;
-                srcErrorTypeText = srcType.shared.fullName;
-            }
+                // If the text is the same, use the fully-qualified name rather than the short name.
+                if (destErrorTypeText === srcErrorTypeText && destType.shared.fullName && srcType.shared.fullName) {
+                    destErrorTypeText = destType.shared.fullName;
+                    srcErrorTypeText = srcType.shared.fullName;
+                }
 
-            diag?.addMessage(
-                LocAddendum.typeIncompatible().format({
+                return LocAddendum.typeIncompatible().format({
                     sourceType: srcErrorTypeText,
                     destType: destErrorTypeText,
-                })
-            );
+                });
+            });
 
             // Tell the user about the disableBytesTypePromotions if that is involved.
             if (ClassType.isBuiltIn(destType, 'bytes')) {
                 const promotions = typePromotions.get(destType.shared.fullName);
                 if (promotions && promotions.some((name) => name === srcType.shared.fullName)) {
-                    diag?.addMessage(LocAddendum.bytesTypePromotions());
+                    diag.addMessage(LocAddendum.bytesTypePromotions());
                 }
             }
         }
@@ -865,7 +865,7 @@ export function createTypeCompatibility(context: Context) {
                 return true;
             }
 
-            diag?.addMessage(LocAddendum.typeAssignmentMismatch().format(printSrcDestTypes(srcType, destType)));
+            diag?.addMessage(() => LocAddendum.typeAssignmentMismatch().format(printSrcDestTypes(srcType, destType)));
             return false;
         }
 
@@ -923,7 +923,9 @@ export function createTypeCompatibility(context: Context) {
             });
 
             if (isIncompatible) {
-                diag?.addMessage(LocAddendum.typeAssignmentMismatch().format(printSrcDestTypes(srcType, destType)));
+                diag?.addMessage(() =>
+                    LocAddendum.typeAssignmentMismatch().format(printSrcDestTypes(srcType, destType))
+                );
                 return false;
             }
 
@@ -1086,7 +1088,9 @@ export function createTypeCompatibility(context: Context) {
                     );
                 }
 
-                diag.addMessage(LocAddendum.typeAssignmentMismatch().format(printSrcDestTypes(srcType, destType)));
+                diag.addMessage(() =>
+                    LocAddendum.typeAssignmentMismatch().format(printSrcDestTypes(srcType, destType))
+                );
                 diag.addAddendum(diagAddendum);
             }
             return false;
