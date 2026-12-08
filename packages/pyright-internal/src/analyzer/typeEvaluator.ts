@@ -3357,6 +3357,18 @@ export function createTypeEvaluator(
                 );
 
                 type = UnknownType.create();
+
+                // Typeshed removed the "ellipsis" pseudo-type from builtins
+                // (python/typeshed#15712), but older third-party stubs (e.g. NumPy < 2.2)
+                // still refer to it. Recover by treating it as "types.EllipsisType" in
+                // stubs so these annotations don't silently degrade to Unknown. This can
+                // be removed once stubs that use "ellipsis" are no longer in common use.
+                if (name === 'ellipsis' && fileInfo.isStubFile) {
+                    const ellipsisType = getBuiltInType(node, 'EllipsisType');
+                    if (isInstantiableClass(ellipsisType)) {
+                        type = ellipsisType;
+                    }
+                }
             }
         }
 
@@ -19207,6 +19219,7 @@ export function createTypeEvaluator(
     const returnTypeInference = createReturnTypeInference({
         codeFlowEngine,
         convertSpecialFormToRuntimeValue,
+        getTupleClassType,
         getTypeOfExpression,
         getTypeOfFunction,
         inferFunctionReturnType,
