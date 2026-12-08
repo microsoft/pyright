@@ -23,6 +23,7 @@ import {
     isTypeSame,
     isTypeVarTuple,
     isUnpackedClass,
+    ParamSpecType,
     Type,
     TypeVarType,
 } from './types';
@@ -72,7 +73,7 @@ export interface ParamListDetails {
     hasUnpackedTypeVarTuple: boolean;
     hasUnpackedTypedDict: boolean;
     unpackedKwargsTypedDictType?: ClassType;
-    paramSpec?: TypeVarType;
+    paramSpec?: ParamSpecType;
 }
 
 export interface ParamListDetailsOptions {
@@ -97,13 +98,20 @@ export function getParamListDetails(type: FunctionType, options?: ParamListDetai
         hasUnpackedTypedDict: false,
     };
 
-    let positionOnlyIndex = type.shared.parameters.findIndex((p) => isPositionOnlySeparator(p));
+    let positionOnlyIndex = -1;
+    const sharedParams = type.shared.parameters;
+    for (let i = 0; i < sharedParams.length; i++) {
+        if (isPositionOnlySeparator(sharedParams[i])) {
+            positionOnlyIndex = i;
+            break;
+        }
+    }
 
     // Handle the old (pre Python 3.8) way of specifying positional-only
     // parameters by naming them with "__".
     if (positionOnlyIndex < 0) {
-        for (let i = 0; i < type.shared.parameters.length; i++) {
-            const p = type.shared.parameters[i];
+        for (let i = 0; i < sharedParams.length; i++) {
+            const p = sharedParams[i];
             if (p.category !== ParamCategory.Simple) {
                 break;
             }
@@ -431,10 +439,14 @@ export class ParamAssignmentTracker {
     params: ParamAssignmentInfo[];
 
     constructor(paramInfos: VirtualParamDetails[]) {
-        this.params = paramInfos.map((p) => {
+        const len = paramInfos.length;
+        const params = new Array<ParamAssignmentInfo>(len);
+        for (let i = 0; i < len; i++) {
+            const p = paramInfos[i];
             const argsNeeded = !!p.defaultType || p.param.category !== ParamCategory.Simple ? 0 : 1;
-            return { paramDetails: p, argsNeeded, argsReceived: 0 };
-        });
+            params[i] = { paramDetails: p, argsNeeded, argsReceived: 0 };
+        }
+        this.params = params;
     }
 
     // Add a virtual keyword parameter for a keyword argument that
@@ -450,22 +462,35 @@ export class ParamAssignmentTracker {
     }
 
     lookupName(name: string): ParamAssignmentInfo | undefined {
-        return this.params.find((p) => {
+        const params = this.params;
+        for (let i = 0; i < params.length; i++) {
+            const p = params[i];
             // Don't return positional parameters because their names are irrelevant.
             const kind = p.paramDetails.kind;
             if (kind === ParamKind.Positional || kind === ParamKind.ExpandedArgs) {
-                return false;
+                continue;
             }
 
             const effectiveName = p.keywordName ?? p.paramDetails.param.name;
-            return effectiveName === name;
-        });
+            if (effectiveName === name) {
+                return p;
+            }
+        }
+        return undefined;
     }
 
     lookupDetails(paramInfo: VirtualParamDetails): ParamAssignmentInfo {
-        const info = this.params.find((p) => p.paramDetails === paramInfo);
-        assert(info !== undefined);
-        return info;
+        const params = this.params;
+        if (paramInfo.index < params.length && params[paramInfo.index].paramDetails === paramInfo) {
+            return params[paramInfo.index];
+        }
+        for (let i = 0; i < params.length; i++) {
+            if (params[i].paramDetails === paramInfo) {
+                return params[i];
+            }
+        }
+        assert(false);
+        return params[0];
     }
 
     markArgReceived(paramInfo: VirtualParamDetails) {
@@ -477,17 +502,19 @@ export class ParamAssignmentTracker {
     // required number of arguments.
     getUnassignedParams(): string[] {
         const unassignedParams: string[] = [];
-        this.params.forEach((p) => {
+        const params = this.params;
+        for (let i = 0; i < params.length; i++) {
+            const p = params[i];
             if (!p.paramDetails.param.name) {
-                return;
+                continue;
             }
 
             if (p.argsReceived >= p.argsNeeded) {
-                return;
+                continue;
             }
 
             unassignedParams.push(p.paramDetails.param.name);
-        });
+        }
 
         return unassignedParams;
     }

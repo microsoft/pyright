@@ -1380,11 +1380,15 @@ export namespace ClassType {
 
         if (className !== undefined) {
             const sharedName = classType.shared.name;
+            if (typeof className === 'string') {
+                return (
+                    className === sharedName ||
+                    className === classType.shared.fullName ||
+                    className === classType.priv.aliasName
+                );
+            }
             const sharedFullName = classType.shared.fullName;
             const aliasName = classType.priv.aliasName;
-            if (typeof className === 'string') {
-                return className === sharedName || className === sharedFullName || className === aliasName;
-            }
             for (let i = 0; i < className.length; i++) {
                 const name = className[i];
                 if (name === sharedName || name === sharedFullName || name === aliasName) {
@@ -1649,11 +1653,11 @@ export namespace ClassType {
         // Compare most of the details fields. We intentionally skip the isAbstractClass
         // flag because it gets set dynamically.
         if (
-            class1Details.fullName !== class2Details.fullName ||
-            class1Details.flags !== class2Details.flags ||
             class1Details.typeSourceId !== class2Details.typeSourceId ||
+            class1Details.flags !== class2Details.flags ||
             class1Details.baseClasses.length !== class2Details.baseClasses.length ||
-            class1Details.typeParams.length !== class2Details.typeParams.length
+            class1Details.typeParams.length !== class2Details.typeParams.length ||
+            class1Details.fullName !== class2Details.fullName
         ) {
             return false;
         }
@@ -3807,7 +3811,10 @@ export function isTypeSame(
                 }
             }
 
-            if (!ClassType.isLiteralValueSame(type1, classType2)) {
+            if (
+                type1.priv.literalValue !== classType2.priv.literalValue &&
+                !ClassType.isLiteralValueSame(type1, classType2)
+            ) {
                 return false;
             }
 
@@ -3834,6 +3841,7 @@ export function isTypeSame(
 
             if (
                 !options.ignoreTypedDictNarrowEntries &&
+                type1.priv.typedDictNarrowedEntries !== classType2.priv.typedDictNarrowedEntries &&
                 !ClassType.isTypedDictNarrowedEntriesSame(type1, classType2, recursiveOptions, recursionCount)
             ) {
                 return false;

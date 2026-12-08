@@ -8821,6 +8821,8 @@ export function createTypeEvaluator(
     // function. This matching is done based on positions and keywords. Type evaluation and
     // validation is left to the caller.
     // This logic is based on PEP 3102: https://www.python.org/dev/peps/pep-3102/
+    const disallowExtraKwargsForTdOptions = { disallowExtraKwargsForTd: true };
+
     function matchArgsToParams(
         errorNode: ExpressionNode,
         argList: Arg[],
@@ -8830,8 +8832,8 @@ export function createTypeEvaluator(
         const overload = typeResult.type;
         const unexpandedArgList =
             isIntFlagBitwiseFunction(overload) && !overload.priv.strippedFirstParamType ? argList : undefined;
-        const paramDetails = getParamListDetails(overload, { disallowExtraKwargsForTd: true });
-        const paramSpec = FunctionType.getParamSpecFromArgsKwargs(overload);
+        const paramDetails = getParamListDetails(overload, disallowExtraKwargsForTdOptions);
+        const paramSpec = paramDetails.paramSpec;
 
         let argIndex = 0;
         let unpackedArgOfUnknownLength = false;
@@ -8860,12 +8862,20 @@ export function createTypeEvaluator(
         let hasParamSpecArgsKwargs = false;
 
         // Determine how many positional args are being passed before
-        // we see a keyword arg.
-        let positionalArgCount = argList.findIndex(
-            (arg) => arg.argCategory === ArgCategory.UnpackedDictionary || arg.name !== undefined
-        );
-        if (positionalArgCount < 0) {
-            positionalArgCount = argList.length;
+        // we see a keyword arg, and whether any unpacked list arg is present.
+        let positionalArgCount = argList.length;
+        let foundUnpackedListArg = false;
+        for (let i = 0; i < argList.length; i++) {
+            const arg = argList[i];
+            if (arg.argCategory === ArgCategory.UnpackedList) {
+                foundUnpackedListArg = true;
+            }
+            if (
+                positionalArgCount === argList.length &&
+                (arg.argCategory === ArgCategory.UnpackedDictionary || arg.name !== undefined)
+            ) {
+                positionalArgCount = i;
+            }
         }
 
         if (varArgListParamIndex !== undefined && varArgDictParamIndex !== undefined) {
@@ -8909,16 +8919,20 @@ export function createTypeEvaluator(
         // the keyword arguments may target one or more parameters that are positional.
         // In this case, we will limit the number of positional parameters so the
         // *args doesn't consume them all.
-        if (argList.some((arg) => arg.argCategory === ArgCategory.UnpackedList)) {
-            argList.forEach((arg) => {
+        if (foundUnpackedListArg) {
+            for (let i = 0; i < argList.length; i++) {
+                const arg = argList[i];
                 if (arg.name) {
-                    const keywordParamIndex = paramDetails.params.findIndex((paramInfo) => {
+                    const argName = arg.name.d.value;
+                    let keywordParamIndex = -1;
+                    for (let j = 0; j < paramDetails.params.length; j++) {
+                        const paramInfo = paramDetails.params[j];
                         assert(paramInfo, 'paramInfo entry is undefined fork kwargs check');
-                        return (
-                            paramInfo.param.name === arg.name!.d.value &&
-                            paramInfo.param.category === ParamCategory.Simple
-                        );
-                    });
+                        if (paramInfo.param.name === argName && paramInfo.param.category === ParamCategory.Simple) {
+                            keywordParamIndex = j;
+                            break;
+                        }
+                    }
 
                     // Is this a parameter that can be interpreted as either a keyword or a positional?
                     // If so, we'll treat it as a keyword parameter in this case because it's being
@@ -8929,7 +8943,7 @@ export function createTypeEvaluator(
                         }
                     }
                 }
-            });
+            }
         }
 
         // If we didn't see any special cases, then all parameters are positional.
@@ -8945,8 +8959,6 @@ export function createTypeEvaluator(
                 activeParam = param;
             }
         }
-
-        const foundUnpackedListArg = argList.find((arg) => arg.argCategory === ArgCategory.UnpackedList) !== undefined;
 
         // Map the positional args to parameters.
         let paramIndex = 0;
