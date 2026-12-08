@@ -72,7 +72,6 @@ import {
     transformExpectedType,
     transformPossibleRecursiveTypeAlias,
 } from './typeUtils';
-import { TypeWalker } from './typeWalker';
 
 // As we widen the lower bound of a type variable, we may end up with
 // many subtypes. For performance reasons, we need to cap this at some
@@ -645,9 +644,13 @@ function assignUnconstrainedTypeVar(
     const isInvariant = (flags & AssignTypeFlags.Invariant) !== 0;
     const isContravariant = (flags & AssignTypeFlags.Contravariant) !== 0 && !isInvariant;
 
-    // Preserve the caller's policy for cyclic lower bounds throughout
-    // recursive type argument comparisons.
-    const nestedFlags = flags & AssignTypeFlags.RejectCyclicLowerBound;
+    // The nested bound-consistency checks below pass no constraint tracker,
+    // but when one is present they are part of a solve rather than a
+    // standalone assignability test, so a cyclic lower bound must still be
+    // rejected by the occurs check.
+    const nestedFlags = constraints
+        ? AssignTypeFlags.RejectCyclicLowerBound
+        : flags & AssignTypeFlags.RejectCyclicLowerBound;
 
     // Handle the unconstrained (but possibly bound) case.
     const curEntry = constraints?.getMainConstraintSet().getTypeVar(destType);
@@ -790,20 +793,19 @@ function assignUnconstrainedTypeVar(
             // solution, so report the assignment as a failure rather than
             // letting the analyzer hang. See microsoft/pyright#11413.
             //
-            // A union member that is exactly `destType` can normally be
-            // removed when constraints are solved. If another member of the
-            // same union nests `destType`, however, repeated constraint
-            // application expands the nested member indefinitely.
-            const rejectCyclicLowerBound =
-                ((flags & AssignTypeFlags.RejectCyclicLowerBound) !== 0 && typeVarOccursIn(destType, adjSrcType)) ||
-                (constraints && typeVarOccursIn(destType, adjSrcType));
-            if (rejectCyclicLowerBound) {
+            // Top-level union members that are exactly `destType` (e.g.
+            // `T := T | int` arising from protocol matching against `T | int`)
+            // are *not* considered cyclic - the original `adjSrcType` is
+            // recorded as the lower bound and existing logic resolves it.
+            if (
+                (constraints || (flags & AssignTypeFlags.RejectCyclicLowerBound) !== 0) &&
+                typeVarOccursIn(destType, adjSrcType)
+            ) {
                 diag?.addMessage(
                     LocAddendum.typeAssignmentMismatch().format(evaluator.printSrcDestTypes(adjSrcType, destType))
                 );
                 return false;
             }
-
             newLowerBound = adjSrcType;
         } else if (isTypeSame(curLowerBound, adjSrcType, {}, recursionCount)) {
             // If this is an invariant context and there is currently no upper bound
@@ -1336,40 +1338,16 @@ function assignParamSpec(
     return isAssignable;
 }
 
-function isSameTypeVar(typeVar1: TypeVarType, typeVar2: TypeVarType, treatBoundTypeVarAsSame = false): boolean {
-    if (treatBoundTypeVarAsSame) {
-        typeVar1 = typeVar1.priv.freeTypeVar ?? typeVar1;
-        typeVar2 = typeVar2.priv.freeTypeVar ?? typeVar2;
-    }
-
-    return typeVar1.shared.name === typeVar2.shared.name && typeVar1.priv.scopeId === typeVar2.priv.scopeId;
-}
-
-class TypeVarOccursWalker extends TypeWalker {
-    found = false;
-
-    constructor(private _typeVar: TypeVarType, private _treatBoundTypeVarAsSame: boolean) {
-        super();
-    }
-
-    override visitTypeVar(type: TypeVarType): void {
-        if (isSameTypeVar(type, this._typeVar, this._treatBoundTypeVarAsSame)) {
-            this.found = true;
-            this.cancelWalk();
-        }
-    }
-}
-
 // Returns true if `typeVar` appears strictly inside `type` (i.e. nested
 // within another type, not as the top-level type itself or as a top-level
 // subtype of a union). Used as an occurs check to detect cyclic constraints
 // during widening. A bare top-level reference is fine (`T := T` is the
 // identity); a top-level union member can be subtracted before solving;
 // only a strictly nested reference (`T := F[T]`) has no finite solution.
-function typeVarOccursIn(typeVar: TypeVarType, type: Type, treatBoundTypeVarAsSame = false): boolean {
+function typeVarOccursIn(typeVar: TypeVarType, type: Type): boolean {
     // A bare top-level TypeVar reference is not a cycle. Compare by name +
     // scope id rather than identity since pyright sometimes clones TypeVars.
-    if (isTypeVar(type) && isSameTypeVar(type, typeVar, treatBoundTypeVarAsSame)) {
+    if (isTypeVar(type) && type.shared.name === typeVar.shared.name && type.priv.scopeId === typeVar.priv.scopeId) {
         return false;
     }
 
@@ -1377,37 +1355,20 @@ function typeVarOccursIn(typeVar: TypeVarType, type: Type, treatBoundTypeVarAsSa
     // count occurrences strictly inside other types.
     if (isUnion(type)) {
         for (const subtype of type.priv.subtypes) {
-            if (typeVarOccursIn(typeVar, subtype, treatBoundTypeVarAsSame)) {
+            if (typeVarOccursIn(typeVar, subtype)) {
                 return true;
             }
         }
         return false;
     }
 
-    const walker = new TypeVarOccursWalker(typeVar, treatBoundTypeVarAsSame);
-    walker.walk(type);
-    return walker.found;
-}
-
-class TypeVarCollector extends TypeWalker {
-    readonly typeVars: TypeVarType[] = [];
-
-    override visitTypeVar(type: TypeVarType): void {
-        if (!this.typeVars.some((typeVar) => isSameTypeVar(typeVar, type, /* treatBoundTypeVarAsSame */ true))) {
-            this.typeVars.push(type);
+    const tvars = getTypeVarArgsRecursive(type);
+    for (const tv of tvars) {
+        if (tv.shared.name === typeVar.shared.name && tv.priv.scopeId === typeVar.priv.scopeId) {
+            return true;
         }
     }
-}
-
-export function doesTypeVarBecomeNested(oldType: Type, newType: Type): boolean {
-    const walker = new TypeVarCollector();
-    walker.walk(oldType);
-
-    return walker.typeVars.some(
-        (typeVar) =>
-            !typeVarOccursIn(typeVar, oldType, /* treatBoundTypeVarAsSame */ true) &&
-            typeVarOccursIn(typeVar, newType, /* treatBoundTypeVarAsSame */ true)
-    );
+    return false;
 }
 
 // For normal TypeVars, the constraint solver can widen a type by combining
