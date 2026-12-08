@@ -82,6 +82,7 @@ export interface AnalyzerNodeInfo {
 export interface AnalyzerNodeInfoReader {
     get(node: ParseNode): AnalyzerNodeInfo | undefined;
     getFileInfo(node: ParseNode): AnalyzerFileInfo | undefined;
+    getFlowNode?(node: ParseNode): FlowNode | undefined;
 }
 
 interface AnalyzerNodeInfoReaderPropertyProvider {
@@ -107,28 +108,64 @@ export function getInfoReader(
 export interface AnalyzerNodeInfoWriter extends AnalyzerNodeInfoReader {
     getOrCreate(node: ParseNode): AnalyzerNodeInfo;
     setFileInfo(root: ModuleNode, fileInfo: AnalyzerFileInfo): void;
+    setFlowNode?(node: ParseNode, flowNode: FlowNode): void;
+}
+
+// Most parse nodes only attach a FlowNode. Storing FlowNode directly avoids
+// allocating an AnalyzerNodeInfo wrapper object per node; FlowNode always has
+// a numeric `flags` property whereas AnalyzerNodeInfo never does.
+type StoredNodeInfo = AnalyzerNodeInfo | FlowNode;
+
+function isFlowNode(entry: StoredNodeInfo): entry is FlowNode {
+    return (entry as FlowNode).flags !== undefined;
 }
 
 export class AnalyzerNodeInfoStore implements AnalyzerNodeInfoWriter {
-    private readonly _infoByTree = new WeakMap<object, Map<number, AnalyzerNodeInfo>>();
+    private readonly _infoByTree = new WeakMap<object, Map<number, StoredNodeInfo>>();
     private readonly _fileInfoByTree = new WeakMap<object, AnalyzerFileInfo>();
     private _lastInfoTree: object | undefined;
-    private _lastTreeInfo: Map<number, AnalyzerNodeInfo> | undefined;
+    private _lastTreeInfo: Map<number, StoredNodeInfo> | undefined;
     private _lastFileTree: object | undefined;
     private _lastFileInfo: AnalyzerFileInfo | undefined;
 
-    get(node: ParseNode): AnalyzerNodeInfo | undefined {
-        let treeInfo: Map<number, AnalyzerNodeInfo> | undefined;
-        if (node.a === this._lastInfoTree) {
-            treeInfo = this._lastTreeInfo;
-        } else {
-            treeInfo = this._infoByTree.get(node.a);
-            if (treeInfo !== undefined) {
-                this._lastInfoTree = node.a;
-                this._lastTreeInfo = treeInfo;
-            }
+    private _getTreeInfo(tree: object): Map<number, StoredNodeInfo> | undefined {
+        if (tree === this._lastInfoTree) {
+            return this._lastTreeInfo;
         }
-        return treeInfo?.get(node.id);
+        const treeInfo = this._infoByTree.get(tree);
+        if (treeInfo !== undefined) {
+            this._lastInfoTree = tree;
+            this._lastTreeInfo = treeInfo;
+        }
+        return treeInfo;
+    }
+
+    private _getOrCreateTreeInfo(tree: object): Map<number, StoredNodeInfo> {
+        if (tree === this._lastInfoTree && this._lastTreeInfo !== undefined) {
+            return this._lastTreeInfo;
+        }
+        let treeInfo = this._infoByTree.get(tree);
+        if (!treeInfo) {
+            treeInfo = new Map<number, StoredNodeInfo>();
+            this._infoByTree.set(tree, treeInfo);
+        }
+        this._lastInfoTree = tree;
+        this._lastTreeInfo = treeInfo;
+        return treeInfo;
+    }
+
+    get(node: ParseNode): AnalyzerNodeInfo | undefined {
+        const entry = this._getTreeInfo(node.a)?.get(node.id);
+        return entry && !isFlowNode(entry) ? entry : undefined;
+    }
+
+    getFlowNode(node: ParseNode): FlowNode | undefined {
+        const entry = this._getTreeInfo(node.a)?.get(node.id);
+        if (!entry) {
+            return undefined;
+        }
+
+        return isFlowNode(entry) ? entry : entry.flowNode;
     }
 
     getFileInfo(node: ParseNode): AnalyzerFileInfo | undefined {
@@ -144,25 +181,31 @@ export class AnalyzerNodeInfoStore implements AnalyzerNodeInfoWriter {
     }
 
     getOrCreate(node: ParseNode): AnalyzerNodeInfo {
-        let treeInfo: Map<number, AnalyzerNodeInfo> | undefined;
-        if (node.a === this._lastInfoTree) {
-            treeInfo = this._lastTreeInfo;
-        } else {
-            treeInfo = this._infoByTree.get(node.a);
-            if (!treeInfo) {
-                treeInfo = new Map<number, AnalyzerNodeInfo>();
-                this._infoByTree.set(node.a, treeInfo);
-            }
-            this._lastInfoTree = node.a;
-            this._lastTreeInfo = treeInfo;
+        const treeInfo = this._getOrCreateTreeInfo(node.a);
+        const existing = treeInfo.get(node.id);
+        if (!existing) {
+            const info: AnalyzerNodeInfo = {};
+            treeInfo.set(node.id, info);
+            return info;
         }
 
-        let info = treeInfo!.get(node.id);
-        if (!info) {
-            info = {};
-            treeInfo!.set(node.id, info);
+        if (isFlowNode(existing)) {
+            const info: AnalyzerNodeInfo = { flowNode: existing };
+            treeInfo.set(node.id, info);
+            return info;
         }
-        return info;
+
+        return existing;
+    }
+
+    setFlowNode(node: ParseNode, flowNode: FlowNode): void {
+        const treeInfo = this._getOrCreateTreeInfo(node.a);
+        const existing = treeInfo.get(node.id);
+        if (!existing || isFlowNode(existing)) {
+            treeInfo.set(node.id, flowNode);
+        } else {
+            existing.flowNode = flowNode;
+        }
     }
 
     setFileInfo(root: ModuleNode, fileInfo: AnalyzerFileInfo): void {
@@ -215,6 +258,14 @@ class AnalyzerNodeInfoBindingSessionImpl implements AnalyzerNodeInfoBindingSessi
         return this._context.get(node);
     }
 
+    getFlowNode(node: ParseNode): FlowNode | undefined {
+        if (node.a === this.root.a) {
+            return this._store.getFlowNode(node);
+        }
+
+        return this._context.getFlowNode(node);
+    }
+
     getFileInfo(node: ParseNode): AnalyzerFileInfo | undefined {
         if (node.a === this.root.a) {
             return this._store.getFileInfo(node);
@@ -226,6 +277,11 @@ class AnalyzerNodeInfoBindingSessionImpl implements AnalyzerNodeInfoBindingSessi
     getOrCreate(node: ParseNode): AnalyzerNodeInfo {
         this._verifyWritable(node);
         return this._store.getOrCreate(node);
+    }
+
+    setFlowNode(node: ParseNode, flowNode: FlowNode): void {
+        this._verifyWritable(node);
+        this._store.setFlowNode(node, flowNode);
     }
 
     setFileInfo(root: ModuleNode, fileInfo: AnalyzerFileInfo): void {
@@ -265,6 +321,7 @@ export class AnalyzerNodeInfoContextImpl implements AnalyzerNodeInfoContext {
     private readonly _currentLayerReader: AnalyzerNodeInfoReader = {
         get: (node) => this._getFromCurrentLayer(node),
         getFileInfo: (node) => this._getFileInfoFromCurrentLayer(node),
+        getFlowNode: (node) => this._getFlowNodeFromCurrentLayer(node),
     };
 
     get(node: ParseNode): AnalyzerNodeInfo | undefined {
@@ -303,6 +360,31 @@ export class AnalyzerNodeInfoContextImpl implements AnalyzerNodeInfoContext {
         }
 
         return this._getRetiredStore(node.a)?.get(node);
+    }
+
+    getFlowNode(node: ParseNode): FlowNode | undefined {
+        if (this._disposed) {
+            return undefined;
+        }
+
+        const layers = this._layers;
+        if (layers.length === 1) {
+            return (layers[0].stores.get(node.a) ?? this._getRetiredStore(node.a))?.getFlowNode(node);
+        }
+
+        for (let index = layers.length - 1; index >= 0; index--) {
+            const layer = layers[index];
+            if (layer.removedKeys.has(node.a)) {
+                return this._getRetiredStore(node.a)?.getFlowNode(node);
+            }
+
+            const store = layer.stores.get(node.a);
+            if (store) {
+                return store.getFlowNode(node);
+            }
+        }
+
+        return this._getRetiredStore(node.a)?.getFlowNode(node);
     }
 
     getFileInfo(node: ParseNode): AnalyzerFileInfo | undefined {
@@ -474,6 +556,19 @@ export class AnalyzerNodeInfoContextImpl implements AnalyzerNodeInfoContext {
         }
 
         return layer.stores.get(node.a)?.get(node);
+    }
+
+    private _getFlowNodeFromCurrentLayer(node: ParseNode): FlowNode | undefined {
+        if (this._disposed) {
+            return undefined;
+        }
+
+        const layer = this._layers[this._layers.length - 1];
+        if (layer.removedKeys.has(node.a)) {
+            return undefined;
+        }
+
+        return layer.stores.get(node.a)?.getFlowNode(node);
     }
 
     private _getFileInfoFromCurrentLayer(node: ParseNode): AnalyzerFileInfo | undefined {
@@ -659,11 +754,20 @@ export function setStaticConditionValue(node: IfNode, value: boolean | undefined
 }
 
 export function getFlowNode(node: ParseNode, reader: AnalyzerNodeInfoReader): FlowNode | undefined {
+    if (reader.getFlowNode) {
+        return reader.getFlowNode(node);
+    }
+
     const info = reader.get(node);
     return info?.flowNode;
 }
 
 export function setFlowNode(node: ParseNode, flowNode: FlowNode, writer: AnalyzerNodeInfoWriter) {
+    if (writer.setFlowNode) {
+        writer.setFlowNode(node, flowNode);
+        return;
+    }
+
     const info = writer.getOrCreate(node);
     info.flowNode = flowNode;
 }
