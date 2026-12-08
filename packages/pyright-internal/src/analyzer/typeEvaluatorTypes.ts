@@ -681,8 +681,9 @@ export const enum AssignTypeFlags {
     DisallowExtraKwargsForTd = 1 << 17,
 
     // Reject a cyclic TypeVar lower bound even when no constraint tracker
-    // records it. Overload consistency validation uses this when comparing
-    // return types.
+    // records it. Overload consistency validation sets this when comparing
+    // return types, and the constraint solver sets it for its nested bound
+    // checks whenever a constraint tracker is present.
     RejectCyclicLowerBound = 1 << 18,
 }
 

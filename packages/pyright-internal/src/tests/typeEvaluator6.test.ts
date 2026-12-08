@@ -264,7 +264,16 @@ test('OverloadOverlap1', () => {
 
     configOptions.diagnosticRuleSet.reportOverlappingOverload = 'error';
     analysisResults = TestUtils.typeAnalyzeSampleFiles(['overloadOverlap1.py'], configOptions);
-    TestUtils.validateResults(analysisResults, 26);
+    const overlapLines = analysisResults[0].errors
+        .filter((diag) => diag.getRule() === DiagnosticRule.reportOverlappingOverload)
+        .map((diag) => diag.range.start.line + 1);
+    for (const line of [756, 767, 778, 787]) {
+        assert.ok(!overlapLines.includes(line), `Unexpected overlap error at line ${line}`);
+    }
+    for (const line of [535, 544, 553, 562, 571, 580, 590, 599, 608]) {
+        assert.ok(overlapLines.includes(line), `Missing overlap error at line ${line}`);
+    }
+    TestUtils.validateResults(analysisResults, 40);
 });
 
 test('TypeGuard1', () => {
