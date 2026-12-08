@@ -7,12 +7,18 @@ to unforeseen side effects.
 ## Architectural invariants
 
 1. **No derived caches, deferred mutation thunks, or lazy AST references on `Type` objects (`analyzer/types.ts`).**
-   - Derived caches (protocol compatibility, hashability, descriptor/accessor asymmetry, call-site return type caches),
-     deferred synthesis callbacks, and deferred AST expressions (`typedDictExtraItemsExpr`) live in
-     `analyzer/evaluatorTypeState.ts` (`EvaluatorTypeState`), keyed by `WeakMap` and reset in `dispose()`.
+   - Use a two-tier side-table ownership model for derived caches so `Type` instances themselves remain free of mutable
+     cache fields:
+     - **Evaluator-dependent caches and deferred state** (protocol compatibility, hashability, descriptor/accessor
+       asymmetry, call-site return type caches, deferred synthesis callbacks, inherited slots memoization, and deferred
+       AST expressions such as `typedDictExtraItemsExpr`) live in `analyzer/evaluatorTypeState.ts`
+       (`EvaluatorTypeState`), keyed by `WeakMap` and reset in `dispose()`.
+     - **Evaluator-independent conversion and specialization memoization** (`CachedTypeInfo`:
+       `instantiableType`/`instanceType`, `typeBaseInstantiableType`/`typeBaseInstanceType`, and
+       `requiresSpecialization`) remains in the module-level `typeBaseCacheMap` `WeakMap` in `analyzer/types.ts`. It is
+       reclaimed with the `Type` instance via garbage collection and is **not** reset by evaluator disposal.
    - Keep immutable creation-time facts on `Type` objects (for example, `ClassDetailsPriv.isPropertyAsymmetricDescriptor`
-     for synthesized `@property` classes). Only move read-time caches and deferred evaluation state into
-     `EvaluatorTypeState`.
+     for synthesized `@property` classes). Only move read-time caches and deferred evaluation state into side tables.
 
 2. **Getters in `analyzer/types.ts` must stay pure.**
    - `ClassType.getSymbolTable`, `ClassType.getDataClassEntries`, `ClassType.isDisjointBase`, and
