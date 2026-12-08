@@ -935,9 +935,28 @@ export function createTypeCompatibility(context: Context) {
 
         let foundMatch = false;
 
-        // Does the union contain any type variables that need to be solved?
-        // If so, we need to use a slower path.
-        if (!requiresSpecialization(destType)) {
+        // We special-case "None" so we can handle Optional[T]
+        // without matching the None to a type var.
+        if (isNoneInstance(srcType) && isOptionalType(destType)) {
+            foundMatch = true;
+        } else if (
+            isClassInstance(srcType) &&
+            isLiteralType(srcType) &&
+            UnionType.containsType(
+                destType,
+                srcType,
+                /* options */ undefined,
+                /* exclusionSet */ undefined,
+                recursionCount
+            )
+        ) {
+            // If the srcType is a literal, try to use the fast-path lookup
+            // in case the destType is a union with hundreds of literals.
+            return true;
+        } else if (!requiresSpecialization(destType) || (!constraints && !diag)) {
+            // Does the union contain any type variables that need to be solved?
+            // If not (or if there is no constraint tracker to populate and no diagnostic
+            // ordering to preserve), we can stop at the first matching subtype.
             for (const subtype of destType.priv.subtypes) {
                 if (assignType(subtype, srcType, diagAddendum?.createAddendum(), constraints, flags, recursionCount)) {
                     foundMatch = true;
@@ -947,92 +966,75 @@ export function createTypeCompatibility(context: Context) {
         } else {
             // Run through all subtypes in the union. Don't stop at the first
             // match we find because we may need to match TypeVars in other
-            // subtypes. We special-case "None" so we can handle Optional[T]
-            // without matching the None to the type var.
-            if (isNoneInstance(srcType) && isOptionalType(destType)) {
-                foundMatch = true;
-            } else {
-                let bestConstraints: ConstraintTracker | undefined;
-                let bestConstraintsScore: number | undefined;
-                let nakedTypeVarMatches = 0;
+            // subtypes.
+            let bestConstraints: ConstraintTracker | undefined;
+            let bestConstraintsScore: number | undefined;
+            let nakedTypeVarMatches = 0;
 
-                // If the srcType is a literal, try to use the fast-path lookup
-                // in case the destType is a union with hundreds of literals.
-                if (
-                    isClassInstance(srcType) &&
-                    isLiteralType(srcType) &&
-                    UnionType.containsType(
-                        destType,
-                        srcType,
-                        /* options */ undefined,
-                        /* exclusionSet */ undefined,
-                        recursionCount
-                    )
-                ) {
-                    return true;
-                }
+            doForEachSubtype(
+                destType,
+                (subtype) => {
+                    if (foundMatch && !constraints) {
+                        return;
+                    }
 
-                doForEachSubtype(
-                    destType,
-                    (subtype) => {
-                        // Make a temporary clone of the constraints. We don't want to modify
-                        // the original constraints until we find the "optimal" typeVar mapping.
-                        const constraintsClone = constraints?.clone();
-                        if (
-                            assignType(
-                                subtype,
-                                srcType,
-                                diagAddendum?.createAddendum(),
-                                constraintsClone,
-                                flags,
-                                recursionCount
-                            )
-                        ) {
-                            foundMatch = true;
-                            if (constraintsClone) {
-                                // Ask the constraints to compute a "score" for the current
-                                // contents of the table.
-                                let constraintsScore = constraintsClone.getScore();
+                    // Make a temporary clone of the constraints. We don't want to modify
+                    // the original constraints until we find the "optimal" typeVar mapping.
+                    const constraintsClone = constraints?.clone();
+                    if (
+                        assignType(
+                            subtype,
+                            srcType,
+                            diagAddendum?.createAddendum(),
+                            constraintsClone,
+                            flags,
+                            recursionCount
+                        )
+                    ) {
+                        foundMatch = true;
+                        if (constraintsClone) {
+                            // Ask the constraints to compute a "score" for the current
+                            // contents of the table.
+                            let constraintsScore = constraintsClone.getScore();
 
-                                if (isTypeVar(subtype)) {
-                                    if (!constraints?.getMainConstraintSet().getTypeVar(subtype)) {
-                                        nakedTypeVarMatches++;
+                            if (isTypeVar(subtype)) {
+                                if (!constraints?.getMainConstraintSet().getTypeVar(subtype)) {
+                                    nakedTypeVarMatches++;
 
-                                        // Handicap the solution slightly so another type var with
-                                        // existing constraints will be preferred.
-                                        constraintsScore += 0.001;
-                                    }
-                                }
-
-                                // If the type matches exactly, prefer it over other types.
-                                if (isTypeSame(subtype, stripLiteralValue(srcType))) {
-                                    constraintsScore = Number.POSITIVE_INFINITY;
-                                }
-
-                                if (bestConstraintsScore === undefined || bestConstraintsScore <= constraintsScore) {
-                                    // We found a typeVar mapping with a higher score than before.
-                                    bestConstraintsScore = constraintsScore;
-                                    bestConstraints = constraintsClone;
+                                    // Handicap the solution slightly so another type var with
+                                    // existing constraints will be preferred.
+                                    constraintsScore += 0.001;
                                 }
                             }
+
+                            // If the type matches exactly, prefer it over other types.
+                            if (isTypeSame(subtype, stripLiteralValue(srcType))) {
+                                constraintsScore = Number.POSITIVE_INFINITY;
+                            }
+
+                            if (bestConstraintsScore === undefined || bestConstraintsScore <= constraintsScore) {
+                                // We found a typeVar mapping with a higher score than before.
+                                bestConstraintsScore = constraintsScore;
+                                bestConstraints = constraintsClone;
+                            }
                         }
-                    },
-                    /* sortSubtypes */ true
-                );
+                    }
+                },
+                /* sortSubtypes */ true
+            );
 
-                // If we saw more than one "naked" type vars that have no
-                // previous constraints recorded, it's dangerous for us to
-                // assign a value to any of these type vars at this time.
-                // Typically, they will receive some constraints via some
-                // later argument assignment.
-                if (nakedTypeVarMatches > 1 && (flags & AssignTypeFlags.ArgAssignmentFirstPass) !== 0) {
-                    bestConstraints = undefined;
-                }
+            // If we saw more than one "naked" type vars that have no
+            // previous constraints recorded, it's dangerous for us to
+            // assign a value to any of these type vars at this time.
+            // Typically, they will receive some constraints via some
+            // later argument assignment.
+            if (nakedTypeVarMatches > 1 && (flags & AssignTypeFlags.ArgAssignmentFirstPass) !== 0) {
+                bestConstraints = undefined;
+            }
 
-                // If we found a winning type var mapping, copy it back to constraints.
-                if (constraints && bestConstraints) {
-                    constraints.copyFromClone(bestConstraints);
-                }
+            // If we found a winning type var mapping, copy it back to constraints.
+            if (constraints && bestConstraints) {
+                constraints.copyFromClone(bestConstraints);
             }
         }
 
@@ -1234,17 +1236,18 @@ export function createTypeCompatibility(context: Context) {
             srcType = FunctionType.cloneRemoveParamSpecArgsKwargs(srcType);
         }
 
-        const destParamDetails = getParamListDetails(destType, {
+        let destParamDetails = getParamListDetails(destType, {
             disallowExtraKwargsForTd: (flags & AssignTypeFlags.DisallowExtraKwargsForTd) !== 0,
         });
-        const srcParamDetails = getParamListDetails(srcType, {
+        let srcParamDetails = getParamListDetails(srcType, {
             disallowExtraKwargsForTd: (flags & AssignTypeFlags.DisallowExtraKwargsForTd) !== 0,
         });
 
-        adjustSourceParamDetailsForDestVariadic(
-            isContra ? destParamDetails : srcParamDetails,
-            isContra ? srcParamDetails : destParamDetails
-        );
+        if (isContra) {
+            destParamDetails = adjustSourceParamDetailsForDestVariadic(destParamDetails, srcParamDetails);
+        } else {
+            srcParamDetails = adjustSourceParamDetailsForDestVariadic(srcParamDetails, destParamDetails);
+        }
 
         let paramListOmissionResult: boolean | undefined;
         const checkParamListOmission = () => {
@@ -2136,21 +2139,24 @@ export function createTypeCompatibility(context: Context) {
         return canAssign;
     }
 
-    function adjustSourceParamDetailsForDestVariadic(srcDetails: ParamListDetails, destDetails: ParamListDetails) {
+    function adjustSourceParamDetailsForDestVariadic(
+        srcDetails: ParamListDetails,
+        destDetails: ParamListDetails
+    ): ParamListDetails {
         // If there is no *args parameter in the dest, we have nothing to do.
         if (destDetails.argsIndex === undefined) {
-            return;
+            return srcDetails;
         }
 
         // If the *args parameter isn't an unpacked TypeVarTuple or tuple,
         // we have nothing to do.
         if (!isUnpacked(destDetails.params[destDetails.argsIndex].type)) {
-            return;
+            return srcDetails;
         }
 
         // If the source doesn't have enough positional parameters, we have nothing to do.
         if (srcDetails.params.length < destDetails.argsIndex) {
-            return;
+            return srcDetails;
         }
 
         let srcLastToPackIndex = srcDetails.params.findIndex((p, i) => {
@@ -2165,7 +2171,7 @@ export function createTypeCompatibility(context: Context) {
         // in a later position, then we can't assign the source's *args to the dest.
         // Don't make any adjustment in this case.
         if (srcDetails.argsIndex !== undefined && destDetails.argsIndex > srcDetails.argsIndex) {
-            return;
+            return srcDetails;
         }
 
         const destFirstNonPositional = destDetails.firstKeywordOnlyIndex ?? destDetails.params.length;
@@ -2192,7 +2198,7 @@ export function createTypeCompatibility(context: Context) {
             // Snip out the portion of the source positionals that map to the variadic
             // dest parameter and replace it with a single parameter that is typed as a
             // tuple containing the individual types of the replaced parameters.
-            srcDetails.params = [
+            const params = [
                 ...srcDetails.params.slice(0, destDetails.argsIndex),
                 {
                     param: FunctionParam.create(
@@ -2212,25 +2218,28 @@ export function createTypeCompatibility(context: Context) {
                 ),
             ];
 
-            const argsIndex = srcDetails.params.findIndex((param) => param.param.category === ParamCategory.ArgsList);
-            srcDetails.argsIndex = argsIndex >= 0 ? argsIndex : undefined;
-
-            const kwargsIndex = srcDetails.params.findIndex(
-                (param) => param.param.category === ParamCategory.KwargsDict
-            );
-            srcDetails.kwargsIndex = kwargsIndex >= 0 ? kwargsIndex : undefined;
-
-            const firstKeywordOnlyIndex = srcDetails.params.findIndex((param) => param.kind === ParamKind.Keyword);
-            srcDetails.firstKeywordOnlyIndex = firstKeywordOnlyIndex >= 0 ? firstKeywordOnlyIndex : undefined;
-
-            srcDetails.positionOnlyParamCount = Math.max(
+            const argsIndex = params.findIndex((param) => param.param.category === ParamCategory.ArgsList);
+            const kwargsIndex = params.findIndex((param) => param.param.category === ParamCategory.KwargsDict);
+            const firstKeywordOnlyIndex = params.findIndex((param) => param.kind === ParamKind.Keyword);
+            const positionOnlyParamCount = Math.max(
                 0,
-                srcDetails.params.findIndex(
+                params.findIndex(
                     (p) =>
                         p.kind !== ParamKind.Positional || p.param.category !== ParamCategory.Simple || !!p.defaultType
                 )
             );
+
+            return {
+                ...srcDetails,
+                params,
+                argsIndex: argsIndex >= 0 ? argsIndex : undefined,
+                kwargsIndex: kwargsIndex >= 0 ? kwargsIndex : undefined,
+                firstKeywordOnlyIndex: firstKeywordOnlyIndex >= 0 ? firstKeywordOnlyIndex : undefined,
+                positionOnlyParamCount,
+            };
         }
+
+        return srcDetails;
     }
 
     return {

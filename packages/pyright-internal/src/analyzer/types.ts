@@ -1379,20 +1379,19 @@ export namespace ClassType {
         }
 
         if (className !== undefined) {
+            const sharedName = classType.shared.name;
+            const sharedFullName = classType.shared.fullName;
+            const aliasName = classType.priv.aliasName;
             if (typeof className === 'string') {
-                return (
-                    className === classType.shared.name ||
-                    className === classType.shared.fullName ||
-                    className === classType.priv.aliasName
-                );
+                return className === sharedName || className === sharedFullName || className === aliasName;
             }
-
-            return className.some(
-                (name) =>
-                    name === classType.shared.name ||
-                    name === classType.shared.fullName ||
-                    name === classType.priv.aliasName
-            );
+            for (let i = 0; i < className.length; i++) {
+                const name = className[i];
+                if (name === sharedName || name === sharedFullName || name === aliasName) {
+                    return true;
+                }
+            }
+            return false;
         }
 
         return true;
@@ -2600,11 +2599,18 @@ export namespace FunctionType {
         }
 
         if (name !== undefined) {
+            const sharedName = type.shared.name;
+            const sharedFullName = type.shared.fullName;
             if (typeof name === 'string') {
-                return name === type.shared.name || name === type.shared.fullName;
+                return name === sharedName || name === sharedFullName;
             }
-
-            return name.some((name) => name === type.shared.name || name === type.shared.fullName);
+            for (let i = 0; i < name.length; i++) {
+                const n = name[i];
+                if (n === sharedName || n === sharedFullName) {
+                    return true;
+                }
+            }
+            return false;
         }
 
         return true;
@@ -3681,8 +3687,6 @@ export function getTypeAliasInfo(type: Type) {
 // Determines whether two types are the same. If ignorePseudoGeneric is true,
 // type arguments for "pseudo-generic" classes (non-generic classes whose init
 // methods are not annotated and are therefore treated as generic) are ignored.
-const defaultTypeSameOptions: TypeSameOptions = {};
-
 export function isTypeSame(
     type1: Type,
     type2: Type,

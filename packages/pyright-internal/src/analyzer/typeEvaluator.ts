@@ -563,7 +563,7 @@ export function createTypeEvaluator(
     let typeCache = new NodeIdCache<TypeCacheValue>();
     let contextualLambdaTypeCache: ContextualLambdaTypeCache | undefined;
     let typeFormTypeCache = new Map<number, TypeFormTypeCacheEntry[]>();
-    let effectiveTypeCache = new Map<number, Map<string, EffectiveTypeResult>>();
+    let effectiveTypeCache = new Map<number, Map<number, EffectiveTypeResult>>();
     let effectiveTypeCacheDefault = new Map<number, EffectiveTypeResult>();
     let effectiveTypeCacheLastDecl = new Map<number, EffectiveTypeResult>();
     let exceptionTargetSymbolCache = new Map<number, boolean>();
@@ -645,7 +645,7 @@ export function createTypeEvaluator(
         codeFlowAnalyzerCache = new Map<number, CodeFlowAnalyzerCacheEntry[]>();
         typeCache = new NodeIdCache<TypeCacheValue>();
         typeFormTypeCache = new Map<number, TypeFormTypeCacheEntry[]>();
-        effectiveTypeCache = new Map<number, Map<string, EffectiveTypeResult>>();
+        effectiveTypeCache = new Map<number, Map<number, EffectiveTypeResult>>();
         effectiveTypeCacheDefault = new Map<number, EffectiveTypeResult>();
         effectiveTypeCacheLastDecl = new Map<number, EffectiveTypeResult>();
         exceptionTargetSymbolCache = new Map<number, boolean>();
@@ -813,7 +813,7 @@ export function createTypeEvaluator(
 
         // Should we use a temporary cache associated with a contextual
         // analysis of a function, contextualized based on call-site argument types?
-        const typeCacheToUse: NodeIdMap<TypeCacheEntry> =
+        const typeCacheToUse: NodeIdMap<TypeCacheValue> =
             returnTypeInferenceTypeCache && isNodeInReturnTypeInferenceContext(node)
                 ? returnTypeInferenceTypeCache
                 : typeCache;
@@ -10060,7 +10060,13 @@ export function createTypeEvaluator(
         // We'll do two phases. The first one establishes constraints for type
         // variables. The second perform type validation using the solved
         // types. We can skip the first pass if there are no type vars to solve.
-        const typeVarCount = matchResults.argParams.filter((arg) => arg.requiresTypeVarMatching).length;
+        let typeVarCount = 0;
+        for (let i = 0; i < matchResults.argParams.length; i++) {
+            if (matchResults.argParams[i].requiresTypeVarMatching) {
+                typeVarCount++;
+            }
+        }
+
         if (typeVarCount > 0) {
             // Do up to two passes.
             let passCount = Math.min(typeVarCount, 2);
@@ -10104,7 +10110,8 @@ export function createTypeEvaluator(
         let condition: TypeCondition[] = [];
         const argResults: ArgResult[] = [];
 
-        matchResults.argParams.forEach((argParam, argParamIndex) => {
+        for (let argParamIndex = 0; argParamIndex < matchResults.argParams.length; argParamIndex++) {
+            const argParam = matchResults.argParams[argParamIndex];
             const argResult = validateArgType(
                 argParam,
                 constraints,
@@ -10169,7 +10176,7 @@ export function createTypeEvaluator(
                     }
                 }
             }
-        });
+        }
 
         let paramSpecConstraints: (ConstraintTracker | undefined)[] = [];
 
@@ -16709,17 +16716,17 @@ export function createTypeEvaluator(
     function inferTypeOfSymbolForUsage(symbol: Symbol, usageNode?: NameNode, useLastDecl = false): EffectiveTypeResult {
         // Look in the inferred type cache to see if we've computed this already.
         // Fast path: when usageNode is undefined (the common case), store directly in flat maps
-        // keyed by symbol.id instead of allocating an inner Map<string, EffectiveTypeResult>.
+        // keyed by symbol.id instead of allocating an inner Map<number, EffectiveTypeResult>.
         const usageNodeId = usageNode ? usageNode.id : undefined;
-        let cacheEntries: Map<string, EffectiveTypeResult> | undefined;
-        let effectiveTypeCacheKey: string | undefined;
+        let cacheEntries: Map<number, EffectiveTypeResult> | undefined;
+        let effectiveTypeCacheKey: number | undefined;
         let cacheEntry: EffectiveTypeResult | undefined;
 
         if (usageNodeId === undefined) {
             cacheEntry = (useLastDecl ? effectiveTypeCacheLastDecl : effectiveTypeCacheDefault).get(symbol.id);
         } else {
             cacheEntries = effectiveTypeCache.get(symbol.id);
-            effectiveTypeCacheKey = useLastDecl ? `${usageNodeId}*` : `${usageNodeId}`;
+            effectiveTypeCacheKey = useLastDecl ? -(usageNodeId + 3) : usageNodeId;
             cacheEntry = cacheEntries?.get(effectiveTypeCacheKey);
         }
 
@@ -16896,7 +16903,7 @@ export function createTypeEvaluator(
             }
 
             if (!cacheEntries) {
-                cacheEntries = new Map<string, EffectiveTypeResult>();
+                cacheEntries = new Map<number, EffectiveTypeResult>();
                 effectiveTypeCache.set(symbol.id, cacheEntries);
             }
 
@@ -16908,7 +16915,7 @@ export function createTypeEvaluator(
     function getTypeOfSymbolForDecls(
         symbol: Symbol,
         decls: Declaration[],
-        typeCacheKey: string | undefined,
+        typeCacheKey: number | undefined,
         useLastDecl: boolean,
         includesVariableDecl: boolean,
         includesIllegalTypeAliasDecl: boolean

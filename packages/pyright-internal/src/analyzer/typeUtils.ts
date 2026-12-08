@@ -3904,11 +3904,15 @@ function transformTypePairRecursive(
 // Recursively walks a type and calls a callback for each TypeVar, allowing
 // it to be replaced with something else.
 export class TypeVarTransformer {
-    private _pendingTypeVarTransformations = new Set<TypeVarScopeId>();
-    private _pendingFunctionTransformations: (FunctionType | OverloadedType)[] = [];
+    private _pendingTypeVarTransformations: Set<TypeVarScopeId> | undefined;
+    private _pendingFunctionTransformations: (FunctionType | OverloadedType)[] | undefined;
 
     get pendingTypeVarTransformations() {
-        return this._pendingTypeVarTransformations;
+        return (this._pendingTypeVarTransformations ??= new Set<TypeVarScopeId>());
+    }
+
+    hasPendingTypeVarTransformations() {
+        return this._pendingTypeVarTransformations !== undefined && this._pendingTypeVarTransformations.size > 0;
     }
 
     apply(type: Type, recursionCount: number): Type {
@@ -4004,9 +4008,10 @@ export class TypeVarTransformer {
                 }
 
                 if (type.priv.scopeId) {
-                    this._pendingTypeVarTransformations.add(type.priv.scopeId);
+                    const pending = (this._pendingTypeVarTransformations ??= new Set<TypeVarScopeId>());
+                    pending.add(type.priv.scopeId);
                     replacementType = this.apply(replacementType, recursionCount);
-                    this._pendingTypeVarTransformations.delete(type.priv.scopeId);
+                    pending.delete(type.priv.scopeId);
                 }
             }
 
@@ -4048,24 +4053,26 @@ export class TypeVarTransformer {
 
         if (isFunction(type)) {
             // Prevent recursion.
-            if (this._pendingFunctionTransformations.some((t) => t === type)) {
+            if (this._pendingFunctionTransformations?.includes(type)) {
                 return type;
             }
 
-            this._pendingFunctionTransformations.push(type);
+            const pendingFuncs = (this._pendingFunctionTransformations ??= []);
+            pendingFuncs.push(type);
             const result = this.transformTypeVarsInFunctionType(type, recursionCount);
-            this._pendingFunctionTransformations.pop();
+            pendingFuncs.pop();
 
             return result;
         }
 
         if (isOverloaded(type)) {
             // Prevent recursion.
-            if (this._pendingFunctionTransformations.some((t) => t === type)) {
+            if (this._pendingFunctionTransformations?.includes(type)) {
                 return type;
             }
 
-            this._pendingFunctionTransformations.push(type);
+            const pendingFuncs = (this._pendingFunctionTransformations ??= []);
+            pendingFuncs.push(type);
 
             let requiresUpdate = false;
 
@@ -4098,7 +4105,7 @@ export class TypeVarTransformer {
                 }
             }
 
-            this._pendingFunctionTransformations.pop();
+            pendingFuncs.pop();
 
             // Construct a new overload with the specialized function types.
             return requiresUpdate ? OverloadedType.create(newOverloads, newImpl) : type;
@@ -4492,7 +4499,7 @@ export class TypeVarTransformer {
     }
 
     private _isTypeVarScopePending(typeVarScopeId: TypeVarScopeId | undefined) {
-        return !!typeVarScopeId && this._pendingTypeVarTransformations.has(typeVarScopeId);
+        return !!typeVarScopeId && !!this._pendingTypeVarTransformations?.has(typeVarScopeId);
     }
 }
 
@@ -4927,7 +4934,7 @@ class ApplySolvedTypeVarsTransformer extends TypeVarTransformer {
 
     private _shouldReplaceUnsolvedTypeVar(typeVar: TypeVarType): boolean {
         // Never replace nested TypeVars with unknown.
-        if (this.pendingTypeVarTransformations.size > 0) {
+        if (this.hasPendingTypeVarTransformations()) {
             return false;
         }
 

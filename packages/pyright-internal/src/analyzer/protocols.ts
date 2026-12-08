@@ -565,6 +565,8 @@ function getProtocolCompatibility(
     const destTupleLen = destType.priv.tupleTypeArgs?.length ?? 0;
     const srcTupleLen = srcType.priv.tupleTypeArgs?.length ?? 0;
     const srcHasLiteral = srcType.priv.literalValue !== undefined;
+    const hasConstraints = constraints !== undefined;
+    const constraintsEmpty = constraints ? constraints.isEmpty() : true;
 
     for (let i = 0; i < entries.length; i++) {
         const entry = entries[i];
@@ -574,10 +576,18 @@ function getProtocolCompatibility(
 
         const entrySrcType = entry.srcType;
         if (entrySrcType === undefined) {
-            if (ClassType.isSameGenericClass(entry.destType, destType)) {
+            if (entry.destType === destType || ClassType.isSameGenericClass(entry.destType, destType)) {
                 return entry;
             }
 
+            continue;
+        }
+
+        if (hasConstraints !== (entry.preConstraints !== undefined)) {
+            continue;
+        }
+
+        if (hasConstraints && entry.preConstraints!.isEmpty() !== constraintsEmpty) {
             continue;
         }
 
@@ -606,7 +616,7 @@ function getProtocolCompatibility(
         if (
             (entryDestType === destType || isTypeSame(entryDestType, destType, protocolCompatibilitySameOptions)) &&
             (entrySrcType === srcType || isTypeSame(entrySrcType, srcType, protocolCompatibilitySameOptions)) &&
-            isConstraintTrackerSame(constraints, entry.preConstraints)
+            (constraints === entry.preConstraints || isConstraintTrackerSame(constraints, entry.preConstraints))
         ) {
             return entry;
         }
