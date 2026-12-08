@@ -2510,6 +2510,17 @@ export function createExpressionEvaluation(context: Context) {
     }
 
     function expandArgList(argList: Arg[]): Arg[] {
+        let hasUnpackedList = false;
+        for (let i = 0; i < argList.length; i++) {
+            if (argList[i].argCategory === ArgCategory.UnpackedList) {
+                hasUnpackedList = true;
+                break;
+            }
+        }
+        if (!hasUnpackedList) {
+            return argList;
+        }
+
         const expandedArgList: Arg[] = [];
 
         for (const arg of argList) {
