@@ -2728,28 +2728,28 @@ export class Checker extends ParseTreeWalker {
             );
             let overloadsOverlap: boolean | undefined;
             if (isReturnTypeCompatible) {
-                const constraints = new ConstraintTracker();
+                const parameterConstraints = new ConstraintTracker();
                 overloadsOverlap = this._isOverlappingOverload(
                     prevOverload,
                     functionType,
                     /* partialOverlap */ true,
-                    constraints
+                    parameterConstraints
                 );
                 if (!overloadsOverlap) {
                     continue;
                 }
 
-                const parameterConstraints = constraints.clone();
+                const returnConstraints = new ConstraintTracker();
                 const isConstrainedReturnTypeCompatible = this._evaluator.assignType(
                     returnType,
                     prevReturnType,
                     /* diag */ undefined,
-                    constraints,
+                    returnConstraints,
                     AssignTypeFlags.Default
                 );
                 if (
                     isConstrainedReturnTypeCompatible &&
-                    !this._didConstraintBecomeCyclic(parameterConstraints, constraints)
+                    !this._didConstraintBecomeCyclic(parameterConstraints, returnConstraints)
                 ) {
                     continue;
                 }
