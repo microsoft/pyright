@@ -167,11 +167,6 @@ export interface IncompleteType {
     isRecursionSentinel?: boolean;
 }
 
-interface ReachabilityCacheEntry {
-    reachability: Reachability | undefined;
-    reachabilityFrom: Map<number, Reachability>;
-}
-
 // Define a user type guard function for IncompleteType.
 export function isIncompleteType(cachedType: CachedType): cachedType is IncompleteType {
     return !!(cachedType as IncompleteType).isIncompleteType;
@@ -181,8 +176,8 @@ export type CachedType = Type | IncompleteType;
 
 interface CodeFlowTypeCache {
     cache: Map<number, CachedType | undefined>;
-    pendingNodes: Set<number>;
-    closedFinallyGateNodes: Set<number>;
+    pendingNodes: Set<number> | undefined;
+    closedFinallyGateNodes: Set<number> | undefined;
     // Monotonic per reference; avoids scanning ordinary flow results for this proof.
     mayHaveExactStringFlow: boolean;
 }
@@ -220,27 +215,40 @@ export function getCodeFlowEngine(
     nodeInfo: AnalyzerNodeInfoAccessor
 ): CodeFlowEngine {
     const isReachableRecursionSet = new Set<number>();
-    const reachabilityCache = new Map<number, ReachabilityCacheEntry>();
+    const reachabilityCache = new Map<number, Reachability>();
+    const reachabilityFromCache = new Map<number, Map<number, Reachability>>();
     const callIsNoReturnCache = new Map<number, boolean>();
     const isExceptionContextManagerCache = new Map<number, boolean>();
+    const freePendingNodeSets: Set<number>[] = [];
     let flowIncompleteGeneration = 1;
     let noReturnAnalysisDepth = 0;
     let contextManagerAnalysisDepth = 0;
     let maxConvergenceLimitHit = false;
 
+    function acquirePendingNodesSet(): Set<number> {
+        return freePendingNodeSets.pop() ?? new Set<number>();
+    }
+
+    function releasePendingNodesSet(pendingNodes: Set<number>) {
+        if (freePendingNodeSets.length < 8) {
+            freePendingNodeSets.push(pendingNodes);
+        }
+    }
+
     // Creates a new code flow analyzer that can be used to narrow the types
     // of the expressions within an execution context. Each code flow analyzer
     // instance maintains a cache of types it has already determined.
     function createCodeFlowAnalyzer(): CodeFlowAnalyzer {
-        const flowNodeTypeCacheSet = new Map<string, CodeFlowTypeCache>();
+        let flowNodeTypeCacheSet: Map<string, CodeFlowTypeCache> | undefined;
 
         function getFlowNodeTypeCacheForReference(referenceKey: string) {
+            flowNodeTypeCacheSet ??= new Map<string, CodeFlowTypeCache>();
             let flowNodeTypeCache = flowNodeTypeCacheSet.get(referenceKey);
             if (!flowNodeTypeCache) {
                 flowNodeTypeCache = {
                     cache: new Map<number, CachedType | undefined>(),
-                    pendingNodes: new Set<number>(),
-                    closedFinallyGateNodes: new Set<number>(),
+                    pendingNodes: undefined,
+                    closedFinallyGateNodes: undefined,
                     mayHaveExactStringFlow: false,
                 };
                 flowNodeTypeCacheSet.set(referenceKey, flowNodeTypeCache);
@@ -256,12 +264,12 @@ export function getCodeFlowEngine(
         // current evaluation as incomplete and return back to the pending
         // evaluation.
         function isGetTypeFromCodeFlowPending(referenceKeyFilter: string | undefined): boolean {
-            if (!referenceKeyFilter) {
+            if (!referenceKeyFilter || !flowNodeTypeCacheSet) {
                 return false;
             }
 
             for (const [key, value] of flowNodeTypeCacheSet.entries()) {
-                if (key !== referenceKeyFilter && value.pendingNodes.size > 0) {
+                if (key !== referenceKeyFilter && value.pendingNodes && value.pendingNodes.size > 0) {
                     return true;
                 }
             }
@@ -463,16 +471,25 @@ export function getCodeFlowEngine(
             }
 
             function preventRecursion<T>(flowNode: FlowNode, callback: () => T): T {
-                flowNodeTypeCache.pendingNodes.add(flowNode.id);
+                const pendingNodes = (flowNodeTypeCache.pendingNodes ??= acquirePendingNodesSet());
+                pendingNodes.add(flowNode.id);
 
                 try {
                     const result = callback();
-                    flowNodeTypeCache.pendingNodes.delete(flowNode.id);
+                    pendingNodes.delete(flowNode.id);
+                    if (pendingNodes.size === 0) {
+                        flowNodeTypeCache.pendingNodes = undefined;
+                        releasePendingNodesSet(pendingNodes);
+                    }
                     return result;
                 } catch (e) {
                     // Don't use a "finally" clause here because the TypeScript
                     // debugger doesn't handle "step out" well with finally clauses.
-                    flowNodeTypeCache.pendingNodes.delete(flowNode.id);
+                    pendingNodes.delete(flowNode.id);
+                    if (pendingNodes.size === 0) {
+                        flowNodeTypeCache.pendingNodes = undefined;
+                        releasePendingNodesSet(pendingNodes);
+                    }
                     throw e;
                 }
             }
@@ -507,7 +524,7 @@ export function getCodeFlowEngine(
                     }
 
                     // Check for recursion.
-                    if (flowNodeTypeCache.pendingNodes.has(curFlowNode.id)) {
+                    if (flowNodeTypeCache.pendingNodes?.has(curFlowNode.id)) {
                         return FlowNodeTypeResult.create(
                             cachedEntry?.type ?? UnknownType.create(/* isIncomplete */ true),
                             /* isIncomplete */ true
@@ -1288,7 +1305,7 @@ export function getCodeFlowEngine(
 
             function getTypeFromPreFinallyGateFlowNode(preFinallyFlowNode: FlowPreFinallyGate): FlowNodeTypeResult {
                 // Is the finally gate closed?
-                if (flowNodeTypeCache.closedFinallyGateNodes.has(preFinallyFlowNode.id)) {
+                if (flowNodeTypeCache.closedFinallyGateNodes?.has(preFinallyFlowNode.id)) {
                     return FlowNodeTypeResult.create(/* type */ undefined, /* isIncomplete */ false);
                 }
 
@@ -1301,11 +1318,10 @@ export function getCodeFlowEngine(
             }
 
             function getTypeFromPostFinallyFlowNode(postFinallyFlowNode: FlowPostFinally): FlowNodeTypeResult {
-                const wasGateClosed = flowNodeTypeCache.closedFinallyGateNodes.has(
-                    postFinallyFlowNode.preFinallyGate.id
-                );
+                const closedFinallyGateNodes = (flowNodeTypeCache.closedFinallyGateNodes ??= new Set<number>());
+                const wasGateClosed = closedFinallyGateNodes.has(postFinallyFlowNode.preFinallyGate.id);
                 try {
-                    flowNodeTypeCache.closedFinallyGateNodes.add(postFinallyFlowNode.preFinallyGate.id);
+                    closedFinallyGateNodes.add(postFinallyFlowNode.preFinallyGate.id);
                     let flowTypeResult: FlowNodeTypeResult | undefined;
 
                     // Use speculative mode for the remainder of the finally suite
@@ -1321,7 +1337,10 @@ export function getCodeFlowEngine(
                         : setCacheEntry(postFinallyFlowNode, flowTypeResult!.type, /* isIncomplete */ false);
                 } finally {
                     if (!wasGateClosed) {
-                        flowNodeTypeCache.closedFinallyGateNodes.delete(postFinallyFlowNode.preFinallyGate.id);
+                        closedFinallyGateNodes.delete(postFinallyFlowNode.preFinallyGate.id);
+                        if (closedFinallyGateNodes.size === 0) {
+                            flowNodeTypeCache.closedFinallyGateNodes = undefined;
+                        }
                     }
                 }
             }
@@ -1529,7 +1548,7 @@ export function getCodeFlowEngine(
         ignoreNoReturn = false
     ): Reachability {
         const visitedFlowNodeSet = new Set<number>();
-        const closedFinallyGateSet = new Set<number>();
+        let closedFinallyGateSet: Set<number> | undefined;
 
         if (enablePrintControlFlowGraph) {
             printControlFlowGraph(flowNode, /* reference */ undefined, 'getFlowNodeReachability');
@@ -1538,20 +1557,19 @@ export function getCodeFlowEngine(
         function cacheReachabilityResult(reachability: Reachability): Reachability {
             // If there is a finally gate set, we will not cache the results
             // because this can affect the reachability.
-            if (closedFinallyGateSet.size > 0) {
+            if (closedFinallyGateSet && closedFinallyGateSet.size > 0) {
                 return reachability;
             }
 
-            let cacheEntry = reachabilityCache.get(flowNode.id);
-            if (!cacheEntry) {
-                cacheEntry = { reachability: undefined, reachabilityFrom: new Map<number, Reachability>() };
-                reachabilityCache.set(flowNode.id, cacheEntry);
-            }
-
             if (!sourceFlowNode) {
-                cacheEntry.reachability = reachability;
+                reachabilityCache.set(flowNode.id, reachability);
             } else {
-                cacheEntry.reachabilityFrom.set(sourceFlowNode.id, reachability);
+                let reachabilityFrom = reachabilityFromCache.get(flowNode.id);
+                if (!reachabilityFrom) {
+                    reachabilityFrom = new Map<number, Reachability>();
+                    reachabilityFromCache.set(flowNode.id, reachabilityFrom);
+                }
+                reachabilityFrom.set(sourceFlowNode.id, reachability);
             }
 
             return reachability;
@@ -1569,14 +1587,14 @@ export function getCodeFlowEngine(
 
             while (true) {
                 // See if we've already cached this result.
-                const cacheEntry = reachabilityCache.get(flowNode.id);
-                if (cacheEntry !== undefined && closedFinallyGateSet.size === 0) {
+                if (!closedFinallyGateSet || closedFinallyGateSet.size === 0) {
                     if (!sourceFlowNode) {
-                        if (cacheEntry.reachability !== undefined) {
-                            return cacheEntry.reachability;
+                        const cachedReachability = reachabilityCache.get(flowNode.id);
+                        if (cachedReachability !== undefined) {
+                            return cachedReachability;
                         }
                     } else {
-                        const reachabilityFrom = cacheEntry.reachabilityFrom.get(sourceFlowNode.id);
+                        const reachabilityFrom = reachabilityFromCache.get(flowNode.id)?.get(sourceFlowNode.id);
                         if (reachabilityFrom !== undefined) {
                             return reachabilityFrom;
                         }
@@ -1756,7 +1774,7 @@ export function getCodeFlowEngine(
 
                 if (curFlowNode.flags & FlowFlags.PreFinallyGate) {
                     const preFinallyFlowNode = curFlowNode as FlowPreFinallyGate;
-                    if (closedFinallyGateSet.has(preFinallyFlowNode.id)) {
+                    if (closedFinallyGateSet?.has(preFinallyFlowNode.id)) {
                         return cacheReachabilityResult(Reachability.UnreachableByAnalysis);
                     }
 
@@ -1766,6 +1784,7 @@ export function getCodeFlowEngine(
 
                 if (curFlowNode.flags & FlowFlags.PostFinally) {
                     const postFinallyFlowNode = curFlowNode as FlowPostFinally;
+                    closedFinallyGateSet ??= new Set<number>();
                     const wasGateClosed = closedFinallyGateSet.has(postFinallyFlowNode.preFinallyGate.id);
 
                     try {
