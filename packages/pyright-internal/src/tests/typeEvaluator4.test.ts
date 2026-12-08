@@ -344,6 +344,11 @@ test('MemberAccess29', () => {
     TestUtils.validateResults(analysisResults, 3);
 });
 
+test('MemberAccess30', () => {
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['memberAccess30.py']);
+    TestUtils.validateResults(analysisResults, 0);
+});
+
 test('DataClassNamedTuple1', () => {
     const analysisResults = TestUtils.typeAnalyzeSampleFiles(['dataclassNamedTuple1.py']);
 

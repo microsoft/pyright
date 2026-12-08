@@ -4835,9 +4835,18 @@ export function createTypeEvaluator(
             memberInfo.symbol.getTypedDeclarations().some((decl) => decl.type === DeclarationType.Function)
         ) {
             const inferredMember = lookUpClassMember(classType, memberName, flags);
+
+            // If the member is also assigned through "cls.x" in a method, it isn't purely a
+            // class-level alias, so retain the declared type. Inferring it could recurse through
+            // the value being assigned, and an older alias further up the MRO may be stale.
             if (
-                inferredMember?.isClassMember &&
+                inferredMember &&
+                !inferredMember.isTypeDeclared &&
+                inferredMember.isClassMember &&
                 !inferredMember.isInstanceMember &&
+                !inferredMember.symbol
+                    .getDeclarations()
+                    .some((decl) => decl.type === DeclarationType.Variable && decl.isDefinedByMemberAccess) &&
                 isFunctionOrOverloaded(getTypeOfMember(inferredMember))
             ) {
                 memberInfo = inferredMember;
