@@ -782,6 +782,9 @@ export interface ClassDetailsShared {
     // is used.
     deprecatedMessage?: string | undefined;
 
+    // Cached protocol compatibility map key (`${fullName}.${typeSourceId}`).
+    protocolCompatibilityKey?: string;
+
     // A cache of protocol classes (indexed by the class full name)
     // that have been determined to be compatible or incompatible
     // with this class. We use "object" here to avoid a circular dependency.
@@ -1712,7 +1715,42 @@ export namespace ClassType {
             return true;
         }
 
-        for (const baseClass of subclassType.shared.baseClasses) {
+        const baseClasses = subclassType.shared.baseClasses;
+        if (baseClasses.length === 0) {
+            return false;
+        }
+
+        // Fast negative filter using the precomputed deduplicated MRO to avoid
+        // repeated diamond DFS over baseClasses when subclassType does not derive
+        // from parentClassType.
+        const mro = subclassType.shared.mro;
+        if (
+            mro.length > 1 &&
+            !isBuiltIn(parentClassType, 'object') &&
+            !isBuiltIn(parentClassType, 'type') &&
+            !isBuiltIn(parentClassType, 'property') &&
+            !isBuiltIn(parentClassType, 'Generic')
+        ) {
+            const parentShared = parentClassType.shared;
+            const parentFullName = parentShared.fullName;
+            let mayMatch = false;
+            for (let i = 1; i < mro.length; i++) {
+                const mroClass = mro[i];
+                if (!isClass(mroClass)) {
+                    mayMatch = true;
+                    break;
+                }
+                if (mroClass.shared === parentShared || mroClass.shared.fullName === parentFullName) {
+                    mayMatch = true;
+                    break;
+                }
+            }
+            if (!mayMatch) {
+                return false;
+            }
+        }
+
+        for (const baseClass of baseClasses) {
             if (isInstantiableClass(baseClass)) {
                 if (isDerivedFrom(baseClass, parentClassType, inheritanceChain)) {
                     if (inheritanceChain) {
