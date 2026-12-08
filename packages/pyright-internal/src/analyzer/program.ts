@@ -273,9 +273,10 @@ export class Program {
     dispose() {
         this._evaluatorRecreationPending = false;
         this._cacheClearPending = false;
-        if ((this._testOnlyChecking || this._experimentalOverloadResult) && !this._disposed) {
+        if (!this._disposed) {
             this._evaluator?.disposeEvaluator();
         }
+        this._experimentalOverloadResult = undefined;
         this.disposeInternal(this._disposed);
 
         this._analyzerNodeInfoContext.dispose();
