@@ -367,18 +367,31 @@ export class SpeculativeTypeTracker {
     }
 
     getSpeculativeType(node: ParseNode, expectedType: Type | undefined): SpeculativeTypeEntry | undefined {
-        if (
-            this._speculativeContextStack.some((context) =>
-                ParseTreeUtils.isNodeContainedWithin(node, context.speculativeRootNode)
-            )
-        ) {
-            const entries = this._speculativeTypeCache.get(node.id);
-            if (entries) {
-                for (const entry of entries) {
-                    if (contextualTypeCacheEntryMatches(entry, expectedType) && this._dependentTypesMatch(entry)) {
-                        return entry;
-                    }
-                }
+        const stackLen = this._speculativeContextStack.length;
+        if (stackLen === 0) {
+            return undefined;
+        }
+
+        const entries = this._speculativeTypeCache.get(node.id);
+        if (!entries) {
+            return undefined;
+        }
+
+        let isContained = false;
+        for (let i = 0; i < stackLen; i++) {
+            if (ParseTreeUtils.isNodeContainedWithin(node, this._speculativeContextStack[i].speculativeRootNode)) {
+                isContained = true;
+                break;
+            }
+        }
+        if (!isContained) {
+            return undefined;
+        }
+
+        for (let i = 0; i < entries.length; i++) {
+            const entry = entries[i];
+            if (contextualTypeCacheEntryMatches(entry, expectedType) && this._dependentTypesMatch(entry)) {
+                return entry;
             }
         }
 
@@ -389,18 +402,28 @@ export class SpeculativeTypeTracker {
     // active dependent types. If not, the cache entry can't be used
     // in the current context.
     private _dependentTypesMatch(entry: SpeculativeTypeEntry): boolean {
-        const cachedDependentTypes = entry.dependentTypes ?? [];
-        if (cachedDependentTypes.length !== this._activeDependentTypes.length) {
+        const activeLen = this._activeDependentTypes.length;
+        const cachedDependentTypes = entry.dependentTypes;
+        if (!cachedDependentTypes || cachedDependentTypes.length === 0) {
+            return activeLen === 0;
+        }
+
+        if (cachedDependentTypes.length !== activeLen) {
             return false;
         }
 
-        return cachedDependentTypes.every((cachedDepType, index) => {
-            const activeDepType = this._activeDependentTypes[index];
+        for (let i = 0; i < activeLen; i++) {
+            const cachedDepType = cachedDependentTypes[i];
+            const activeDepType = this._activeDependentTypes[i];
             if (cachedDepType.speculativeRootNode !== activeDepType.speculativeRootNode) {
                 return false;
             }
 
-            return isTypeSame(cachedDepType.dependentType, activeDepType.dependentType);
-        });
+            if (!isTypeSame(cachedDepType.dependentType, activeDepType.dependentType)) {
+                return false;
+            }
+        }
+
+        return true;
     }
 }
