@@ -981,32 +981,32 @@ export function getEvaluationScopeNode(
                     break;
                 }
 
-                // Decorators are always evaluated outside of the function scope.
-                if (curNode.d.decorators.some((decorator) => decorator === prevNode)) {
-                    break;
-                }
-
-                // The name of the function is evaluated within the containing scope.
-                if (prevNode === curNode.d.name) {
-                    break;
-                }
-
-                if (curNode.d.params.some((param) => param === prevNode)) {
-                    // Default argument expressions are evaluated outside of the function scope.
-                    if (isParamDefaultNode) {
-                        break;
-                    }
-
-                    if (isParamNameNode) {
-                        if (AnalyzerNodeInfo.getScope(curNode, nodeInfo) !== undefined) {
-                            return { node: curNode };
-                        }
-                    }
-                }
-
                 if (prevNode === curNode.d.suite) {
                     if (AnalyzerNodeInfo.getScope(curNode, nodeInfo) !== undefined) {
                         return { node: curNode, useChainedModuleLevelScopes: true };
+                    }
+                } else {
+                    // Decorators are always evaluated outside of the function scope.
+                    if (curNode.d.decorators.length > 0 && curNode.d.decorators.includes(prevNode as DecoratorNode)) {
+                        break;
+                    }
+
+                    // The name of the function is evaluated within the containing scope.
+                    if (prevNode === curNode.d.name) {
+                        break;
+                    }
+
+                    if (curNode.d.params.includes(prevNode as ParameterNode)) {
+                        // Default argument expressions are evaluated outside of the function scope.
+                        if (isParamDefaultNode) {
+                            break;
+                        }
+
+                        if (isParamNameNode) {
+                            if (AnalyzerNodeInfo.getScope(curNode, nodeInfo) !== undefined) {
+                                return { node: curNode };
+                            }
+                        }
                     }
                 }
 
@@ -1023,15 +1023,15 @@ export function getEvaluationScopeNode(
             }
 
             case ParseNodeType.Lambda: {
-                if (curNode.d.params.some((param) => param === prevNode)) {
+                if (!prevNode || prevNode === curNode.d.expr) {
+                    if (AnalyzerNodeInfo.getScope(curNode, nodeInfo) !== undefined) {
+                        return { node: curNode, useChainedModuleLevelScopes: true };
+                    }
+                } else if (curNode.d.params.includes(prevNode as ParameterNode)) {
                     if (isParamNameNode) {
                         if (AnalyzerNodeInfo.getScope(curNode, nodeInfo) !== undefined) {
                             return { node: curNode };
                         }
-                    }
-                } else if (!prevNode || prevNode === curNode.d.expr) {
-                    if (AnalyzerNodeInfo.getScope(curNode, nodeInfo) !== undefined) {
-                        return { node: curNode, useChainedModuleLevelScopes: true };
                     }
                 }
                 break;
@@ -1042,15 +1042,16 @@ export function getEvaluationScopeNode(
                     break;
                 }
 
-                // Decorators are always evaluated outside of the class scope.
-                if (curNode.d.decorators.some((decorator) => decorator === prevNode)) {
-                    break;
-                }
-
                 if (prevNode === curNode.d.suite) {
                     if (AnalyzerNodeInfo.getScope(curNode, nodeInfo) !== undefined) {
                         return { node: curNode };
                     }
+                } else if (
+                    // Decorators are always evaluated outside of the class scope.
+                    curNode.d.decorators.length > 0 &&
+                    curNode.d.decorators.includes(prevNode as DecoratorNode)
+                ) {
+                    break;
                 }
 
                 // Class header expressions (bases, keyword args, type params) are
