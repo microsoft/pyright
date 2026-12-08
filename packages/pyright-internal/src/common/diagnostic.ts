@@ -96,11 +96,13 @@ export namespace DiagnosticRelatedInfo {
     }
 }
 
+const emptyRelatedInfo: DiagnosticRelatedInfo[] = [];
+
 // Represents a single error or warning.
 export class Diagnostic {
     private _actions: DiagnosticAction[] | undefined;
     private _rule: string | undefined;
-    private _relatedInfo: DiagnosticRelatedInfo[] = [];
+    private _relatedInfo: DiagnosticRelatedInfo[] | undefined;
     private _data: any | null = null;
 
     constructor(
@@ -119,7 +121,9 @@ export class Diagnostic {
             actions: this._actions,
             rule: this._rule,
             data: this._data,
-            relatedInfo: this._relatedInfo.map((info) => DiagnosticRelatedInfo.toJsonObj(info)),
+            relatedInfo: this._relatedInfo
+                ? this._relatedInfo.map((info) => DiagnosticRelatedInfo.toJsonObj(info))
+                : [],
         };
     }
 
@@ -127,7 +131,10 @@ export class Diagnostic {
         const diag = new Diagnostic(obj.category, obj.message, obj.range, obj.priority);
         diag._actions = obj.actions;
         diag._rule = obj.rule;
-        diag._relatedInfo = obj.relatedInfo.map((info: any) => DiagnosticRelatedInfo.fromJsonObj(info));
+        diag._relatedInfo =
+            obj.relatedInfo && obj.relatedInfo.length > 0
+                ? obj.relatedInfo.map((info: any) => DiagnosticRelatedInfo.fromJsonObj(info))
+                : undefined;
         diag._data = obj.data;
         return diag;
     }
@@ -161,11 +168,15 @@ export class Diagnostic {
     }
 
     addRelatedInfo(message: string, fileUri: Uri, range: Range, priority: TaskListPriority = TaskListPriority.Normal) {
-        this._relatedInfo.push({ uri: fileUri, message, range, priority });
+        if (!this._relatedInfo) {
+            this._relatedInfo = [{ uri: fileUri, message, range, priority }];
+        } else {
+            this._relatedInfo.push({ uri: fileUri, message, range, priority });
+        }
     }
 
     getRelatedInfo() {
-        return this._relatedInfo;
+        return this._relatedInfo ?? emptyRelatedInfo;
     }
 }
 

@@ -519,6 +519,7 @@ import {
     SuppressedNodeStackEntry,
     SymbolResolutionStackEntry,
     TypeCacheEntry,
+    TypeCacheValue,
     TypeFormTypeCacheEntry,
     ValidateArgTypeOptions,
 } from './typeEvaluator/internals';
@@ -559,10 +560,12 @@ export function createTypeEvaluator(
 
     let functionRecursionMap = new Map<number, FunctionRecursionInfo[]>();
     let codeFlowAnalyzerCache = new Map<number, CodeFlowAnalyzerCacheEntry[]>();
-    let typeCache = new NodeIdCache<TypeCacheEntry>();
+    let typeCache = new NodeIdCache<TypeCacheValue>();
     let contextualLambdaTypeCache: ContextualLambdaTypeCache | undefined;
     let typeFormTypeCache = new Map<number, TypeFormTypeCacheEntry[]>();
     let effectiveTypeCache = new Map<number, Map<string, EffectiveTypeResult>>();
+    let effectiveTypeCacheDefault = new Map<number, EffectiveTypeResult>();
+    let effectiveTypeCacheLastDecl = new Map<number, EffectiveTypeResult>();
     let exceptionTargetSymbolCache = new Map<number, boolean>();
     let expectedTypeCache = new Map<number, ExpectedTypeCacheEntry>();
     let asymmetricAccessorAssignmentCache = new Set<number>();
@@ -571,7 +574,7 @@ export function createTypeEvaluator(
     let printExpressionSpaceCount = 0;
     let incompleteGenCount = 0;
     const returnTypeInferenceContextStack: ReturnTypeInferenceContext[] = [];
-    let returnTypeInferenceTypeCache: Map<number, TypeCacheEntry> | undefined;
+    let returnTypeInferenceTypeCache: Map<number, TypeCacheValue> | undefined;
     let returnTypeInferenceTypeFormTypeCache: Map<number, TypeFormTypeCacheEntry[]> | undefined;
     const signatureTrackerStack: SignatureTrackerStackEntry[] = [];
     let prefetched: Partial<PrefetchedTypes> | undefined;
@@ -640,9 +643,11 @@ export function createTypeEvaluator(
         operationController?.dispose?.();
         functionRecursionMap = new Map<number, FunctionRecursionInfo[]>();
         codeFlowAnalyzerCache = new Map<number, CodeFlowAnalyzerCacheEntry[]>();
-        typeCache = new NodeIdCache<TypeCacheEntry>();
+        typeCache = new NodeIdCache<TypeCacheValue>();
         typeFormTypeCache = new Map<number, TypeFormTypeCacheEntry[]>();
         effectiveTypeCache = new Map<number, Map<string, EffectiveTypeResult>>();
+        effectiveTypeCacheDefault = new Map<number, EffectiveTypeResult>();
+        effectiveTypeCacheLastDecl = new Map<number, EffectiveTypeResult>();
         exceptionTargetSymbolCache = new Map<number, boolean>();
         expectedTypeCache = new Map<number, ExpectedTypeCacheEntry>();
         asymmetricAccessorAssignmentCache = new Set<number>();
@@ -650,6 +655,18 @@ export function createTypeEvaluator(
         prefetched = undefined;
         codeFlowEngine.clearCache();
         speculativeTypeTracker.clearCache();
+    }
+
+    function isTypeResultCacheValue(cacheValue: TypeCacheValue): cacheValue is TypeResult {
+        return (cacheValue as TypeCacheEntry).typeResult === undefined;
+    }
+
+    function getTypeResultFromCacheValue(cacheValue: TypeCacheValue): TypeResult {
+        return isTypeResultCacheValue(cacheValue) ? cacheValue : cacheValue.typeResult;
+    }
+
+    function getFlagsFromCacheValue(cacheValue: TypeCacheValue): EvalFlags | undefined {
+        return isTypeResultCacheValue(cacheValue) ? EvalFlags.None : cacheValue.flags;
     }
 
     function readTypeCacheEntry(node: ParseNode) {
@@ -713,9 +730,13 @@ export function createTypeEvaluator(
         return isTypeCacheEntryValid(readTypeFormTypeCacheEntry(node, expectedType));
     }
 
-    function isTypeCacheEntryValid(cacheEntry: TypeCacheEntry | undefined) {
+    function isTypeCacheEntryValid(cacheEntry: TypeCacheValue | undefined) {
         if (!cacheEntry) {
             return false;
+        }
+
+        if (isTypeResultCacheValue(cacheEntry)) {
+            return true;
         }
 
         return !cacheEntry.typeResult.isIncomplete || cacheEntry.incompleteGenCount === incompleteGenCount;
@@ -723,13 +744,18 @@ export function createTypeEvaluator(
 
     function readTypeCache(node: ParseNode, flags: EvalFlags | undefined): Type | undefined {
         const cacheEntry = readTypeCacheEntry(node);
-        if (!cacheEntry || cacheEntry.typeResult.isIncomplete) {
+        if (!cacheEntry) {
+            return undefined;
+        }
+
+        const typeResult = getTypeResultFromCacheValue(cacheEntry);
+        if (typeResult.isIncomplete) {
             return undefined;
         }
 
         if (evaluatorOptions.verifyTypeCacheEvaluatorFlags || verifyTypeCacheEvaluatorFlags) {
             if (flags !== undefined) {
-                const expectedFlags = cacheEntry.flags;
+                const expectedFlags = getFlagsFromCacheValue(cacheEntry);
 
                 if (expectedFlags !== undefined && flags !== expectedFlags) {
                     const fileInfo = nodeInfo.getFileInfo(node);
@@ -749,7 +775,7 @@ export function createTypeEvaluator(
             }
         }
 
-        return cacheEntry.typeResult.type;
+        return typeResult.type;
     }
 
     function writeTypeCache(
@@ -793,9 +819,13 @@ export function createTypeEvaluator(
                 : typeCache;
 
         const oldValue = typeCacheToUse.get(node.id);
-        updateIncompleteGenerationCount(typeResult, oldValue?.typeResult);
+        updateIncompleteGenerationCount(typeResult, oldValue ? getTypeResultFromCacheValue(oldValue) : undefined);
 
-        typeCacheToUse.set(node.id, { typeResult, flags, incompleteGenCount });
+        const cacheValue: TypeCacheValue =
+            !typeResult.isIncomplete && flags === EvalFlags.None && oldValue !== typeResult
+                ? typeResult
+                : { typeResult, flags, incompleteGenCount };
+        typeCacheToUse.set(node.id, cacheValue);
 
         // If the entry is located within a part of the parse tree that is currently being
         // "speculatively" evaluated, track it so we delete the cached entry when we leave
@@ -828,8 +858,12 @@ export function createTypeEvaluator(
 
     function captureLambdaTypeCacheEntries(node: ParseNode, cache: ContextualLambdaTypeCache, typeResult?: TypeResult) {
         checkForCancellation();
-        const entry = typeResult ? { typeResult, flags: EvalFlags.None, incompleteGenCount } : readTypeCacheEntry(node);
-        if (entry && !entry.typeResult.isIncomplete) {
+        const entry: TypeCacheValue | undefined = typeResult
+            ? !typeResult.isIncomplete
+                ? typeResult
+                : { typeResult, flags: EvalFlags.None, incompleteGenCount }
+            : readTypeCacheEntry(node);
+        if (entry && !getTypeResultFromCacheValue(entry).isIncomplete) {
             captureLambdaTypeCacheEntry(node, cache, entry);
         }
 
@@ -846,8 +880,8 @@ export function createTypeEvaluator(
         }
     }
 
-    function captureLambdaTypeCacheEntry(node: ParseNode, cache: ContextualLambdaTypeCache, entry: TypeCacheEntry) {
-        const nodeEntries = cache.entries.get(node) ?? new Map<number, TypeCacheEntry>();
+    function captureLambdaTypeCacheEntry(node: ParseNode, cache: ContextualLambdaTypeCache, entry: TypeCacheValue) {
+        const nodeEntries = cache.entries.get(node) ?? new Map<number, TypeCacheValue>();
         // Generic inference can revisit a lambda within the same callable branch.
         nodeEntries.set(cache.branchIndex, entry);
         cache.entries.set(node, nodeEntries);
@@ -858,14 +892,16 @@ export function createTypeEvaluator(
             checkForCancellation();
             const nodeEntries = Array.from(branchEntries.values());
             const lastEntry = nodeEntries[nodeEntries.length - 1];
+            const lastTypeResult = getTypeResultFromCacheValue(lastEntry);
+            const currentEntry = readTypeCacheEntry(node);
             writeTypeCache(
                 node,
                 {
-                    ...lastEntry.typeResult,
-                    type: combineTypes(nodeEntries.map((entry) => entry.typeResult.type)),
-                    typeErrors: nodeEntries.some((entry) => entry.typeResult.typeErrors),
+                    ...lastTypeResult,
+                    type: combineTypes(nodeEntries.map((entry) => getTypeResultFromCacheValue(entry).type)),
+                    typeErrors: nodeEntries.some((entry) => getTypeResultFromCacheValue(entry).typeErrors),
                 },
-                readTypeCacheEntry(node)?.flags ?? lastEntry.flags
+                currentEntry ? getFlagsFromCacheValue(currentEntry) : getFlagsFromCacheValue(lastEntry)
             );
 
             const parentCache = contextualLambdaTypeCache;
@@ -1043,11 +1079,16 @@ export function createTypeEvaluator(
         // Prefer the ordinary runtime type when both caches contain an entry for this node.
         // Fall back to the contextual cache so TypeForm-only evaluations remain discoverable.
         const cacheEntry = readTypeCacheEntry(node) ?? readContextualTypeCacheEntryForNode(node);
-        if (!cacheEntry || cacheEntry.typeResult.isIncomplete) {
+        if (!cacheEntry) {
             return undefined;
         }
 
-        return cacheEntry.typeResult.type;
+        const typeResult = getTypeResultFromCacheValue(cacheEntry);
+        if (typeResult.isIncomplete) {
+            return undefined;
+        }
+
+        return typeResult.type;
     }
 
     // Determines the expected type of a specified node based on surrounding
@@ -1241,18 +1282,17 @@ export function createTypeEvaluator(
             ? readTypeFormTypeCacheEntry(node, inferenceContext?.expectedType)
             : readTypeCacheEntry(node);
         if (cacheEntry) {
-            if (!cacheEntry.typeResult.isIncomplete || cacheEntry.incompleteGenCount === incompleteGenCount) {
+            if (isTypeCacheEntryValid(cacheEntry)) {
+                const cachedTypeResult = getTypeResultFromCacheValue(cacheEntry);
                 if (printExpressionTypes) {
                     console.log(
                         `${getPrintExpressionTypesSpaces()}${ParseTreeUtils.printExpression(node)} (${getLineNum(
                             node
-                        )}): Cached ${printType(cacheEntry.typeResult.type)} ${
-                            cacheEntry.typeResult.typeErrors ? ' Errors' : ''
-                        }`
+                        )}): Cached ${printType(cachedTypeResult.type)} ${cachedTypeResult.typeErrors ? ' Errors' : ''}`
                     );
                 }
 
-                return cacheEntry.typeResult;
+                return cachedTypeResult;
             }
         }
 
@@ -15670,31 +15710,32 @@ export function createTypeEvaluator(
     function evaluateTypeForSubnodeWithCache(
         subnode: ParseNode,
         callback: () => void,
-        readCacheEntry: (node: ParseNode) => TypeCacheEntry | undefined
+        readCacheEntry: (node: ParseNode) => TypeCacheValue | undefined
     ): TypeResult | undefined {
         // If the type cache is already populated with a complete type,
         // don't bother doing additional work.
         let cacheEntry = readCacheEntry(subnode);
-        if (cacheEntry && !cacheEntry.typeResult.isIncomplete) {
-            const typeResult = cacheEntry.typeResult;
+        if (cacheEntry) {
+            const typeResult = getTypeResultFromCacheValue(cacheEntry);
+            if (!typeResult.isIncomplete) {
+                // Handle the special case where a function or class is partially evaluated.
+                // Indicate that these are not complete types.
+                if (isFunction(typeResult.type) && FunctionType.isPartiallyEvaluated(typeResult.type)) {
+                    return { ...typeResult, isIncomplete: true };
+                }
 
-            // Handle the special case where a function or class is partially evaluated.
-            // Indicate that these are not complete types.
-            if (isFunction(typeResult.type) && FunctionType.isPartiallyEvaluated(typeResult.type)) {
-                return { ...typeResult, isIncomplete: true };
+                if (isClass(typeResult.type) && ClassType.isPartiallyEvaluated(typeResult.type)) {
+                    return { ...typeResult, isIncomplete: true };
+                }
+
+                return typeResult;
             }
-
-            if (isClass(typeResult.type) && ClassType.isPartiallyEvaluated(typeResult.type)) {
-                return { ...typeResult, isIncomplete: true };
-            }
-
-            return typeResult;
         }
 
         callback();
         cacheEntry = readCacheEntry(subnode);
         if (cacheEntry) {
-            return cacheEntry.typeResult;
+            return getTypeResultFromCacheValue(cacheEntry);
         }
 
         return undefined;
@@ -16667,12 +16708,20 @@ export function createTypeEvaluator(
 
     function inferTypeOfSymbolForUsage(symbol: Symbol, usageNode?: NameNode, useLastDecl = false): EffectiveTypeResult {
         // Look in the inferred type cache to see if we've computed this already.
-        let cacheEntries = effectiveTypeCache.get(symbol.id);
+        // Fast path: when usageNode is undefined (the common case), store directly in flat maps
+        // keyed by symbol.id instead of allocating an inner Map<string, EffectiveTypeResult>.
         const usageNodeId = usageNode ? usageNode.id : undefined;
-        const effectiveTypeCacheKey = `${usageNodeId === undefined ? '.' : usageNodeId.toString()}${
-            useLastDecl ? '*' : ''
-        }`;
-        const cacheEntry = cacheEntries?.get(effectiveTypeCacheKey);
+        let cacheEntries: Map<string, EffectiveTypeResult> | undefined;
+        let effectiveTypeCacheKey: string | undefined;
+        let cacheEntry: EffectiveTypeResult | undefined;
+
+        if (usageNodeId === undefined) {
+            cacheEntry = (useLastDecl ? effectiveTypeCacheLastDecl : effectiveTypeCacheDefault).get(symbol.id);
+        } else {
+            cacheEntries = effectiveTypeCache.get(symbol.id);
+            effectiveTypeCacheKey = useLastDecl ? `${usageNodeId}*` : `${usageNodeId}`;
+            cacheEntry = cacheEntries?.get(effectiveTypeCacheKey);
+        }
 
         if (cacheEntry && !cacheEntry.isIncomplete) {
             return cacheEntry;
@@ -16823,9 +16872,14 @@ export function createTypeEvaluator(
             declsToConsider.splice(0);
         }
 
-        const result = getTypeOfSymbolForDecls(symbol, declsToConsider, effectiveTypeCacheKey);
-        result.includesVariableDecl = includesVariableDecl;
-        result.includesIllegalTypeAliasDecl = includesIllegalTypeAliasDecl;
+        const result = getTypeOfSymbolForDecls(
+            symbol,
+            declsToConsider,
+            effectiveTypeCacheKey,
+            useLastDecl,
+            includesVariableDecl,
+            includesIllegalTypeAliasDecl
+        );
 
         // Add the result to the effective type cache if it doesn't include speculative results.
         if (!result.includesSpeculativeResult) {
@@ -16836,6 +16890,11 @@ export function createTypeEvaluator(
 
         function addToEffectiveTypeCache(result: EffectiveTypeResult) {
             // Add the entry to the cache so we don't need to compute it next time.
+            if (effectiveTypeCacheKey === undefined) {
+                (useLastDecl ? effectiveTypeCacheLastDecl : effectiveTypeCacheDefault).set(symbol.id, result);
+                return;
+            }
+
             if (!cacheEntries) {
                 cacheEntries = new Map<string, EffectiveTypeResult>();
                 effectiveTypeCache.set(symbol.id, cacheEntries);
@@ -16846,7 +16905,14 @@ export function createTypeEvaluator(
     }
 
     // Returns the type of a symbol based on a subset of its declarations.
-    function getTypeOfSymbolForDecls(symbol: Symbol, decls: Declaration[], typeCacheKey: string): EffectiveTypeResult {
+    function getTypeOfSymbolForDecls(
+        symbol: Symbol,
+        decls: Declaration[],
+        typeCacheKey: string | undefined,
+        useLastDecl: boolean,
+        includesVariableDecl: boolean,
+        includesIllegalTypeAliasDecl: boolean
+    ): EffectiveTypeResult {
         const typesToCombine: Type[] = [];
         let isIncomplete = false;
         let sawPendingEvaluation = false;
@@ -16922,8 +16988,11 @@ export function createTypeEvaluator(
         });
 
         // How many times have we already attempted to evaluate this declaration already?
-        const cacheEntries = effectiveTypeCache.get(symbol.id);
-        const evaluationAttempts = (cacheEntries?.get(typeCacheKey)?.evaluationAttempts ?? 0) + 1;
+        const prevEntry =
+            typeCacheKey === undefined
+                ? (useLastDecl ? effectiveTypeCacheLastDecl : effectiveTypeCacheDefault).get(symbol.id)
+                : effectiveTypeCache.get(symbol.id)?.get(typeCacheKey);
+        const evaluationAttempts = (prevEntry?.evaluationAttempts ?? 0) + 1;
 
         let type: Type;
 
@@ -16944,7 +17013,14 @@ export function createTypeEvaluator(
             }
         }
 
-        return { type, isIncomplete, includesSpeculativeResult, evaluationAttempts };
+        return {
+            type,
+            isIncomplete,
+            includesVariableDecl,
+            includesIllegalTypeAliasDecl,
+            includesSpeculativeResult,
+            evaluationAttempts,
+        };
     }
 
     // If a declaration has an explicit type (e.g. a variable with an annotation),
@@ -19426,19 +19502,21 @@ export function createTypeEvaluator(
             !value.typeErrors &&
             !(isFunction(value.type) && FunctionType.isPartiallyEvaluated(value.type)) &&
             !(isClass(value.type) && ClassType.isPartiallyEvaluated(value.type));
+        const liveExpressionEntry = typeCache.get(expression.id);
         if (
             !ids ||
             returnTypeInferenceTypeCache ||
             isSpeculativeModeInUse(undefined) ||
-            typeCache.get(expression.id)?.typeResult !== result ||
-            typeCache.get(expression.id)?.flags !== EvalFlags.None ||
+            !liveExpressionEntry ||
+            getTypeResultFromCacheValue(liveExpressionEntry) !== result ||
+            getFlagsFromCacheValue(liveExpressionEntry) !== EvalFlags.None ||
             !isComplete(result)
         ) {
             return false;
         }
         for (const id of ids) {
             const entry = typeCache.get(id);
-            if ((entry && !isComplete(entry.typeResult)) || typeFormTypeCache.has(id)) {
+            if ((entry && !isComplete(getTypeResultFromCacheValue(entry))) || typeFormTypeCache.has(id)) {
                 return false;
             }
         }
@@ -19460,7 +19538,7 @@ export function createTypeEvaluator(
             !(isFunction(result.type) && FunctionType.isPartiallyEvaluated(result.type)) &&
             !(isClass(result.type) && ClassType.isPartiallyEvaluated(result.type));
         const queryEntry = readContextualTypeCacheEntryForNode(node);
-        if (!queryEntry || !isComplete(queryEntry.typeResult)) {
+        if (!queryEntry || !isComplete(getTypeResultFromCacheValue(queryEntry))) {
             return undefined;
         }
         const entries = [...ids].map((id) => ({
@@ -19472,7 +19550,7 @@ export function createTypeEvaluator(
         const areComplete = () =>
             entries.every(
                 (entry) =>
-                    (!entry.runtime || isComplete(entry.runtime.typeResult)) &&
+                    (!entry.runtime || isComplete(getTypeResultFromCacheValue(entry.runtime))) &&
                     (!entry.typeForm || entry.typeForm.every((e) => isComplete(e.typeResult)))
             );
         if (!areComplete()) {
