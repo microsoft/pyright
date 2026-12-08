@@ -794,7 +794,10 @@ function assignUnconstrainedTypeVar(
             // `T := T | int` arising from protocol matching against `T | int`)
             // are not considered cyclic; existing logic can remove the
             // redundant member.
-            if ((flags & AssignTypeFlags.RejectCyclicLowerBound) !== 0 && typeVarOccursIn(destType, adjSrcType)) {
+            if (
+                (constraints || (flags & AssignTypeFlags.RejectCyclicLowerBound) !== 0) &&
+                typeVarOccursIn(destType, adjSrcType)
+            ) {
                 diag?.addMessage(
                     LocAddendum.typeAssignmentMismatch().format(evaluator.printSrcDestTypes(adjSrcType, destType))
                 );
