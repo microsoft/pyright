@@ -7611,6 +7611,12 @@ export function createTypeEvaluator(
             return false;
         }
 
+        // A constructor's receiver type arguments are the result being constructed rather
+        // than a constraint on the arguments, so they don't limit coverage.
+        if (overload.shared.name === '__init__' || overload.shared.name === '__new__') {
+            return false;
+        }
+
         // A keyword argument matched to **kwargs carries the keyword's name, not the parameter's.
         const paramIndex = overload.shared.parameters.findIndex((param) =>
             pair.paramCategory === ParamCategory.KwargsDict

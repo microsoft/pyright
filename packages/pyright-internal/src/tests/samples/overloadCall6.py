@@ -712,3 +712,17 @@ def func27_receiver_unknown_kwargs(raw, d: Any):
     # receiver-specialized **kwargs parameter doesn't prove coverage.
     m = make_kw17(raw)
     reveal_type(m.kw(d, a=1), expected_text="Unknown")
+
+
+def func28_constructor_receiver_unknown(c: type[dict], m: dict[str, int]):
+    # A constructor's receiver type arguments are the result being constructed,
+    # so a bare dict class keeps its outer type.
+    reveal_type(c(m), expected_text="dict[Unknown, Unknown]")
+    reveal_type(c({"a": 1}), expected_text="dict[Unknown, Unknown]")
+
+    # This should generate an error.
+    x = {c(m)}
+
+def func28_narrowed(data: object):
+    if isinstance(data, dict):
+        reveal_type(type(data)((k, v) for k, v in data.items()), expected_text="dict[Unknown, Unknown]")
