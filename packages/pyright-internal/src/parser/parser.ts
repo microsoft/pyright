@@ -233,6 +233,26 @@ export const enum ParseTextMode {
     FunctionAnnotation,
 }
 
+// V8's `[]` + `push()` pre-allocates a 17-element backing array (~152 bytes).
+// Compacting small AST arrays to exact-sized literals or slices avoids retaining
+// unused capacity on every node for the lifetime of the parse tree.
+function compactArray<T>(arr: T[]): T[] {
+    switch (arr.length) {
+        case 0:
+            return arr;
+        case 1:
+            return [arr[0]];
+        case 2:
+            return [arr[0], arr[1]];
+        case 3:
+            return [arr[0], arr[1], arr[2]];
+        case 4:
+            return [arr[0], arr[1], arr[2], arr[3]];
+        default:
+            return arr.length <= 12 ? arr.slice() : arr;
+    }
+}
+
 // Limit the max child node depth to prevent stack overflows.
 const maxChildNodeDepth = 256;
 
@@ -679,7 +699,12 @@ export class Parser {
             this._getNextToken();
         }
 
-        return TypeParameterListNode.create(this._getOwnerKey(), openBracketToken, closingToken, typeVariableNodes);
+        return TypeParameterListNode.create(
+            this._getOwnerKey(),
+            openBracketToken,
+            closingToken,
+            compactArray(typeVariableNodes)
+        );
     }
 
     // type_param: ['*' | '**'] NAME [':' bound_expr] ['=' default_expr]
@@ -1817,9 +1842,11 @@ export class Parser {
                     break;
                 }
             }
+
+            suite.d.statements = compactArray(suite.d.statements);
         } else {
             const simpleStatement = this._parseSimpleStatement();
-            suite.d.statements.push(simpleStatement);
+            suite.d.statements = [simpleStatement];
             simpleStatement.parent = suite;
         }
 
@@ -2457,7 +2484,7 @@ export class Parser {
             }
         }
 
-        return paramList;
+        return compactArray(paramList);
     }
 
     private _parseParameter(allowAnnotations: boolean): ParameterNode {
@@ -2941,6 +2968,8 @@ export class Parser {
 
                 if (importFromNode.d.imports.length === 0) {
                     this._addSyntaxError(LocMessage.expectedImportSymbols(), this._peekToken());
+                } else {
+                    importFromNode.d.imports = compactArray(importFromNode.d.imports);
                 }
 
                 if (inParen) {
@@ -3112,6 +3141,7 @@ export class Parser {
             extendRange(moduleNameNode, nextToken);
         }
 
+        moduleNameNode.d.nameParts = compactArray(moduleNameNode.d.nameParts);
         return moduleNameNode;
     }
 
@@ -3262,6 +3292,8 @@ export class Parser {
     // simple_stmt: small_stmt (';' small_stmt)* [';'] NEWLINE
     private _parseSimpleStatement(): StatementListNode {
         const statement = StatementListNode.create(this._getOwnerKey(), this._peekToken());
+        let firstStatement: ParseNode | undefined;
+        let statements: ParseNode[] | undefined;
 
         while (true) {
             // Swallow invalid tokens to make sure we make forward progress.
@@ -3294,7 +3326,13 @@ export class Parser {
             }
 
             const smallStatement = this._parseSmallStatement();
-            statement.d.statements.push(smallStatement);
+            if (statements) {
+                statements.push(smallStatement);
+            } else if (firstStatement) {
+                statements = [firstStatement, smallStatement];
+            } else {
+                firstStatement = smallStatement;
+            }
             smallStatement.parent = statement;
             extendRange(statement, smallStatement);
 
@@ -3313,6 +3351,12 @@ export class Parser {
             if (nextTokenType === TokenType.NewLine || nextTokenType === TokenType.EndOfStream) {
                 break;
             }
+        }
+
+        if (statements) {
+            statement.d.statements = compactArray(statements);
+        } else if (firstStatement) {
+            statement.d.statements = [firstStatement];
         }
 
         if (!this._consumeTokenIfType(TokenType.NewLine)) {
@@ -4171,7 +4215,7 @@ export class Parser {
         }
 
         return {
-            list: argList,
+            list: compactArray(argList),
             trailingComma,
         };
     }
@@ -4281,7 +4325,7 @@ export class Parser {
             trailingComma = true;
         }
 
-        return { args: argList, trailingComma };
+        return { args: compactArray(argList), trailingComma };
     }
 
     // argument: ( test [comp_for] |
@@ -4891,7 +4935,7 @@ export class Parser {
             trailingComma = true;
         }
 
-        return { trailingComma, list, parseError };
+        return { trailingComma, list: compactArray(list), parseError };
     }
 
     // expr_stmt: testlist_star_expr (annassign | augassign (yield_expr | testlist) |
@@ -5507,20 +5551,31 @@ export class Parser {
     }
 
     private _parseStringList(): StringListNode {
-        const stringList: (StringNode | FormatStringNode)[] = [];
+        let firstString: StringNode | FormatStringNode | undefined;
+        let stringList: (StringNode | FormatStringNode)[] | undefined;
 
         while (true) {
             const nextToken = this._peekToken();
+            let item: StringNode | FormatStringNode;
             if (nextToken.type === TokenType.String) {
-                stringList.push(this._makeStringNode(this._getNextToken() as StringToken));
+                item = this._makeStringNode(this._getNextToken() as StringToken);
             } else if (nextToken.type === TokenType.FStringStart) {
-                stringList.push(this._parseFormatString(this._getNextToken() as FStringStartToken));
+                item = this._parseFormatString(this._getNextToken() as FStringStartToken);
             } else {
                 break;
             }
+
+            if (stringList) {
+                stringList.push(item);
+            } else if (firstString) {
+                stringList = [firstString, item];
+            } else {
+                firstString = item;
+            }
         }
 
-        const stringNode = StringListNode.create(this._getOwnerKey(), stringList);
+        const strings = stringList ? compactArray(stringList) : firstString ? [firstString] : [];
+        const stringNode = StringListNode.create(this._getOwnerKey(), strings);
 
         // If we're parsing a type annotation, parse the contents of the string.
         if (this._isParsingTypeAnnotation) {
