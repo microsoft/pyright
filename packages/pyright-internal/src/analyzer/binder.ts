@@ -3871,8 +3871,17 @@ export class Binder extends ParseTreeWalker {
             !(this._currentFlowNode!.flags & (FlowFlags.UnreachableStructural | FlowFlags.UnreachableStaticCondition))
         ) {
             // Don't add the same antecedent twice.
-            if (!label.antecedents.some((existing) => existing.id === antecedent.id)) {
-                label.antecedents.push(antecedent);
+            const antecedents = label.antecedents;
+            if (!antecedents.some((existing) => existing.id === antecedent.id)) {
+                if (antecedents.length === 0) {
+                    label.antecedents = [antecedent];
+                } else if (antecedents.length === 1) {
+                    label.antecedents = [antecedents[0], antecedent];
+                } else if (antecedents.length === 2) {
+                    label.antecedents = [antecedents[0], antecedents[1], antecedent];
+                } else {
+                    antecedents.push(antecedent);
+                }
             }
         }
     }

@@ -7099,7 +7099,13 @@ export function createTypeEvaluator(
                                 : callResult.argResults ?? []
                         );
                     }
-                    overloadsUsedForCall.push(overload);
+                    if (overloadsUsedForCall.length === 0) {
+                        overloadsUsedForCall = [overload];
+                    } else if (overloadsUsedForCall.length === 1) {
+                        overloadsUsedForCall = [overloadsUsedForCall[0], overload];
+                    } else {
+                        overloadsUsedForCall.push(overload);
+                    }
 
                     matchedOverload = overload;
                     const matchedOverloadInfo: MatchedOverloadInfo = {
@@ -7769,7 +7775,7 @@ export function createTypeEvaluator(
         let argumentErrors = false;
         let isTypeIncomplete = false;
         let specializedInitSelfType: Type | undefined;
-        const overloadsUsedForCall: FunctionType[] = [];
+        let overloadsUsedForCall: FunctionType[] = [];
 
         if (recursionCount > maxTypeRecursionCount) {
             return { returnType: UnknownType.create(), argumentErrors: true, overloadsUsedForCall };
@@ -7835,8 +7841,17 @@ export function createTypeEvaluator(
                                 isTypeIncomplete = true;
                             }
 
-                            if (callResult.overloadsUsedForCall) {
-                                appendArray(overloadsUsedForCall, callResult.overloadsUsedForCall);
+                            if (callResult.overloadsUsedForCall && callResult.overloadsUsedForCall.length > 0) {
+                                if (overloadsUsedForCall.length === 0) {
+                                    overloadsUsedForCall =
+                                        callResult.overloadsUsedForCall.length === 1
+                                            ? [callResult.overloadsUsedForCall[0]]
+                                            : callResult.overloadsUsedForCall.length === 2
+                                            ? [callResult.overloadsUsedForCall[0], callResult.overloadsUsedForCall[1]]
+                                            : [...callResult.overloadsUsedForCall];
+                                } else {
+                                    appendArray(overloadsUsedForCall, callResult.overloadsUsedForCall);
+                                }
                             }
 
                             specializedInitSelfType = callResult.specializedInitSelfType;
