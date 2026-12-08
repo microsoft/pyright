@@ -7950,19 +7950,15 @@ export function createTypeEvaluator(
             }
         }
 
-        let foundAmbiguousGradualArg = false;
+        let foundAmbiguousAnyArg = false;
         for (let i = 0; i < firstArgParamPairs.length; i++) {
-            const argType = firstArgParamPairs[i].argType;
-            if (
-                (isAnyOrUnknown(argType) || getUnknownInInvariantPosition(argType)) &&
-                doOverloadParamTypesDiffer(matches, i)
-            ) {
-                foundAmbiguousGradualArg = true;
+            if (isAnyOrUnknown(firstArgParamPairs[i].argType) && doOverloadParamTypesDiffer(matches, i)) {
+                foundAmbiguousAnyArg = true;
             }
         }
 
         if (
-            foundAmbiguousGradualArg ||
+            foundAmbiguousAnyArg ||
             matches.some((match) => getOverloadArgParamPairs(match).length !== firstArgParamPairs.length)
         ) {
             return matches;
