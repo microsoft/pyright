@@ -85,6 +85,26 @@ class Leaf(Mid):
         cls.f = replacement
 
 
-# The class-level alias in an intermediate class is still used.
+# The class-level alias is used, but not past a class that reassigns the member
+# through "cls", because the older alias may be stale.
 reveal_type(Mid().f(), expected_text="str")
-reveal_type(Leaf().f(), expected_text="str")
+reveal_type(Leaf().f(), expected_text="object")
+
+
+def as_bytes(self: object) -> bytes:
+    return b""
+
+
+class Registry(Mid):
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        cls.f = as_bytes
+
+
+class RegistryLeaf(Registry):
+    pass
+
+
+# At runtime, "Registry.__init_subclass__" installs "as_bytes" on "RegistryLeaf",
+# so the older "str" alias in "Mid" must not be used.
+reveal_type(RegistryLeaf().f(), expected_text="object")
