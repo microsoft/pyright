@@ -128,32 +128,6 @@ export class AnalyzerNodeInfoStore implements AnalyzerNodeInfoWriter {
     private _lastFileTree: object | undefined;
     private _lastFileInfo: AnalyzerFileInfo | undefined;
 
-    private _getTreeInfo(tree: object): Map<number, StoredNodeInfo> | undefined {
-        if (tree === this._lastInfoTree) {
-            return this._lastTreeInfo;
-        }
-        const treeInfo = this._infoByTree.get(tree);
-        if (treeInfo !== undefined) {
-            this._lastInfoTree = tree;
-            this._lastTreeInfo = treeInfo;
-        }
-        return treeInfo;
-    }
-
-    private _getOrCreateTreeInfo(tree: object): Map<number, StoredNodeInfo> {
-        if (tree === this._lastInfoTree && this._lastTreeInfo !== undefined) {
-            return this._lastTreeInfo;
-        }
-        let treeInfo = this._infoByTree.get(tree);
-        if (!treeInfo) {
-            treeInfo = new Map<number, StoredNodeInfo>();
-            this._infoByTree.set(tree, treeInfo);
-        }
-        this._lastInfoTree = tree;
-        this._lastTreeInfo = treeInfo;
-        return treeInfo;
-    }
-
     get(node: ParseNode): AnalyzerNodeInfo | undefined {
         const entry = this._getTreeInfo(node.a)?.get(node.id);
         return entry && !isFlowNode(entry) ? entry : undefined;
@@ -212,6 +186,32 @@ export class AnalyzerNodeInfoStore implements AnalyzerNodeInfoWriter {
         this._fileInfoByTree.set(root.a, fileInfo);
         this._lastFileTree = root.a;
         this._lastFileInfo = fileInfo;
+    }
+
+    private _getTreeInfo(tree: object): Map<number, StoredNodeInfo> | undefined {
+        if (tree === this._lastInfoTree) {
+            return this._lastTreeInfo;
+        }
+        const treeInfo = this._infoByTree.get(tree);
+        if (treeInfo !== undefined) {
+            this._lastInfoTree = tree;
+            this._lastTreeInfo = treeInfo;
+        }
+        return treeInfo;
+    }
+
+    private _getOrCreateTreeInfo(tree: object): Map<number, StoredNodeInfo> {
+        if (tree === this._lastInfoTree && this._lastTreeInfo !== undefined) {
+            return this._lastTreeInfo;
+        }
+        let treeInfo = this._infoByTree.get(tree);
+        if (!treeInfo) {
+            treeInfo = new Map<number, StoredNodeInfo>();
+            this._infoByTree.set(tree, treeInfo);
+        }
+        this._lastInfoTree = tree;
+        this._lastTreeInfo = treeInfo;
+        return treeInfo;
     }
 }
 
