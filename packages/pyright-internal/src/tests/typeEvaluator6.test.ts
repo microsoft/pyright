@@ -23,6 +23,7 @@ import {
     pythonVersion3_8,
 } from '../common/pythonVersion';
 import { Uri } from '../common/uri/uri';
+import { LocMessage } from '../localization/localize';
 import * as TestUtils from './testUtils';
 
 test('Overload1', () => {
@@ -264,7 +265,33 @@ test('OverloadOverlap1', () => {
 
     configOptions.diagnosticRuleSet.reportOverlappingOverload = 'error';
     analysisResults = TestUtils.typeAnalyzeSampleFiles(['overloadOverlap1.py'], configOptions);
-    TestUtils.validateResults(analysisResults, 32);
+    for (const line of [533, 542]) {
+        assert.ok(
+            !analysisResults[0].errors.some(
+                (diag) =>
+                    diag.getRule() === DiagnosticRule.reportOverlappingOverload && diag.range.start.line + 1 === line
+            )
+        );
+    }
+    for (const [line, name] of [
+        [688, 'func51'],
+        [697, 'func52'],
+        [706, 'func53'],
+    ] as const) {
+        assert.ok(
+            analysisResults[0].errors.some(
+                (diag) =>
+                    diag.range.start.line + 1 === line &&
+                    diag.message ===
+                        LocMessage.overloadReturnTypeMismatch().format({
+                            name,
+                            newIndex: 2,
+                            prevIndex: 1,
+                        })
+            )
+        );
+    }
+    TestUtils.validateResults(analysisResults, 34);
 });
 
 test('TypeGuard1', () => {

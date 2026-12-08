@@ -93,6 +93,7 @@ import { OperatorType, StringTokenFlags, TokenType } from '../parser/tokenizerTy
 import { AnalyzerFileInfo } from './analyzerFileInfo';
 import * as AnalyzerNodeInfo from './analyzerNodeInfo';
 import { ConstraintSolution } from './constraintSolution';
+import { doesTypeVarBecomeNested } from './constraintSolver';
 import { ConstraintTracker } from './constraintTracker';
 import { getBoundCallMethod, getBoundInitMethod, getBoundNewMethod } from './constructors';
 import { addInheritedDataClassEntries } from './dataClasses';
@@ -2714,21 +2715,50 @@ export class Checker extends ParseTreeWalker {
             const prevReturnType = FunctionType.getEffectiveReturnType(prevOverload);
             const returnType = FunctionType.getEffectiveReturnType(functionType);
 
-            if (
-                !prevReturnType ||
-                !returnType ||
-                this._evaluator.assignType(
-                    returnType,
-                    prevReturnType,
-                    /* diag */ undefined,
-                    /* constraints */ undefined,
-                    AssignTypeFlags.RejectCyclicLowerBound
-                )
-            ) {
+            if (!prevReturnType || !returnType) {
                 continue;
             }
 
-            if (this._isOverlappingOverload(prevOverload, functionType, /* partialOverlap */ true)) {
+            const isReturnTypeCompatible = this._evaluator.assignType(
+                returnType,
+                prevReturnType,
+                /* diag */ undefined,
+                /* constraints */ undefined,
+                AssignTypeFlags.Default
+            );
+            let overloadsOverlap: boolean | undefined;
+            if (isReturnTypeCompatible) {
+                const constraints = new ConstraintTracker();
+                overloadsOverlap = this._isOverlappingOverload(
+                    prevOverload,
+                    functionType,
+                    /* partialOverlap */ true,
+                    constraints
+                );
+                if (!overloadsOverlap) {
+                    continue;
+                }
+
+                const parameterConstraints = constraints.clone();
+                const isConstrainedReturnTypeCompatible = this._evaluator.assignType(
+                    returnType,
+                    prevReturnType,
+                    /* diag */ undefined,
+                    constraints,
+                    AssignTypeFlags.Default
+                );
+                if (
+                    isConstrainedReturnTypeCompatible &&
+                    !this._didConstraintBecomeCyclic(parameterConstraints, constraints)
+                ) {
+                    continue;
+                }
+            }
+
+            if (
+                overloadsOverlap ??
+                this._isOverlappingOverload(prevOverload, functionType, /* partialOverlap */ true)
+            ) {
                 const altNode = this._findNodeForOverload(node, prevOverload);
                 this._evaluator.addDiagnostic(
                     DiagnosticRule.reportOverlappingOverload,
@@ -2765,7 +2795,12 @@ export class Checker extends ParseTreeWalker {
         return undefined;
     }
 
-    private _isOverlappingOverload(functionType: FunctionType, prevOverload: FunctionType, partialOverlap: boolean) {
+    private _isOverlappingOverload(
+        functionType: FunctionType,
+        prevOverload: FunctionType,
+        partialOverlap: boolean,
+        constraints?: ConstraintTracker
+    ) {
         // According to precedent, the __get__ method is special-cased and is
         // exempt from overlapping overload checks. It's not clear why this is
         // the case, but for consistency with other type checkers, we'll honor
@@ -2797,13 +2832,24 @@ export class Checker extends ParseTreeWalker {
             prevOverload = makeTypeVarsBound(prevOverload, liveTypeVars);
         }
 
-        return this._evaluator.assignType(
-            functionType,
-            prevOverload,
-            /* diag */ undefined,
-            /* constraints */ undefined,
-            flags
-        );
+        return this._evaluator.assignType(functionType, prevOverload, /* diag */ undefined, constraints, flags);
+    }
+
+    private _didConstraintBecomeCyclic(parameterConstraints: ConstraintTracker, returnConstraints: ConstraintTracker) {
+        const returnConstraintSets = returnConstraints.getConstraintSets();
+
+        return parameterConstraints.getConstraintSets().some((parameterConstraintSet, index) => {
+            const returnConstraintSet = returnConstraintSets[index];
+            return parameterConstraintSet.getTypeVars().some((entry) => {
+                const parameterLowerBound = entry.lowerBound;
+                const returnLowerBound = returnConstraintSet?.getTypeVar(entry.typeVar)?.lowerBound;
+                return (
+                    parameterLowerBound &&
+                    returnLowerBound &&
+                    doesTypeVarBecomeNested(parameterLowerBound, returnLowerBound)
+                );
+            });
+        });
     }
 
     // Determines whether the implementation of an overload is compatible with an

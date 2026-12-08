@@ -221,6 +221,7 @@ export function createOverrideValidation(context: Context) {
         const baseParamDetails = getParamListDetails(baseMethod);
         const overrideParamDetails = getParamListDetails(overrideMethod);
         const constraints = new ConstraintTracker();
+        const paramAssignTypeFlags = AssignTypeFlags.RejectCyclicLowerBound;
 
         let canOverride = true;
 
@@ -263,7 +264,7 @@ export function createOverrideValidation(context: Context) {
                                 baseParamDetails.params[i].type,
                                 diag?.createAddendum(),
                                 constraints,
-                                AssignTypeFlags.Default
+                                paramAssignTypeFlags
                             )
                         ) {
                             LocAddendum.overrideParamType().format({
@@ -406,7 +407,7 @@ export function createOverrideValidation(context: Context) {
                                 baseParamType,
                                 diag?.createAddendum(),
                                 constraints,
-                                AssignTypeFlags.Default
+                                paramAssignTypeFlags
                             )
                         ) {
                             diag?.addMessage(
@@ -468,7 +469,7 @@ export function createOverrideValidation(context: Context) {
                             baseParamType,
                             diag?.createAddendum(),
                             constraints,
-                            AssignTypeFlags.Default
+                            paramAssignTypeFlags
                         )
                     ) {
                         diag?.addMessage(
@@ -513,7 +514,7 @@ export function createOverrideValidation(context: Context) {
                             paramInfo.type,
                             diag?.createAddendum(),
                             constraints,
-                            AssignTypeFlags.Default
+                            paramAssignTypeFlags
                         )
                     ) {
                         diag?.addMessage(
@@ -564,7 +565,7 @@ export function createOverrideValidation(context: Context) {
                                 baseKwargsType,
                                 diag?.createAddendum(),
                                 constraints,
-                                AssignTypeFlags.Default
+                                paramAssignTypeFlags
                             )
                         ) {
                             diag?.addMessage(
