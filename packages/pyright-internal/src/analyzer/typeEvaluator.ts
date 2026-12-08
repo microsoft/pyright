@@ -7569,8 +7569,11 @@ export function createTypeEvaluator(
         return undefined;
     }
 
-    function getOverloadArgParamPairs(match: MatchedOverloadInfo): { argType: Type; paramType: Type }[] {
-        const pairs: { argType: Type; paramType: Type }[] = [];
+    function getOverloadArgParamPairs(
+        match: MatchedOverloadInfo
+    ): { argType: Type; paramType: Type; paramName?: string; paramCategory?: ParamCategory }[] {
+        const pairs: { argType: Type; paramType: Type; paramName?: string; paramCategory?: ParamCategory }[] = [];
+        const overload = match.overload;
 
         // argResults and argParams share validation order: supplied arguments in caller
         // order, followed by synthesized defaults. Preserve that order so the same index
@@ -7582,18 +7585,39 @@ export function createTypeEvaluator(
                 pairs.push({
                     argType: argResult.argType,
                     paramType: argParam?.paramType ?? UnknownType.create(),
+                    paramName: argParam?.paramName,
+                    paramCategory: argParam?.paramCategory,
                 });
             }
         });
 
-        if (match.overload.priv.boundToType && match.overload.priv.strippedFirstParamType) {
+        if (overload.priv.boundToType && overload.priv.strippedFirstParamType) {
             pairs.unshift({
-                argType: match.overload.priv.boundToType,
-                paramType: match.overload.priv.strippedFirstParamType,
+                argType: overload.priv.boundToType,
+                paramType: overload.priv.strippedFirstParamType,
             });
         }
 
         return pairs;
+    }
+
+    // Reports whether a bound overload's parameter is partly Unknown only because it was
+    // specialized for a partly-Unknown receiver, i.e. its declared type has no Unknown.
+    function isReceiverIntroducedUnknownParam(
+        overload: FunctionType,
+        pair: { paramType: Type; paramName?: string; paramCategory?: ParamCategory }
+    ): boolean {
+        if (!overload.priv.boundToType || !pair.paramName || !isPartlyUnknown(pair.paramType)) {
+            return false;
+        }
+
+        // A keyword argument matched to **kwargs carries the keyword's name, not the parameter's.
+        const paramIndex = overload.shared.parameters.findIndex((param) =>
+            pair.paramCategory === ParamCategory.KwargsDict
+                ? param.category === ParamCategory.KwargsDict
+                : param.name === pair.paramName
+        );
+        return paramIndex >= 0 && !isPartlyUnknown(FunctionType.getDeclaredParamType(overload, paramIndex));
     }
 
     // assignType tests one gradual source type, whereas overload step 5 asks whether
@@ -7909,7 +7933,12 @@ export function createTypeEvaluator(
                 argParamPairs.length === firstArgParamPairs.length
                     ? combineMaterializationCoverage(
                           argParamPairs.map((pair, index) =>
-                              areAllMaterializationsAssignable(pair.paramType, firstArgParamPairs[index].argType)
+                              // A parameter whose Unknown was introduced by specializing it for a
+                              // partly-Unknown receiver doesn't prove coverage: other receiver
+                              // materializations specialize it to types the argument may not fit.
+                              isReceiverIntroducedUnknownParam(matches[matchIndex].overload, pair)
+                                  ? false
+                                  : areAllMaterializationsAssignable(pair.paramType, firstArgParamPairs[index].argType)
                           )
                       )
                     : false;

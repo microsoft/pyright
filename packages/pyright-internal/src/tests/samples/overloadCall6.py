@@ -611,3 +611,104 @@ def func23_receiver_unknown_param(raw_keys, key: Any):
     if v is None:
         # This should generate an error.
         v.upper()
+
+
+class Store14(Generic[_T]):
+    def __init__(self, items: list[_T]) -> None:
+        self._items = items
+
+    @overload
+    def lookup(self, keys: list[_T], default: object) -> str: ...
+    @overload
+    def lookup(self, keys: list[int], default: None) -> str | None: ...
+    def lookup(self, keys: Any, default: Any) -> Any:
+        return None
+
+
+def make_store14(raw):
+    return Store14([x for x in raw])
+
+
+def func24_receiver_nested_unknown_param(raw, keys: list[int], default: Any):
+    # The receiver's Unknown type argument specializes overload 1's parameter
+    # to list[Unknown], which doesn't prove coverage: a Store14[str] receiver
+    # with a default of None would select overload 2.
+    st = make_store14(raw)
+    v = st.lookup(keys, default)
+    reveal_type(v, expected_text="str | None")
+    if v is None:
+        # This should generate an error.
+        v.upper()
+
+
+class Matcher15(Generic[_T]):
+    def __init__(self, v: _T) -> None:
+        self._v = v
+
+    @overload
+    def choose(self, x: list[int]) -> str: ...
+    @overload
+    def choose(self, x: _T) -> object: ...
+    def choose(self, x: Any) -> Any:
+        return x
+
+
+def func25_bare_receiver_unknown_param(m: Matcher15, w: list):
+    # A Matcher15[list[str]] receiver would select overload 2, so overload 1
+    # doesn't cover every materialization and the result is ambiguous.
+    reveal_type(m.choose(w), expected_text="Unknown")
+
+@overload
+def func26_bare(x: list, d: object) -> str: ...
+@overload
+def func26_bare(x: list[int] | int, d: int) -> str | int: ...
+def func26_bare(x: Any, d: Any) -> Any:
+    return x
+
+
+@overload
+def func26_unannotated(x, d: int | str) -> str: ...
+@overload
+def func26_unannotated(x: list[int], d: int | bytes) -> str | int: ...
+def func26_unannotated(x: Any, d: Any) -> Any:
+    return x
+
+
+class Holder16:
+    @overload
+    def put(self, x: list) -> str: ...
+    @overload
+    def put(self, x: object) -> str | int: ...
+    def put(self, x: Any) -> Any:
+        return x
+
+
+def func26_declared_unknown_param(w: list, h: Holder16):
+    # An Unknown that comes from the overload's own declaration (a bare
+    # generic or an unannotated parameter) rather than from the receiver
+    # covers every materialization, so the first overload is selected.
+    reveal_type(func26_bare(w, 1), expected_text="str")
+    reveal_type(func26_unannotated(w, 1), expected_text="str")
+    reveal_type(h.put(w), expected_text="str")
+
+class Kw17(Generic[_T]):
+    def __init__(self, v: _T) -> None:
+        self._v = v
+
+    @overload
+    def kw(self, d: object, **kwargs: _T) -> str: ...
+    @overload
+    def kw(self, d: int, **kwargs: int) -> int: ...
+    def kw(self, d: Any, **kwargs: Any) -> Any:
+        return d
+
+
+def make_kw17(raw):
+    return Kw17([x for x in raw][0])
+
+
+def func27_receiver_unknown_kwargs(raw, d: Any):
+    # A Kw17[str] receiver with d=1 would select overload 2, so the
+    # receiver-specialized **kwargs parameter doesn't prove coverage.
+    m = make_kw17(raw)
+    reveal_type(m.kw(d, a=1), expected_text="Unknown")
