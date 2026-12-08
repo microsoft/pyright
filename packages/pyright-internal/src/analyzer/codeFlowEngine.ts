@@ -169,11 +169,6 @@ export interface IncompleteType {
     isRecursionSentinel?: boolean;
 }
 
-interface ReachabilityCacheEntry {
-    reachability: Reachability | undefined;
-    reachabilityFrom?: Map<number, Reachability>;
-}
-
 // Define a user type guard function for IncompleteType.
 export function isIncompleteType(cachedType: CachedType): cachedType is IncompleteType {
     return !!(cachedType as IncompleteType).isIncompleteType;
@@ -183,10 +178,31 @@ export type CachedType = Type | IncompleteType;
 
 interface CodeFlowTypeCache {
     cache: Map<number, CachedType | undefined>;
-    pendingNodes: Set<number>;
-    closedFinallyGateNodes: Set<number>;
+    pendingNodes: Set<number> | undefined;
+    closedFinallyGateNodes: Set<number> | undefined;
     // Monotonic per reference; avoids scanning ordinary flow results for this proof.
     mayHaveExactStringFlow: boolean;
+}
+
+class CodeFlowAnalyzerImpl implements CodeFlowAnalyzer {
+    private readonly _flowNodeTypeCacheSet = new Map<string, CodeFlowTypeCache>();
+
+    constructor(
+        private readonly _getTypeFromCodeFlow: (
+            flowNodeTypeCacheSet: Map<string, CodeFlowTypeCache>,
+            flowNode: FlowNode,
+            reference: CodeFlowReferenceExpressionNode | undefined,
+            options?: FlowNodeTypeOptions
+        ) => FlowNodeTypeResult
+    ) {}
+
+    getTypeFromCodeFlow(
+        flowNode: FlowNode,
+        reference: CodeFlowReferenceExpressionNode | undefined,
+        options?: FlowNodeTypeOptions
+    ): FlowNodeTypeResult {
+        return this._getTypeFromCodeFlow(this._flowNodeTypeCacheSet, flowNode, reference, options);
+    }
 }
 
 // This debugging option prints the control flow graph when getTypeFromCodeFlow is called.
@@ -234,7 +250,8 @@ export function getCodeFlowEngine(
     nodeInfo: AnalyzerNodeInfoAccessor
 ): CodeFlowEngine {
     const isReachableRecursionSet = new Set<number>();
-    const reachabilityCache = new Map<number, ReachabilityCacheEntry>();
+    const reachabilityCache = new Map<number, Reachability>();
+    const reachabilityFromCache = new Map<number, Map<number, Reachability>>();
     const callIsNoReturnCache = new Map<number, boolean>();
     const classNewNotNoReturnCache = new Set<ClassDetailsShared>();
     const isExceptionContextManagerCache = new Map<number, boolean>();
@@ -286,1165 +303,1171 @@ export function getCodeFlowEngine(
         return run.antecedent;
     }
 
-    // Creates a new code flow analyzer that can be used to narrow the types
-    // of the expressions within an execution context. Each code flow analyzer
-    // instance maintains a cache of types it has already determined.
-    function createCodeFlowAnalyzer(): CodeFlowAnalyzer {
-        const flowNodeTypeCacheSet = new Map<string, CodeFlowTypeCache>();
-
-        function getFlowNodeTypeCacheForReference(referenceKey: string) {
-            let flowNodeTypeCache = flowNodeTypeCacheSet.get(referenceKey);
-            if (!flowNodeTypeCache) {
-                flowNodeTypeCache = {
-                    cache: new Map<number, CachedType | undefined>(),
-                    pendingNodes: new Set<number>(),
-                    closedFinallyGateNodes: new Set<number>(),
-                    mayHaveExactStringFlow: false,
-                };
-                flowNodeTypeCacheSet.set(referenceKey, flowNodeTypeCache);
-            }
-
-            return flowNodeTypeCache;
+    function getFlowNodeTypeCacheForReference(
+        flowNodeTypeCacheSet: Map<string, CodeFlowTypeCache>,
+        referenceKey: string
+    ) {
+        let flowNodeTypeCache = flowNodeTypeCacheSet.get(referenceKey);
+        if (!flowNodeTypeCache) {
+            flowNodeTypeCache = {
+                cache: new Map<number, CachedType | undefined>(),
+                pendingNodes: undefined,
+                closedFinallyGateNodes: undefined,
+                mayHaveExactStringFlow: false,
+            };
+            flowNodeTypeCacheSet.set(referenceKey, flowNodeTypeCache);
         }
 
-        // Determines whether any calls to getTypeFromCodeFlow are pending
-        // for an expression other than referenceKeyFilter. This is important in cases
-        // where the type of one expression depends on the type of another
-        // in a loop. If there are other pending evaluations, we will mark the
-        // current evaluation as incomplete and return back to the pending
-        // evaluation.
-        function isGetTypeFromCodeFlowPending(referenceKeyFilter: string | undefined): boolean {
-            if (!referenceKeyFilter) {
-                return false;
-            }
+        return flowNodeTypeCache;
+    }
 
-            for (const [key, value] of flowNodeTypeCacheSet.entries()) {
-                if (key !== referenceKeyFilter && value.pendingNodes.size > 0) {
-                    return true;
-                }
-            }
-
+    // Determines whether any calls to getTypeFromCodeFlow are pending
+    // for an expression other than referenceKeyFilter. This is important in cases
+    // where the type of one expression depends on the type of another
+    // in a loop. If there are other pending evaluations, we will mark the
+    // current evaluation as incomplete and return back to the pending
+    // evaluation.
+    function isGetTypeFromCodeFlowPending(
+        flowNodeTypeCacheSet: Map<string, CodeFlowTypeCache>,
+        referenceKeyFilter: string | undefined
+    ): boolean {
+        if (!referenceKeyFilter) {
             return false;
         }
 
-        // This function has two primary modes. The first is used to determine
-        // the narrowed type of a reference expression based on code flow analysis.
-        // The second (when reference is undefined) is used to determine whether
-        // the specified flowNode is reachable when "never narrowing" is applied.
-        function getTypeFromCodeFlow(
-            flowNode: FlowNode,
-            reference: CodeFlowReferenceExpressionNode | undefined,
-            options?: FlowNodeTypeOptions
-        ): FlowNodeTypeResult {
-            if (enablePrintControlFlowGraph) {
-                printControlFlowGraph(flowNode, reference, 'getTypeFromCodeFlow');
+        for (const [key, value] of flowNodeTypeCacheSet.entries()) {
+            if (key !== referenceKeyFilter && value.pendingNodes && value.pendingNodes.size > 0) {
+                return true;
             }
+        }
 
-            const referenceKey = reference !== undefined ? createKeyForReference(reference) : undefined;
-            let subexpressionReferenceKeys: string[] | undefined;
-            const referenceKeyWithSymbolId =
-                referenceKey !== undefined && options?.targetSymbolId !== undefined
-                    ? referenceKey + `.${options?.targetSymbolId.toString()}`
-                    : '.';
-            const flowNodeTypeCache = getFlowNodeTypeCacheForReference(referenceKeyWithSymbolId);
-            const nameSymbolId = reference?.nodeType === ParseNodeType.Name ? options?.targetSymbolId : undefined;
+        return false;
+    }
 
-            // Caches the type of the flow node in our local cache, keyed by the flow node ID.
-            function setCacheEntry(
-                flowNode: FlowNode,
-                type: Type | undefined,
-                isIncomplete: boolean
-            ): FlowNodeTypeResult {
-                if (!isIncomplete) {
-                    flowIncompleteGeneration++;
-                } else if (type) {
-                    const prevEntry = flowNodeTypeCache.cache.get(flowNode.id);
-                    if (prevEntry) {
-                        const prevIncompleteType = prevEntry as IncompleteType;
+    // This function has two primary modes. The first is used to determine
+    // the narrowed type of a reference expression based on code flow analysis.
+    // The second (when reference is undefined) is used to determine whether
+    // the specified flowNode is reachable when "never narrowing" is applied.
+    function getTypeFromCodeFlow(
+        flowNodeTypeCacheSet: Map<string, CodeFlowTypeCache>,
+        flowNode: FlowNode,
+        reference: CodeFlowReferenceExpressionNode | undefined,
+        options?: FlowNodeTypeOptions
+    ): FlowNodeTypeResult {
+        if (enablePrintControlFlowGraph) {
+            printControlFlowGraph(flowNode, reference, 'getTypeFromCodeFlow');
+        }
 
-                        if (
-                            prevIncompleteType.isIncompleteType &&
-                            prevIncompleteType.type &&
-                            !isTypeSame(prevIncompleteType.type, type, { honorExactStringFlow: true })
-                        ) {
-                            flowIncompleteGeneration++;
-                        }
-                    }
-                }
+        const referenceKey = reference !== undefined ? createKeyForReference(reference) : undefined;
+        let subexpressionReferenceKeys: string[] | undefined;
+        const referenceKeyWithSymbolId =
+            referenceKey !== undefined && options?.targetSymbolId !== undefined
+                ? referenceKey + `.${options?.targetSymbolId.toString()}`
+                : '.';
+        const flowNodeTypeCache = getFlowNodeTypeCacheForReference(flowNodeTypeCacheSet, referenceKeyWithSymbolId);
+        const nameSymbolId = reference?.nodeType === ParseNodeType.Name ? options?.targetSymbolId : undefined;
 
-                // For speculative or incomplete types, we'll create a separate
-                // object. For non-speculative and complete types, we'll store
-                // the type directly.
-                const entry: CachedType | undefined = isIncomplete
-                    ? {
-                          isIncompleteType: true,
-                          type,
-                          incompleteSubtypes: [],
-                          generationCount: flowIncompleteGeneration,
-                      }
-                    : type;
+        // Caches the type of the flow node in our local cache, keyed by the flow node ID.
+        function setCacheEntry(flowNode: FlowNode, type: Type | undefined, isIncomplete: boolean): FlowNodeTypeResult {
+            if (!isIncomplete) {
+                flowIncompleteGeneration++;
+            } else if (type) {
+                const prevEntry = flowNodeTypeCache.cache.get(flowNode.id);
+                if (prevEntry) {
+                    const prevIncompleteType = prevEntry as IncompleteType;
 
-                flowNodeTypeCache.cache.set(flowNode.id, entry);
-                speculativeTypeTracker.trackEntry(flowNodeTypeCache.cache, flowNode.id);
-
-                return FlowNodeTypeResult.create(
-                    type,
-                    isIncomplete,
-                    flowIncompleteGeneration,
-                    isIncomplete ? [] : undefined
-                );
-            }
-
-            function setIncompleteSubtype(
-                flowNode: FlowNode,
-                index: number,
-                type: Type,
-                isIncomplete: boolean,
-                isPending: boolean,
-                evaluationCount: number
-            ) {
-                const cachedEntry = flowNodeTypeCache.cache.get(flowNode.id);
-                if (cachedEntry === undefined || !isIncompleteType(cachedEntry)) {
-                    fail(
-                        'setIncompleteSubtype can be called only on a valid incomplete cache entry: ' +
-                            `prev cache entry?: ${!cachedEntry} ` +
-                            `index=${index} ` +
-                            `isPending=${isPending} ` +
-                            `evaluationCount=${evaluationCount}`
-                    );
-                }
-
-                const incompleteEntries = cachedEntry.incompleteSubtypes;
-                if (index < incompleteEntries.length) {
-                    const oldEntry = incompleteEntries[index];
                     if (
-                        oldEntry.isIncomplete !== isIncomplete ||
-                        !isTypeSame(oldEntry.type, type, { honorExactStringFlow: true })
+                        prevIncompleteType.isIncompleteType &&
+                        prevIncompleteType.type &&
+                        !isTypeSame(prevIncompleteType.type, type, { honorExactStringFlow: true })
                     ) {
-                        incompleteEntries[index] = { type, isIncomplete, isPending, evaluationCount };
                         flowIncompleteGeneration++;
-                    } else if (oldEntry.isPending !== isPending) {
-                        incompleteEntries[index] = { type, isIncomplete, isPending, evaluationCount };
                     }
-                } else {
-                    assert(incompleteEntries.length === index);
-                    incompleteEntries.push({ type, isIncomplete, isPending, evaluationCount });
-                    flowIncompleteGeneration++;
                 }
-
-                let combinedType: Type | undefined;
-                if (cachedEntry.incompleteSubtypes.length > 0) {
-                    // Recompute the effective type based on all of the incomplete
-                    // types we've accumulated so far.
-                    const typesToCombine: Type[] = [];
-
-                    cachedEntry.incompleteSubtypes.forEach((t) => {
-                        if (t.type) {
-                            typesToCombine.push(t.type);
-                        }
-                    });
-
-                    combinedType = typesToCombine.length > 0 ? combineTypes(typesToCombine) : undefined;
-                }
-
-                cachedEntry.type = combinedType;
-                cachedEntry.generationCount = flowIncompleteGeneration;
-
-                return getCacheEntry(flowNode);
             }
 
-            // Cache either contains a type or an object that represents an incomplete type.
-            // Incomplete types are types that haven't gone through all flow nodes yet.
-            // Incomplete only happens for branch and loop nodes.
-            function getCacheEntry(flowNode: FlowNode): FlowNodeTypeResult | undefined {
-                if (!flowNodeTypeCache.cache.has(flowNode.id)) {
-                    return undefined;
-                }
+            // For speculative or incomplete types, we'll create a separate
+            // object. For non-speculative and complete types, we'll store
+            // the type directly.
+            const entry: CachedType | undefined = isIncomplete
+                ? {
+                      isIncompleteType: true,
+                      type,
+                      incompleteSubtypes: [],
+                      generationCount: flowIncompleteGeneration,
+                  }
+                : type;
 
-                const cachedEntry = flowNodeTypeCache.cache.get(flowNode.id);
-                if (cachedEntry === undefined) {
-                    return FlowNodeTypeResult.create(/* type */ undefined, /* isIncomplete */ false);
-                }
+            flowNodeTypeCache.cache.set(flowNode.id, entry);
+            speculativeTypeTracker.trackEntry(flowNodeTypeCache.cache, flowNode.id);
 
-                if (!isIncompleteType(cachedEntry)) {
-                    return FlowNodeTypeResult.create(cachedEntry, /* isIncomplete */ false);
-                }
+            return FlowNodeTypeResult.create(
+                type,
+                isIncomplete,
+                flowIncompleteGeneration,
+                isIncomplete ? [] : undefined
+            );
+        }
 
-                return FlowNodeTypeResult.create(
-                    cachedEntry.type,
-                    /* isIncomplete */ true,
-                    cachedEntry.generationCount,
-                    cachedEntry.incompleteSubtypes
+        function setIncompleteSubtype(
+            flowNode: FlowNode,
+            index: number,
+            type: Type,
+            isIncomplete: boolean,
+            isPending: boolean,
+            evaluationCount: number
+        ) {
+            const cachedEntry = flowNodeTypeCache.cache.get(flowNode.id);
+            if (cachedEntry === undefined || !isIncompleteType(cachedEntry)) {
+                fail(
+                    'setIncompleteSubtype can be called only on a valid incomplete cache entry: ' +
+                        `prev cache entry?: ${!cachedEntry} ` +
+                        `index=${index} ` +
+                        `isPending=${isPending} ` +
+                        `evaluationCount=${evaluationCount}`
                 );
             }
 
-            function deleteCacheEntry(flowNode: FlowNode) {
-                flowNodeTypeCache.cache.delete(flowNode.id);
+            const incompleteEntries = cachedEntry.incompleteSubtypes;
+            if (index < incompleteEntries.length) {
+                const oldEntry = incompleteEntries[index];
+                if (
+                    oldEntry.isIncomplete !== isIncomplete ||
+                    !isTypeSame(oldEntry.type, type, { honorExactStringFlow: true })
+                ) {
+                    incompleteEntries[index] = { type, isIncomplete, isPending, evaluationCount };
+                    flowIncompleteGeneration++;
+                } else if (oldEntry.isPending !== isPending) {
+                    incompleteEntries[index] = { type, isIncomplete, isPending, evaluationCount };
+                }
+            } else {
+                assert(incompleteEntries.length === index);
+                incompleteEntries.push({ type, isIncomplete, isPending, evaluationCount });
+                flowIncompleteGeneration++;
             }
 
-            // Cleans any "incomplete unknowns" from the specified set of entries
-            // to compute the final type.
-            function cleanIncompleteUnknownForCacheEntry(cacheEntry: FlowNodeTypeResult): Type | undefined {
-                if (!cacheEntry.type) {
-                    return undefined;
-                }
-
-                if (!cacheEntry.incompleteSubtypes || cacheEntry.incompleteSubtypes.length === 0) {
-                    return cleanIncompleteUnknown(cacheEntry.type);
-                }
-
+            let combinedType: Type | undefined;
+            if (cachedEntry.incompleteSubtypes.length > 0) {
+                // Recompute the effective type based on all of the incomplete
+                // types we've accumulated so far.
                 const typesToCombine: Type[] = [];
 
-                cacheEntry.incompleteSubtypes?.forEach((entry) => {
-                    if (entry.type && !isIncompleteUnknown(entry.type)) {
-                        typesToCombine.push(cleanIncompleteUnknown(entry.type));
+                cachedEntry.incompleteSubtypes.forEach((t) => {
+                    if (t.type) {
+                        typesToCombine.push(t.type);
                     }
                 });
 
-                return combineTypes(typesToCombine);
+                combinedType = typesToCombine.length > 0 ? combineTypes(typesToCombine) : undefined;
             }
 
-            function evaluateAssignmentFlowNode(flowNode: FlowAssignment): TypeResult | undefined {
-                // For function and class nodes, the reference node is the name
-                // node, but we need to use the parent node (the FunctionNode or ClassNode)
-                // to access the decorated type in the type cache.
-                let nodeForCacheLookup: ParseNode = flowNode.node;
-                const parentNode = flowNode.node.parent;
-                if (parentNode) {
-                    if (parentNode.nodeType === ParseNodeType.Function || parentNode.nodeType === ParseNodeType.Class) {
-                        nodeForCacheLookup = parentNode;
-                    }
+            cachedEntry.type = combinedType;
+            cachedEntry.generationCount = flowIncompleteGeneration;
+
+            return getCacheEntry(flowNode);
+        }
+
+        // Cache either contains a type or an object that represents an incomplete type.
+        // Incomplete types are types that haven't gone through all flow nodes yet.
+        // Incomplete only happens for branch and loop nodes.
+        function getCacheEntry(flowNode: FlowNode): FlowNodeTypeResult | undefined {
+            if (!flowNodeTypeCache.cache.has(flowNode.id)) {
+                return undefined;
+            }
+
+            const cachedEntry = flowNodeTypeCache.cache.get(flowNode.id);
+            if (cachedEntry === undefined) {
+                return FlowNodeTypeResult.create(/* type */ undefined, /* isIncomplete */ false);
+            }
+
+            if (!isIncompleteType(cachedEntry)) {
+                return FlowNodeTypeResult.create(cachedEntry, /* isIncomplete */ false);
+            }
+
+            return FlowNodeTypeResult.create(
+                cachedEntry.type,
+                /* isIncomplete */ true,
+                cachedEntry.generationCount,
+                cachedEntry.incompleteSubtypes
+            );
+        }
+
+        function deleteCacheEntry(flowNode: FlowNode) {
+            flowNodeTypeCache.cache.delete(flowNode.id);
+        }
+
+        // Cleans any "incomplete unknowns" from the specified set of entries
+        // to compute the final type.
+        function cleanIncompleteUnknownForCacheEntry(cacheEntry: FlowNodeTypeResult): Type | undefined {
+            if (!cacheEntry.type) {
+                return undefined;
+            }
+
+            if (!cacheEntry.incompleteSubtypes || cacheEntry.incompleteSubtypes.length === 0) {
+                return cleanIncompleteUnknown(cacheEntry.type);
+            }
+
+            const typesToCombine: Type[] = [];
+
+            cacheEntry.incompleteSubtypes?.forEach((entry) => {
+                if (entry.type && !isIncompleteUnknown(entry.type)) {
+                    typesToCombine.push(cleanIncompleteUnknown(entry.type));
+                }
+            });
+
+            return combineTypes(typesToCombine);
+        }
+
+        function evaluateAssignmentFlowNode(flowNode: FlowAssignment): TypeResult | undefined {
+            // For function and class nodes, the reference node is the name
+            // node, but we need to use the parent node (the FunctionNode or ClassNode)
+            // to access the decorated type in the type cache.
+            let nodeForCacheLookup: ParseNode = flowNode.node;
+            const parentNode = flowNode.node.parent;
+            if (parentNode) {
+                if (parentNode.nodeType === ParseNodeType.Function || parentNode.nodeType === ParseNodeType.Class) {
+                    nodeForCacheLookup = parentNode;
+                }
+            }
+
+            return evaluator.evaluateTypeForSubnode(nodeForCacheLookup, () => {
+                evaluator.evaluateTypesForStatement(flowNode.node);
+            });
+        }
+
+        function preventRecursion<T>(flowNode: FlowNode, callback: () => T): T {
+            let pendingNodes = flowNodeTypeCache.pendingNodes;
+            if (!pendingNodes) {
+                pendingNodes = new Set<number>();
+                flowNodeTypeCache.pendingNodes = pendingNodes;
+            }
+            pendingNodes.add(flowNode.id);
+
+            try {
+                const result = callback();
+                pendingNodes.delete(flowNode.id);
+                if (pendingNodes.size === 0) {
+                    flowNodeTypeCache.pendingNodes = undefined;
+                }
+                return result;
+            } catch (e) {
+                // Don't use a "finally" clause here because the TypeScript
+                // debugger doesn't handle "step out" well with finally clauses.
+                pendingNodes.delete(flowNode.id);
+                if (pendingNodes.size === 0) {
+                    flowNodeTypeCache.pendingNodes = undefined;
+                }
+                throw e;
+            }
+        }
+
+        // If this flow has no knowledge of the target expression, it returns undefined.
+        // If the start flow node for this scope is reachable, the typeAtStart value is
+        // returned.
+        function getTypeFromFlowNode(flowNode: FlowNode): FlowNodeTypeResult {
+            let curFlowNode = flowNode;
+
+            // This is a frequently-called routine, so it's a good place to call
+            // the cancellation check. If the operation is canceled, an exception
+            // will be thrown at this point.
+            evaluator.checkForCancellation();
+
+            let unrelatedAssignments = 0;
+            while (true) {
+                if (
+                    nameSymbolId !== undefined &&
+                    unrelatedAssignments >= assignmentRunThreshold &&
+                    isPlainNameAssignment(curFlowNode)
+                ) {
+                    // Plain assignments to other symbols cannot cache a result or be pending for this name.
+                    curFlowNode = findInNameAssignmentRun(curFlowNode, nameSymbolId);
+                }
+                if (unrelatedAssignments && !isPlainNameAssignment(curFlowNode)) {
+                    unrelatedAssignments = 0;
                 }
 
-                return evaluator.evaluateTypeForSubnode(nodeForCacheLookup, () => {
-                    evaluator.evaluateTypesForStatement(flowNode.node);
-                });
-            }
-
-            function preventRecursion<T>(flowNode: FlowNode, callback: () => T): T {
-                flowNodeTypeCache.pendingNodes.add(flowNode.id);
-
-                try {
-                    const result = callback();
-                    flowNodeTypeCache.pendingNodes.delete(flowNode.id);
-                    return result;
-                } catch (e) {
-                    // Don't use a "finally" clause here because the TypeScript
-                    // debugger doesn't handle "step out" well with finally clauses.
-                    flowNodeTypeCache.pendingNodes.delete(flowNode.id);
-                    throw e;
-                }
-            }
-
-            // If this flow has no knowledge of the target expression, it returns undefined.
-            // If the start flow node for this scope is reachable, the typeAtStart value is
-            // returned.
-            function getTypeFromFlowNode(flowNode: FlowNode): FlowNodeTypeResult {
-                let curFlowNode = flowNode;
-
-                // This is a frequently-called routine, so it's a good place to call
-                // the cancellation check. If the operation is canceled, an exception
-                // will be thrown at this point.
-                evaluator.checkForCancellation();
-
-                let unrelatedAssignments = 0;
-                while (true) {
-                    if (
-                        nameSymbolId !== undefined &&
-                        unrelatedAssignments >= assignmentRunThreshold &&
-                        isPlainNameAssignment(curFlowNode)
-                    ) {
-                        // Plain assignments to other symbols cannot cache a result or be pending for this name.
-                        curFlowNode = findInNameAssignmentRun(curFlowNode, nameSymbolId);
-                    }
-                    if (unrelatedAssignments && !isPlainNameAssignment(curFlowNode)) {
-                        unrelatedAssignments = 0;
+                // Have we already been here? If so, use the cached value.
+                const cachedEntry = getCacheEntry(curFlowNode);
+                if (cachedEntry) {
+                    if (!cachedEntry.isIncomplete) {
+                        return cachedEntry;
                     }
 
-                    // Have we already been here? If so, use the cached value.
-                    const cachedEntry = getCacheEntry(curFlowNode);
-                    if (cachedEntry) {
-                        if (!cachedEntry.isIncomplete) {
-                            return cachedEntry;
-                        }
-
-                        // If the cached entry is incomplete, we can use it only if nothing
-                        // has changed that may cause the previously-reported incomplete type to change.
-                        if (cachedEntry.generationCount === flowIncompleteGeneration) {
-                            return FlowNodeTypeResult.create(
-                                cleanIncompleteUnknownForCacheEntry(cachedEntry),
-                                /* isIncomplete */ true
-                            );
-                        }
-                    }
-
-                    // Check for recursion.
-                    if (flowNodeTypeCache.pendingNodes.has(curFlowNode.id)) {
+                    // If the cached entry is incomplete, we can use it only if nothing
+                    // has changed that may cause the previously-reported incomplete type to change.
+                    if (cachedEntry.generationCount === flowIncompleteGeneration) {
                         return FlowNodeTypeResult.create(
-                            cachedEntry?.type ?? UnknownType.create(/* isIncomplete */ true),
+                            cleanIncompleteUnknownForCacheEntry(cachedEntry),
                             /* isIncomplete */ true
                         );
                     }
+                }
 
-                    if (curFlowNode.flags & (FlowFlags.UnreachableStaticCondition | FlowFlags.UnreachableStructural)) {
-                        // We can get here if there are nodes in a compound logical expression
-                        // (e.g. "False and x") that are never executed but are evaluated.
-                        return setCacheEntry(curFlowNode, NeverType.createNever(), /* isIncomplete */ false);
+                // Check for recursion.
+                if (flowNodeTypeCache.pendingNodes?.has(curFlowNode.id)) {
+                    return FlowNodeTypeResult.create(
+                        cachedEntry?.type ?? UnknownType.create(/* isIncomplete */ true),
+                        /* isIncomplete */ true
+                    );
+                }
+
+                if (curFlowNode.flags & (FlowFlags.UnreachableStaticCondition | FlowFlags.UnreachableStructural)) {
+                    // We can get here if there are nodes in a compound logical expression
+                    // (e.g. "False and x") that are never executed but are evaluated.
+                    return setCacheEntry(curFlowNode, NeverType.createNever(), /* isIncomplete */ false);
+                }
+
+                if (
+                    curFlowNode.flags & FlowFlags.VariableAnnotation ||
+                    (curFlowNode.flags & FlowFlags.Mutation && !(curFlowNode.flags & FlowFlags.Unbind))
+                ) {
+                    const varAnnotationNode = curFlowNode as FlowVariableAnnotation;
+                    curFlowNode = varAnnotationNode.antecedent;
+                    continue;
+                }
+
+                if (curFlowNode.flags & FlowFlags.Call) {
+                    const callFlowNode = curFlowNode as FlowCall;
+
+                    // If this function returns a "NoReturn" type, that means
+                    // it always raises an exception or otherwise doesn't return,
+                    // so we can assume that the code before this is unreachable.
+                    if (isCallNoReturn(evaluator, callFlowNode)) {
+                        return setCacheEntry(curFlowNode, /* type */ undefined, /* isIncomplete */ false);
                     }
 
-                    if (
-                        curFlowNode.flags & FlowFlags.VariableAnnotation ||
-                        (curFlowNode.flags & FlowFlags.Mutation && !(curFlowNode.flags & FlowFlags.Unbind))
-                    ) {
-                        const varAnnotationNode = curFlowNode as FlowVariableAnnotation;
-                        curFlowNode = varAnnotationNode.antecedent;
-                        continue;
-                    }
+                    const deletionCall = reference ? getTypedDictKeyDeletionCall(callFlowNode.node) : undefined;
+                    if (deletionCall && reference && isMatchingExpression(reference, deletionCall.d.leftExpr)) {
+                        const narrowedResult = preventRecursion(callFlowNode, () => {
+                            const flowTypeResult = getTypeFromFlowNode(callFlowNode.antecedent);
+                            let keyTypeResult: TypeResult | undefined;
 
-                    if (curFlowNode.flags & FlowFlags.Call) {
-                        const callFlowNode = curFlowNode as FlowCall;
-
-                        // If this function returns a "NoReturn" type, that means
-                        // it always raises an exception or otherwise doesn't return,
-                        // so we can assume that the code before this is unreachable.
-                        if (isCallNoReturn(evaluator, callFlowNode)) {
-                            return setCacheEntry(curFlowNode, /* type */ undefined, /* isIncomplete */ false);
-                        }
-
-                        const deletionCall = reference ? getTypedDictKeyDeletionCall(callFlowNode.node) : undefined;
-                        if (deletionCall && reference && isMatchingExpression(reference, deletionCall.d.leftExpr)) {
-                            const narrowedResult = preventRecursion(callFlowNode, () => {
-                                const flowTypeResult = getTypeFromFlowNode(callFlowNode.antecedent);
-                                let keyTypeResult: TypeResult | undefined;
-
-                                if (flowTypeResult.type) {
-                                    flowTypeResult.type = mapSubtypes(flowTypeResult.type, (subtype) => {
-                                        if (isClass(subtype) && ClassType.isTypedDictClass(subtype)) {
-                                            const keyArg = callFlowNode.node.d.args[0];
-                                            if (
-                                                (deletionCall.d.member.d.value === 'pop' ||
-                                                    deletionCall.d.member.d.value === '__delitem__') &&
-                                                keyArg &&
-                                                keyArg.d.argCategory === ArgCategory.Simple &&
-                                                !keyArg.d.name
-                                            ) {
-                                                keyTypeResult ??= evaluator.getTypeOfExpression(keyArg.d.valueExpr);
-                                            }
-                                            return narrowForKeyDeletion(
-                                                subtype,
-                                                keyTypeResult?.type ?? UnknownType.create()
-                                            );
+                            if (flowTypeResult.type) {
+                                flowTypeResult.type = mapSubtypes(flowTypeResult.type, (subtype) => {
+                                    if (isClass(subtype) && ClassType.isTypedDictClass(subtype)) {
+                                        const keyArg = callFlowNode.node.d.args[0];
+                                        if (
+                                            (deletionCall.d.member.d.value === 'pop' ||
+                                                deletionCall.d.member.d.value === '__delitem__') &&
+                                            keyArg &&
+                                            keyArg.d.argCategory === ArgCategory.Simple &&
+                                            !keyArg.d.name
+                                        ) {
+                                            keyTypeResult ??= evaluator.getTypeOfExpression(keyArg.d.valueExpr);
                                         }
-                                        return subtype;
-                                    });
-                                }
-
-                                if (keyTypeResult?.isIncomplete) {
-                                    flowTypeResult.isIncomplete = true;
-                                }
-                                return flowTypeResult;
-                            });
-
-                            return setCacheEntry(curFlowNode, narrowedResult?.type, !!narrowedResult?.isIncomplete);
-                        }
-
-                        curFlowNode = callFlowNode.antecedent;
-                        continue;
-                    }
-
-                    if (curFlowNode.flags & (FlowFlags.Assignment | FlowFlags.Mutation)) {
-                        const assignmentFlowNode = curFlowNode as FlowAssignment;
-                        const targetNode = assignmentFlowNode.node;
-
-                        // Are we targeting the same symbol? We need to do this extra check because the same
-                        // symbol name might refer to different symbols in different scopes (e.g. a list
-                        // comprehension introduces a new scope).
-                        if (reference) {
-                            if (
-                                !(curFlowNode.flags & FlowFlags.Mutation) &&
-                                options?.targetSymbolId === assignmentFlowNode.targetSymbolId &&
-                                isMatchingExpression(reference, targetNode)
-                            ) {
-                                // Is this a special "unbind" assignment? If so,
-                                // we can handle it immediately without any further evaluation.
-                                if (curFlowNode.flags & FlowFlags.Unbind) {
-                                    // Don't treat unbound assignments to indexed expressions (i.e. "del x[0]")
-                                    // as true deletions. The most common use case for "del x[0]" is in a list,
-                                    // and the list class treats this as an element deletion, not an assignment.
-                                    if (reference.nodeType === ParseNodeType.Index) {
-                                        // No need to explore further.
-                                        return setCacheEntry(curFlowNode, undefined, /* isIncomplete */ false);
-                                    }
-
-                                    // Don't treat unbound assignments to member access expressions (i.e. "del a.x")
-                                    // as true deletions either. These may go through a descriptor object __delete__
-                                    // method or a __delattr__ method on the class.
-                                    if (reference.nodeType === ParseNodeType.MemberAccess) {
-                                        // No need to explore further.
-                                        return setCacheEntry(curFlowNode, undefined, /* isIncomplete */ false);
-                                    }
-
-                                    return setCacheEntry(curFlowNode, UnboundType.create(), /* isIncomplete */ false);
-                                }
-
-                                let flowTypeResult = preventRecursion(curFlowNode, () =>
-                                    evaluateAssignmentFlowNode(assignmentFlowNode)
-                                );
-
-                                if (flowTypeResult) {
-                                    if (isTypeAliasPlaceholder(flowTypeResult.type)) {
-                                        // Don't cache a recursive type alias placeholder.
-                                        return FlowNodeTypeResult.create(flowTypeResult.type, /* isIncomplete */ true);
-                                    } else if (
-                                        reference.nodeType === ParseNodeType.MemberAccess &&
-                                        evaluator.isAsymmetricAccessorAssignment(targetNode)
-                                    ) {
-                                        // Reset to the read type so subsequent conditions can narrow it.
-                                        flowTypeResult = options?.typeAtStart;
-                                    }
-                                }
-
-                                return setCacheEntry(curFlowNode, flowTypeResult?.type, !!flowTypeResult?.isIncomplete);
-                            }
-
-                            // Assigning or deleting a TypedDict key changes its known presence.
-                            if (
-                                targetNode.nodeType === ParseNodeType.Index &&
-                                isMatchingExpression(reference, targetNode.d.leftExpr)
-                            ) {
-                                if (
-                                    targetNode.d.items.length === 1 &&
-                                    !targetNode.d.trailingComma &&
-                                    !targetNode.d.items[0].d.name &&
-                                    targetNode.d.items[0].d.argCategory === ArgCategory.Simple
-                                ) {
-                                    const keyNode = targetNode.d.items[0].d.valueExpr;
-                                    const isKeyDeletion = (assignmentFlowNode.flags & FlowFlags.Unbind) !== 0;
-                                    let keyValue: string | undefined;
-                                    if (
-                                        keyNode.nodeType === ParseNodeType.StringList &&
-                                        keyNode.d.strings.length === 1 &&
-                                        keyNode.d.strings[0].nodeType === ParseNodeType.String
-                                    ) {
-                                        keyValue = keyNode.d.strings[0].d.value;
-                                    }
-
-                                    if (
-                                        isKeyDeletion ||
-                                        (targetNode.parent?.nodeType === ParseNodeType.Assignment &&
-                                            keyValue !== undefined)
-                                    ) {
-                                        const narrowedResult = preventRecursion(assignmentFlowNode, () => {
-                                            const flowTypeResult = getTypeFromFlowNode(assignmentFlowNode.antecedent);
-                                            let keyTypeResult: TypeResult | undefined;
-
-                                            if (flowTypeResult.type) {
-                                                flowTypeResult.type = mapSubtypes(flowTypeResult.type, (subtype) => {
-                                                    if (isClass(subtype) && ClassType.isTypedDictClass(subtype)) {
-                                                        if (isKeyDeletion) {
-                                                            keyTypeResult ??= evaluator.getTypeOfExpression(keyNode);
-                                                            return narrowForKeyDeletion(subtype, keyTypeResult.type);
-                                                        } else if (keyValue !== undefined) {
-                                                            return narrowForKeyAssignment(subtype, keyValue);
-                                                        }
-                                                    }
-                                                    return subtype;
-                                                });
-                                            }
-
-                                            if (keyTypeResult?.isIncomplete) {
-                                                flowTypeResult.isIncomplete = true;
-                                            }
-                                            return flowTypeResult;
-                                        });
-
-                                        return setCacheEntry(
-                                            curFlowNode,
-                                            narrowedResult?.type,
-                                            !!narrowedResult?.isIncomplete
+                                        return narrowForKeyDeletion(
+                                            subtype,
+                                            keyTypeResult?.type ?? UnknownType.create()
                                         );
                                     }
+                                    return subtype;
+                                });
+                            }
+
+                            if (keyTypeResult?.isIncomplete) {
+                                flowTypeResult.isIncomplete = true;
+                            }
+                            return flowTypeResult;
+                        });
+
+                        return setCacheEntry(curFlowNode, narrowedResult?.type, !!narrowedResult?.isIncomplete);
+                    }
+
+                    curFlowNode = callFlowNode.antecedent;
+                    continue;
+                }
+
+                if (curFlowNode.flags & (FlowFlags.Assignment | FlowFlags.Mutation)) {
+                    const assignmentFlowNode = curFlowNode as FlowAssignment;
+                    const targetNode = assignmentFlowNode.node;
+
+                    // Are we targeting the same symbol? We need to do this extra check because the same
+                    // symbol name might refer to different symbols in different scopes (e.g. a list
+                    // comprehension introduces a new scope).
+                    if (reference) {
+                        if (
+                            !(curFlowNode.flags & FlowFlags.Mutation) &&
+                            options?.targetSymbolId === assignmentFlowNode.targetSymbolId &&
+                            isMatchingExpression(reference, targetNode)
+                        ) {
+                            // Is this a special "unbind" assignment? If so,
+                            // we can handle it immediately without any further evaluation.
+                            if (curFlowNode.flags & FlowFlags.Unbind) {
+                                // Don't treat unbound assignments to indexed expressions (i.e. "del x[0]")
+                                // as true deletions. The most common use case for "del x[0]" is in a list,
+                                // and the list class treats this as an element deletion, not an assignment.
+                                if (reference.nodeType === ParseNodeType.Index) {
+                                    // No need to explore further.
+                                    return setCacheEntry(curFlowNode, undefined, /* isIncomplete */ false);
+                                }
+
+                                // Don't treat unbound assignments to member access expressions (i.e. "del a.x")
+                                // as true deletions either. These may go through a descriptor object __delete__
+                                // method or a __delattr__ method on the class.
+                                if (reference.nodeType === ParseNodeType.MemberAccess) {
+                                    // No need to explore further.
+                                    return setCacheEntry(curFlowNode, undefined, /* isIncomplete */ false);
+                                }
+
+                                return setCacheEntry(curFlowNode, UnboundType.create(), /* isIncomplete */ false);
+                            }
+
+                            let flowTypeResult = preventRecursion(curFlowNode, () =>
+                                evaluateAssignmentFlowNode(assignmentFlowNode)
+                            );
+
+                            if (flowTypeResult) {
+                                if (isTypeAliasPlaceholder(flowTypeResult.type)) {
+                                    // Don't cache a recursive type alias placeholder.
+                                    return FlowNodeTypeResult.create(flowTypeResult.type, /* isIncomplete */ true);
+                                } else if (
+                                    reference.nodeType === ParseNodeType.MemberAccess &&
+                                    evaluator.isAsymmetricAccessorAssignment(targetNode)
+                                ) {
+                                    // Reset to the read type so subsequent conditions can narrow it.
+                                    flowTypeResult = options?.typeAtStart;
                                 }
                             }
 
+                            return setCacheEntry(curFlowNode, flowTypeResult?.type, !!flowTypeResult?.isIncomplete);
+                        }
+
+                        // Assigning or deleting a TypedDict key changes its known presence.
+                        if (
+                            targetNode.nodeType === ParseNodeType.Index &&
+                            isMatchingExpression(reference, targetNode.d.leftExpr)
+                        ) {
                             if (
-                                !(curFlowNode.flags & FlowFlags.Mutation) &&
-                                isPartialMatchingExpression(reference, targetNode)
+                                targetNode.d.items.length === 1 &&
+                                !targetNode.d.trailingComma &&
+                                !targetNode.d.items[0].d.name &&
+                                targetNode.d.items[0].d.argCategory === ArgCategory.Simple
                             ) {
-                                // If the node partially matches the reference, we need to "kill" any narrowed
-                                // types further above this point. For example, if we see the sequence
-                                //    a.b = 3
-                                //    a = Foo()
-                                //    x = a.b
-                                // The type of "a.b" can no longer be assumed to be Literal[3].
-                                return FlowNodeTypeResult.create(
-                                    options?.typeAtStart?.type,
-                                    !!options?.typeAtStart?.isIncomplete
-                                );
+                                const keyNode = targetNode.d.items[0].d.valueExpr;
+                                const isKeyDeletion = (assignmentFlowNode.flags & FlowFlags.Unbind) !== 0;
+                                let keyValue: string | undefined;
+                                if (
+                                    keyNode.nodeType === ParseNodeType.StringList &&
+                                    keyNode.d.strings.length === 1 &&
+                                    keyNode.d.strings[0].nodeType === ParseNodeType.String
+                                ) {
+                                    keyValue = keyNode.d.strings[0].d.value;
+                                }
+
+                                if (
+                                    isKeyDeletion ||
+                                    (targetNode.parent?.nodeType === ParseNodeType.Assignment && keyValue !== undefined)
+                                ) {
+                                    const narrowedResult = preventRecursion(assignmentFlowNode, () => {
+                                        const flowTypeResult = getTypeFromFlowNode(assignmentFlowNode.antecedent);
+                                        let keyTypeResult: TypeResult | undefined;
+
+                                        if (flowTypeResult.type) {
+                                            flowTypeResult.type = mapSubtypes(flowTypeResult.type, (subtype) => {
+                                                if (isClass(subtype) && ClassType.isTypedDictClass(subtype)) {
+                                                    if (isKeyDeletion) {
+                                                        keyTypeResult ??= evaluator.getTypeOfExpression(keyNode);
+                                                        return narrowForKeyDeletion(subtype, keyTypeResult.type);
+                                                    } else if (keyValue !== undefined) {
+                                                        return narrowForKeyAssignment(subtype, keyValue);
+                                                    }
+                                                }
+                                                return subtype;
+                                            });
+                                        }
+
+                                        if (keyTypeResult?.isIncomplete) {
+                                            flowTypeResult.isIncomplete = true;
+                                        }
+                                        return flowTypeResult;
+                                    });
+
+                                    return setCacheEntry(
+                                        curFlowNode,
+                                        narrowedResult?.type,
+                                        !!narrowedResult?.isIncomplete
+                                    );
+                                }
                             }
                         }
 
                         if (
-                            nameSymbolId !== undefined &&
-                            curFlowNode.flags === FlowFlags.Assignment &&
-                            targetNode.nodeType === ParseNodeType.Name
+                            !(curFlowNode.flags & FlowFlags.Mutation) &&
+                            isPartialMatchingExpression(reference, targetNode)
                         ) {
-                            unrelatedAssignments++;
-                        } else {
-                            unrelatedAssignments = 0;
+                            // If the node partially matches the reference, we need to "kill" any narrowed
+                            // types further above this point. For example, if we see the sequence
+                            //    a.b = 3
+                            //    a = Foo()
+                            //    x = a.b
+                            // The type of "a.b" can no longer be assumed to be Literal[3].
+                            return FlowNodeTypeResult.create(
+                                options?.typeAtStart?.type,
+                                !!options?.typeAtStart?.isIncomplete
+                            );
                         }
-                        curFlowNode = assignmentFlowNode.antecedent;
-                        continue;
                     }
 
-                    if (curFlowNode.flags & FlowFlags.BranchLabel) {
-                        const branchFlowNode = curFlowNode as FlowBranchLabel;
+                    if (
+                        nameSymbolId !== undefined &&
+                        curFlowNode.flags === FlowFlags.Assignment &&
+                        targetNode.nodeType === ParseNodeType.Name
+                    ) {
+                        unrelatedAssignments++;
+                    } else {
+                        unrelatedAssignments = 0;
+                    }
+                    curFlowNode = assignmentFlowNode.antecedent;
+                    continue;
+                }
 
-                        if (curFlowNode.flags & FlowFlags.PostContextManager) {
-                            // Determine whether any of the context managers support exception
-                            // suppression. If not, none of its antecedents are reachable.
-                            const contextMgrNode = curFlowNode as FlowPostContextManagerLabel;
-                            const contextManagerSwallowsExceptions = contextMgrNode.expressions.some((expr) =>
-                                isExceptionContextManager(evaluator, expr, contextMgrNode.isAsync)
+                if (curFlowNode.flags & FlowFlags.BranchLabel) {
+                    const branchFlowNode = curFlowNode as FlowBranchLabel;
+
+                    if (curFlowNode.flags & FlowFlags.PostContextManager) {
+                        // Determine whether any of the context managers support exception
+                        // suppression. If not, none of its antecedents are reachable.
+                        const contextMgrNode = curFlowNode as FlowPostContextManagerLabel;
+                        const contextManagerSwallowsExceptions = contextMgrNode.expressions.some((expr) =>
+                            isExceptionContextManager(evaluator, expr, contextMgrNode.isAsync)
+                        );
+
+                        if (contextManagerSwallowsExceptions === contextMgrNode.blockIfSwallowsExceptions) {
+                            // Do not explore any further along this code flow path.
+                            return setCacheEntry(curFlowNode, /* type */ undefined, /* isIncomplete */ false);
+                        }
+                    }
+
+                    // Is the current symbol modified in any way within the scope of the branch?
+                    // If not, we can skip all processing within the branch scope.
+                    if (reference && branchFlowNode.preBranchAntecedent && branchFlowNode.affectedExpressions) {
+                        if (!subexpressionReferenceKeys) {
+                            subexpressionReferenceKeys = createKeysForReferenceSubexpressions(reference);
+                        }
+
+                        if (
+                            !subexpressionReferenceKeys.some((key) => branchFlowNode.affectedExpressions!.has(key)) &&
+                            getFlowNodeReachability(curFlowNode, branchFlowNode.preBranchAntecedent) ===
+                                Reachability.Reachable
+                        ) {
+                            curFlowNode = branchFlowNode.preBranchAntecedent;
+                            continue;
+                        }
+                    }
+
+                    return getTypeFromBranchFlowNode(curFlowNode as FlowLabel);
+                }
+
+                if (curFlowNode.flags & FlowFlags.LoopLabel) {
+                    const loopNode = curFlowNode as FlowLabel;
+
+                    // Is the current symbol modified in any way within the loop? If not, we can skip all
+                    // processing within the loop and assume that the type comes from the first antecedent,
+                    // which feeds the loop.
+                    if (reference) {
+                        if (!subexpressionReferenceKeys) {
+                            subexpressionReferenceKeys = createKeysForReferenceSubexpressions(reference);
+                        }
+
+                        if (!subexpressionReferenceKeys.some((key) => loopNode.affectedExpressions!.has(key))) {
+                            curFlowNode = loopNode.antecedents[0];
+                            continue;
+                        }
+                    }
+
+                    return getTypeFromLoopFlowNode(loopNode, cachedEntry);
+                }
+
+                if (curFlowNode.flags & (FlowFlags.TrueCondition | FlowFlags.FalseCondition)) {
+                    const conditionalFlowNode = curFlowNode as FlowCondition;
+
+                    if (!options?.skipConditionalNarrowing && reference) {
+                        const narrowedResult = preventRecursion(curFlowNode, () => {
+                            const typeNarrowingCallback = getTypeNarrowingCallback(
+                                evaluator,
+                                reference,
+                                conditionalFlowNode.expression,
+                                !!(
+                                    conditionalFlowNode.flags &
+                                    (FlowFlags.TrueCondition | FlowFlags.TrueNeverCondition)
+                                ),
+                                nodeInfo
                             );
 
-                            if (contextManagerSwallowsExceptions === contextMgrNode.blockIfSwallowsExceptions) {
-                                // Do not explore any further along this code flow path.
-                                return setCacheEntry(curFlowNode, /* type */ undefined, /* isIncomplete */ false);
+                            if (typeNarrowingCallback) {
+                                const flowTypeResult = getTypeFromFlowNode(conditionalFlowNode.antecedent);
+                                let flowType = flowTypeResult.type;
+                                let isIncomplete = flowTypeResult.isIncomplete;
+
+                                if (flowType) {
+                                    const flowTypeResult = applyTypeNarrowingCallback(typeNarrowingCallback, flowType);
+
+                                    if (flowTypeResult) {
+                                        flowType = flowTypeResult.type;
+                                        if (!flowNodeTypeCache.mayHaveExactStringFlow) {
+                                            flowNodeTypeCache.mayHaveExactStringFlow = isClassInstance(flowType)
+                                                ? !!flowType.priv.isExactStringFlow
+                                                : isUnion(flowType) &&
+                                                  flowType.priv.subtypes.some(
+                                                      (subtype) =>
+                                                          isClassInstance(subtype) && !!subtype.priv.isExactStringFlow
+                                                  );
+                                        }
+                                        if (flowTypeResult.isIncomplete) {
+                                            isIncomplete = true;
+                                        }
+                                    }
+                                }
+
+                                return setCacheEntry(curFlowNode, flowType, isIncomplete);
                             }
+
+                            return undefined;
+                        });
+
+                        if (narrowedResult) {
+                            return narrowedResult;
                         }
-
-                        // Is the current symbol modified in any way within the scope of the branch?
-                        // If not, we can skip all processing within the branch scope.
-                        if (reference && branchFlowNode.preBranchAntecedent && branchFlowNode.affectedExpressions) {
-                            if (!subexpressionReferenceKeys) {
-                                subexpressionReferenceKeys = createKeysForReferenceSubexpressions(reference);
-                            }
-
-                            if (
-                                !subexpressionReferenceKeys.some((key) =>
-                                    branchFlowNode.affectedExpressions!.has(key)
-                                ) &&
-                                getFlowNodeReachability(curFlowNode, branchFlowNode.preBranchAntecedent) ===
-                                    Reachability.Reachable
-                            ) {
-                                curFlowNode = branchFlowNode.preBranchAntecedent;
-                                continue;
-                            }
-                        }
-
-                        return getTypeFromBranchFlowNode(curFlowNode as FlowLabel);
                     }
 
-                    if (curFlowNode.flags & FlowFlags.LoopLabel) {
-                        const loopNode = curFlowNode as FlowLabel;
+                    curFlowNode = conditionalFlowNode.antecedent;
+                    continue;
+                }
 
-                        // Is the current symbol modified in any way within the loop? If not, we can skip all
-                        // processing within the loop and assume that the type comes from the first antecedent,
-                        // which feeds the loop.
-                        if (reference) {
-                            if (!subexpressionReferenceKeys) {
-                                subexpressionReferenceKeys = createKeysForReferenceSubexpressions(reference);
-                            }
+                if (curFlowNode.flags & (FlowFlags.TrueNeverCondition | FlowFlags.FalseNeverCondition)) {
+                    const conditionalFlowNode = curFlowNode as FlowCondition;
+                    if (!options?.skipConditionalNarrowing && conditionalFlowNode.reference) {
+                        // Don't allow apply if the conditional expression references the expression
+                        // we're already narrowing. This case will be handled by the TrueCondition
+                        // or FalseCondition node.
+                        if (createKeyForReference(conditionalFlowNode.reference) !== referenceKey) {
+                            // Make sure the reference type has a declared type. If not,
+                            // don't bother trying to infer its type because that would be
+                            // too expensive.
+                            const symbolWithScope = evaluator.lookUpSymbolRecursive(
+                                conditionalFlowNode.reference,
+                                conditionalFlowNode.reference.d.value,
+                                /* honorCodeFlow */ false
+                            );
 
-                            if (!subexpressionReferenceKeys.some((key) => loopNode.affectedExpressions!.has(key))) {
-                                curFlowNode = loopNode.antecedents[0];
-                                continue;
-                            }
-                        }
+                            if (symbolWithScope && symbolWithScope.symbol.hasTypedDeclarations()) {
+                                const result = preventRecursion(curFlowNode, () => {
+                                    const typeNarrowingCallback = getTypeNarrowingCallback(
+                                        evaluator,
+                                        conditionalFlowNode.reference!,
+                                        conditionalFlowNode.expression,
+                                        !!(
+                                            conditionalFlowNode.flags &
+                                            (FlowFlags.TrueCondition | FlowFlags.TrueNeverCondition)
+                                        ),
+                                        nodeInfo
+                                    );
 
-                        return getTypeFromLoopFlowNode(loopNode, cachedEntry);
-                    }
-
-                    if (curFlowNode.flags & (FlowFlags.TrueCondition | FlowFlags.FalseCondition)) {
-                        const conditionalFlowNode = curFlowNode as FlowCondition;
-
-                        if (!options?.skipConditionalNarrowing && reference) {
-                            const narrowedResult = preventRecursion(curFlowNode, () => {
-                                const typeNarrowingCallback = getTypeNarrowingCallback(
-                                    evaluator,
-                                    reference,
-                                    conditionalFlowNode.expression,
-                                    !!(
-                                        conditionalFlowNode.flags &
-                                        (FlowFlags.TrueCondition | FlowFlags.TrueNeverCondition)
-                                    ),
-                                    nodeInfo
-                                );
-
-                                if (typeNarrowingCallback) {
-                                    const flowTypeResult = getTypeFromFlowNode(conditionalFlowNode.antecedent);
-                                    let flowType = flowTypeResult.type;
-                                    let isIncomplete = flowTypeResult.isIncomplete;
-
-                                    if (flowType) {
-                                        const flowTypeResult = applyTypeNarrowingCallback(
-                                            typeNarrowingCallback,
-                                            flowType
+                                    if (typeNarrowingCallback) {
+                                        const refTypeInfo = evaluator.getTypeOfExpression(
+                                            conditionalFlowNode.reference!
                                         );
 
-                                        if (flowTypeResult) {
-                                            flowType = flowTypeResult.type;
-                                            if (!flowNodeTypeCache.mayHaveExactStringFlow) {
-                                                flowNodeTypeCache.mayHaveExactStringFlow = isClassInstance(flowType)
-                                                    ? !!flowType.priv.isExactStringFlow
-                                                    : isUnion(flowType) &&
-                                                      flowType.priv.subtypes.some(
-                                                          (subtype) =>
-                                                              isClassInstance(subtype) &&
-                                                              !!subtype.priv.isExactStringFlow
-                                                      );
-                                            }
-                                            if (flowTypeResult.isIncomplete) {
+                                        let narrowedType = refTypeInfo.type;
+                                        let isIncomplete = !!refTypeInfo.isIncomplete;
+
+                                        const narrowedTypeResult = applyTypeNarrowingCallback(
+                                            typeNarrowingCallback,
+                                            refTypeInfo.type
+                                        );
+                                        if (narrowedTypeResult) {
+                                            narrowedType = narrowedTypeResult.type;
+                                            if (narrowedTypeResult.isIncomplete) {
                                                 isIncomplete = true;
                                             }
                                         }
-                                    }
 
-                                    return setCacheEntry(curFlowNode, flowType, isIncomplete);
-                                }
-
-                                return undefined;
-                            });
-
-                            if (narrowedResult) {
-                                return narrowedResult;
-                            }
-                        }
-
-                        curFlowNode = conditionalFlowNode.antecedent;
-                        continue;
-                    }
-
-                    if (curFlowNode.flags & (FlowFlags.TrueNeverCondition | FlowFlags.FalseNeverCondition)) {
-                        const conditionalFlowNode = curFlowNode as FlowCondition;
-                        if (!options?.skipConditionalNarrowing && conditionalFlowNode.reference) {
-                            // Don't allow apply if the conditional expression references the expression
-                            // we're already narrowing. This case will be handled by the TrueCondition
-                            // or FalseCondition node.
-                            if (createKeyForReference(conditionalFlowNode.reference) !== referenceKey) {
-                                // Make sure the reference type has a declared type. If not,
-                                // don't bother trying to infer its type because that would be
-                                // too expensive.
-                                const symbolWithScope = evaluator.lookUpSymbolRecursive(
-                                    conditionalFlowNode.reference,
-                                    conditionalFlowNode.reference.d.value,
-                                    /* honorCodeFlow */ false
-                                );
-
-                                if (symbolWithScope && symbolWithScope.symbol.hasTypedDeclarations()) {
-                                    const result = preventRecursion(curFlowNode, () => {
-                                        const typeNarrowingCallback = getTypeNarrowingCallback(
-                                            evaluator,
-                                            conditionalFlowNode.reference!,
-                                            conditionalFlowNode.expression,
-                                            !!(
-                                                conditionalFlowNode.flags &
-                                                (FlowFlags.TrueCondition | FlowFlags.TrueNeverCondition)
-                                            ),
-                                            nodeInfo
-                                        );
-
-                                        if (typeNarrowingCallback) {
-                                            const refTypeInfo = evaluator.getTypeOfExpression(
-                                                conditionalFlowNode.reference!
-                                            );
-
-                                            let narrowedType = refTypeInfo.type;
-                                            let isIncomplete = !!refTypeInfo.isIncomplete;
-
-                                            const narrowedTypeResult = applyTypeNarrowingCallback(
-                                                typeNarrowingCallback,
-                                                refTypeInfo.type
-                                            );
-                                            if (narrowedTypeResult) {
-                                                narrowedType = narrowedTypeResult.type;
-                                                if (narrowedTypeResult.isIncomplete) {
-                                                    isIncomplete = true;
-                                                }
-                                            }
-
-                                            // If the narrowed type is "never", don't allow further exploration.
-                                            if (isNever(narrowedType)) {
-                                                return setCacheEntry(curFlowNode, undefined, isIncomplete);
-                                            }
+                                        // If the narrowed type is "never", don't allow further exploration.
+                                        if (isNever(narrowedType)) {
+                                            return setCacheEntry(curFlowNode, undefined, isIncomplete);
                                         }
-
-                                        return undefined;
-                                    });
-
-                                    if (result) {
-                                        return result;
                                     }
+
+                                    return undefined;
+                                });
+
+                                if (result) {
+                                    return result;
                                 }
                             }
                         }
-
-                        curFlowNode = conditionalFlowNode.antecedent;
-                        continue;
                     }
 
-                    if (curFlowNode.flags & FlowFlags.ExhaustedMatch) {
-                        const exhaustedMatchFlowNode = curFlowNode as FlowExhaustedMatch;
-                        const narrowedTypeResult = evaluator.evaluateTypeForSubnode(exhaustedMatchFlowNode.node, () => {
-                            evaluator.evaluateTypesForMatchStatement(exhaustedMatchFlowNode.node);
-                        });
+                    curFlowNode = conditionalFlowNode.antecedent;
+                    continue;
+                }
 
-                        // If the narrowed type is "never", don't allow further exploration.
-                        if (narrowedTypeResult) {
-                            if (isNever(narrowedTypeResult.type)) {
-                                return setCacheEntry(
-                                    curFlowNode,
-                                    narrowedTypeResult.type,
-                                    !!narrowedTypeResult.isIncomplete
-                                );
-                            }
+                if (curFlowNode.flags & FlowFlags.ExhaustedMatch) {
+                    const exhaustedMatchFlowNode = curFlowNode as FlowExhaustedMatch;
+                    const narrowedTypeResult = evaluator.evaluateTypeForSubnode(exhaustedMatchFlowNode.node, () => {
+                        evaluator.evaluateTypesForMatchStatement(exhaustedMatchFlowNode.node);
+                    });
 
-                            if (reference) {
-                                // See if the reference is a subexpression within the subject expression.
-                                const typeNarrowingCallback = getPatternSubtypeNarrowingCallback(
-                                    evaluator,
-                                    reference,
-                                    exhaustedMatchFlowNode.subjectExpression
-                                );
-
-                                if (typeNarrowingCallback) {
-                                    const subexpressionTypeResult = typeNarrowingCallback(narrowedTypeResult.type);
-
-                                    if (subexpressionTypeResult) {
-                                        return setCacheEntry(
-                                            curFlowNode,
-                                            subexpressionTypeResult.type,
-                                            !!narrowedTypeResult.isIncomplete || !!subexpressionTypeResult.isIncomplete
-                                        );
-                                    }
-                                }
-                            }
+                    // If the narrowed type is "never", don't allow further exploration.
+                    if (narrowedTypeResult) {
+                        if (isNever(narrowedTypeResult.type)) {
+                            return setCacheEntry(
+                                curFlowNode,
+                                narrowedTypeResult.type,
+                                !!narrowedTypeResult.isIncomplete
+                            );
                         }
 
-                        curFlowNode = exhaustedMatchFlowNode.antecedent;
-                        continue;
-                    }
-
-                    if (curFlowNode.flags & FlowFlags.NarrowForPattern) {
-                        const patternFlowNode = curFlowNode as FlowNarrowForPattern;
-                        if (!reference || isMatchingExpression(reference, patternFlowNode.subjectExpression)) {
-                            const typeResult = evaluator.evaluateTypeForSubnode(patternFlowNode.statement, () => {
-                                if (patternFlowNode.statement.nodeType === ParseNodeType.Case) {
-                                    evaluator.evaluateTypesForCaseStatement(patternFlowNode.statement);
-                                } else {
-                                    evaluator.evaluateTypesForMatchStatement(patternFlowNode.statement);
-                                }
-                            });
-
-                            if (typeResult) {
-                                if (!reference) {
-                                    if (isNever(typeResult.type)) {
-                                        return setCacheEntry(
-                                            curFlowNode,
-                                            /* type */ undefined,
-                                            !!typeResult.isIncomplete
-                                        );
-                                    }
-                                } else {
-                                    return setCacheEntry(curFlowNode, typeResult.type, !!typeResult.isIncomplete);
-                                }
-                            }
-                        } else if (patternFlowNode.statement.nodeType === ParseNodeType.Case) {
-                            const caseStatement = patternFlowNode.statement;
-
+                        if (reference) {
                             // See if the reference is a subexpression within the subject expression.
                             const typeNarrowingCallback = getPatternSubtypeNarrowingCallback(
                                 evaluator,
                                 reference,
-                                patternFlowNode.subjectExpression
+                                exhaustedMatchFlowNode.subjectExpression
                             );
 
                             if (typeNarrowingCallback) {
-                                const typeResult = evaluator.evaluateTypeForSubnode(caseStatement, () => {
-                                    evaluator.evaluateTypesForCaseStatement(caseStatement);
-                                });
+                                const subexpressionTypeResult = typeNarrowingCallback(narrowedTypeResult.type);
 
-                                if (typeResult) {
-                                    const narrowedTypeResult = typeNarrowingCallback(typeResult.type);
-
-                                    if (narrowedTypeResult) {
-                                        return setCacheEntry(
-                                            curFlowNode,
-                                            narrowedTypeResult.type,
-                                            !!typeResult.isIncomplete || !!narrowedTypeResult.isIncomplete
-                                        );
-                                    }
+                                if (subexpressionTypeResult) {
+                                    return setCacheEntry(
+                                        curFlowNode,
+                                        subexpressionTypeResult.type,
+                                        !!narrowedTypeResult.isIncomplete || !!subexpressionTypeResult.isIncomplete
+                                    );
                                 }
                             }
                         }
-                        curFlowNode = patternFlowNode.antecedent;
-                        continue;
                     }
 
-                    if (curFlowNode.flags & FlowFlags.PreFinallyGate) {
-                        return getTypeFromPreFinallyGateFlowNode(curFlowNode as FlowPreFinallyGate);
-                    }
-
-                    if (curFlowNode.flags & FlowFlags.PostFinally) {
-                        return getTypeFromPostFinallyFlowNode(curFlowNode as FlowPostFinally);
-                    }
-
-                    if (curFlowNode.flags & FlowFlags.Start) {
-                        return setCacheEntry(
-                            curFlowNode,
-                            options?.typeAtStart?.type,
-                            !!options?.typeAtStart?.isIncomplete
-                        );
-                    }
-
-                    if (curFlowNode.flags & FlowFlags.WildcardImport) {
-                        const wildcardImportFlowNode = curFlowNode as FlowWildcardImport;
-                        if (reference && reference.nodeType === ParseNodeType.Name) {
-                            const nameValue = reference.d.value;
-                            if (wildcardImportFlowNode.names.some((name) => name === nameValue)) {
-                                return preventRecursion(curFlowNode, () => {
-                                    const type = getTypeFromWildcardImport(wildcardImportFlowNode, nameValue);
-                                    return setCacheEntry(curFlowNode, type, /* isIncomplete */ false);
-                                });
-                            }
-                        }
-
-                        curFlowNode = wildcardImportFlowNode.antecedent;
-                        continue;
-                    }
-
-                    // We shouldn't get here.
-                    fail('Unexpected flow node flags');
-                }
-            }
-
-            function getTypeFromBranchFlowNode(branchNode: FlowLabel): FlowNodeTypeResult {
-                const typesToCombine: Type[] = [];
-
-                let sawIncomplete = false;
-
-                for (const antecedent of branchNode.antecedents) {
-                    const flowTypeResult = getTypeFromFlowNode(antecedent);
-
-                    if (reference === undefined && flowTypeResult.type && !isNever(flowTypeResult.type)) {
-                        // If we're solving for "reachability", and we have now proven
-                        // reachability, there's no reason to do more work. The type we
-                        // return here doesn't matter as long as it's not undefined.
-                        return setCacheEntry(branchNode, UnknownType.create(), /* isIncomplete */ false);
-                    }
-
-                    if (flowTypeResult.isIncomplete) {
-                        sawIncomplete = true;
-                    }
-
-                    if (flowTypeResult.type) {
-                        typesToCombine.push(flowTypeResult.type);
-                    }
+                    curFlowNode = exhaustedMatchFlowNode.antecedent;
+                    continue;
                 }
 
-                const effectiveType = typesToCombine.length > 0 ? combineTypes(typesToCombine) : undefined;
-
-                return setCacheEntry(branchNode, effectiveType, sawIncomplete);
-            }
-
-            function getTypeFromLoopFlowNode(
-                loopNode: FlowLabel,
-                cacheEntry: FlowNodeTypeResult | undefined
-            ): FlowNodeTypeResult {
-                // The type result from one antecedent may depend on the type
-                // result from another, so loop up to one time for each
-                // antecedent in the loop.
-                const maxAttemptCount = loopNode.antecedents.length;
-
-                if (cacheEntry === undefined) {
-                    // We haven't been here before, so create a new incomplete cache entry.
-                    cacheEntry = setCacheEntry(
-                        loopNode,
-                        reference ? undefined : UnknownType.create(),
-                        /* isIncomplete */ true
-                    );
-                } else if (
-                    cacheEntry.incompleteSubtypes &&
-                    cacheEntry.incompleteSubtypes.length === loopNode.antecedents.length &&
-                    cacheEntry.incompleteSubtypes.some((subtype) => subtype.isPending)
-                ) {
-                    // If entries have been added for all antecedents and there are pending entries
-                    // that have not been evaluated even once, treat it as incomplete. We clean
-                    // any incomplete unknowns from the type here to assist with type convergence.
-                    return FlowNodeTypeResult.create(
-                        cleanIncompleteUnknownForCacheEntry(cacheEntry),
-                        /* isIncomplete */ true
-                    );
-                }
-
-                let attemptCount = 0;
-
-                while (true) {
-                    let sawIncomplete = false;
-                    // A reentrant reachability query can start with an existing pending subtype.
-                    let sawPending =
-                        reference === undefined &&
-                        (cacheEntry.incompleteSubtypes?.some((subtype) => subtype.isPending) ?? false);
-                    let isProvenReachable =
-                        reference === undefined &&
-                        cacheEntry.incompleteSubtypes?.some((subtype) => subtype.type !== undefined);
-                    let firstAntecedentTypeIsIncomplete = false;
-                    let firstAntecedentTypeIsPending = false;
-
-                    loopNode.antecedents.forEach((antecedent, index) => {
-                        // If we've trying to determine reachability and we've already proven
-                        // reachability, then we're done.
-                        if (reference === undefined && isProvenReachable) {
-                            return;
-                        }
-
-                        if (firstAntecedentTypeIsPending && index > 0) {
-                            return;
-                        }
-
-                        cacheEntry = getCacheEntry(loopNode)!;
-
-                        // Is this entry marked "pending"? If so, we have recursed and there
-                        // is another call on the stack that is actively evaluating this
-                        // antecedent. Skip it here to avoid infinite recursion but note that
-                        // we skipped a "pending" antecedent.
-                        if (
-                            cacheEntry.incompleteSubtypes &&
-                            index < cacheEntry.incompleteSubtypes.length &&
-                            cacheEntry.incompleteSubtypes[index].isPending
-                        ) {
-                            // In rare circumstances, it's possible for a code flow graph with
-                            // nested loops to hit the case where the first antecedent is marked
-                            // as pending. In this case, we'll evaluate only the first antecedent
-                            // again even though it's pending. We're guaranteed to make forward
-                            // progress with the first antecedent, and that will allow us to establish
-                            // an initial type for this expression, but we don't want to evaluate
-                            // any other antecedents in this case because this could result in
-                            // infinite recursion.
-                            if (index === 0) {
-                                firstAntecedentTypeIsPending = true;
+                if (curFlowNode.flags & FlowFlags.NarrowForPattern) {
+                    const patternFlowNode = curFlowNode as FlowNarrowForPattern;
+                    if (!reference || isMatchingExpression(reference, patternFlowNode.subjectExpression)) {
+                        const typeResult = evaluator.evaluateTypeForSubnode(patternFlowNode.statement, () => {
+                            if (patternFlowNode.statement.nodeType === ParseNodeType.Case) {
+                                evaluator.evaluateTypesForCaseStatement(patternFlowNode.statement);
                             } else {
-                                sawIncomplete = true;
-                                sawPending = true;
-                                return;
+                                evaluator.evaluateTypesForMatchStatement(patternFlowNode.statement);
+                            }
+                        });
+
+                        if (typeResult) {
+                            if (!reference) {
+                                if (isNever(typeResult.type)) {
+                                    return setCacheEntry(curFlowNode, /* type */ undefined, !!typeResult.isIncomplete);
+                                }
+                            } else {
+                                return setCacheEntry(curFlowNode, typeResult.type, !!typeResult.isIncomplete);
                             }
                         }
+                    } else if (patternFlowNode.statement.nodeType === ParseNodeType.Case) {
+                        const caseStatement = patternFlowNode.statement;
 
-                        // Have we already been here (i.e. does the entry exist and is
-                        // not marked "pending")? If so, we can use the type that was already
-                        // computed if it is complete.
-                        const subtypeEntry =
-                            cacheEntry.incompleteSubtypes !== undefined && index < cacheEntry.incompleteSubtypes.length
-                                ? cacheEntry.incompleteSubtypes[index]
-                                : undefined;
-                        if (subtypeEntry === undefined || (!subtypeEntry?.isPending && subtypeEntry?.isIncomplete)) {
-                            const entryEvaluationCount = subtypeEntry === undefined ? 0 : subtypeEntry.evaluationCount;
+                        // See if the reference is a subexpression within the subject expression.
+                        const typeNarrowingCallback = getPatternSubtypeNarrowingCallback(
+                            evaluator,
+                            reference,
+                            patternFlowNode.subjectExpression
+                        );
 
-                            // Does it look like this will never converge? If so, stick with the
-                            // previously-computed type for this entry.
-                            if (entryEvaluationCount >= maxConvergenceAttemptLimit) {
-                                // Log this only once.
-                                if (!maxConvergenceLimitHit && enablePrintConvergenceLimitHit) {
-                                    console.log('Types failed to converge during code flow analysis');
+                        if (typeNarrowingCallback) {
+                            const typeResult = evaluator.evaluateTypeForSubnode(caseStatement, () => {
+                                evaluator.evaluateTypesForCaseStatement(caseStatement);
+                            });
+
+                            if (typeResult) {
+                                const narrowedTypeResult = typeNarrowingCallback(typeResult.type);
+
+                                if (narrowedTypeResult) {
+                                    return setCacheEntry(
+                                        curFlowNode,
+                                        narrowedTypeResult.type,
+                                        !!typeResult.isIncomplete || !!narrowedTypeResult.isIncomplete
+                                    );
                                 }
-                                maxConvergenceLimitHit = true;
-                                return;
+                            }
+                        }
+                    }
+                    curFlowNode = patternFlowNode.antecedent;
+                    continue;
+                }
+
+                if (curFlowNode.flags & FlowFlags.PreFinallyGate) {
+                    return getTypeFromPreFinallyGateFlowNode(curFlowNode as FlowPreFinallyGate);
+                }
+
+                if (curFlowNode.flags & FlowFlags.PostFinally) {
+                    return getTypeFromPostFinallyFlowNode(curFlowNode as FlowPostFinally);
+                }
+
+                if (curFlowNode.flags & FlowFlags.Start) {
+                    return setCacheEntry(curFlowNode, options?.typeAtStart?.type, !!options?.typeAtStart?.isIncomplete);
+                }
+
+                if (curFlowNode.flags & FlowFlags.WildcardImport) {
+                    const wildcardImportFlowNode = curFlowNode as FlowWildcardImport;
+                    if (reference && reference.nodeType === ParseNodeType.Name) {
+                        const nameValue = reference.d.value;
+                        if (wildcardImportFlowNode.names.some((name) => name === nameValue)) {
+                            return preventRecursion(curFlowNode, () => {
+                                const type = getTypeFromWildcardImport(wildcardImportFlowNode, nameValue);
+                                return setCacheEntry(curFlowNode, type, /* isIncomplete */ false);
+                            });
+                        }
+                    }
+
+                    curFlowNode = wildcardImportFlowNode.antecedent;
+                    continue;
+                }
+
+                // We shouldn't get here.
+                fail('Unexpected flow node flags');
+            }
+        }
+
+        function getTypeFromBranchFlowNode(branchNode: FlowLabel): FlowNodeTypeResult {
+            const typesToCombine: Type[] = [];
+
+            let sawIncomplete = false;
+
+            for (const antecedent of branchNode.antecedents) {
+                const flowTypeResult = getTypeFromFlowNode(antecedent);
+
+                if (reference === undefined && flowTypeResult.type && !isNever(flowTypeResult.type)) {
+                    // If we're solving for "reachability", and we have now proven
+                    // reachability, there's no reason to do more work. The type we
+                    // return here doesn't matter as long as it's not undefined.
+                    return setCacheEntry(branchNode, UnknownType.create(), /* isIncomplete */ false);
+                }
+
+                if (flowTypeResult.isIncomplete) {
+                    sawIncomplete = true;
+                }
+
+                if (flowTypeResult.type) {
+                    typesToCombine.push(flowTypeResult.type);
+                }
+            }
+
+            const effectiveType = typesToCombine.length > 0 ? combineTypes(typesToCombine) : undefined;
+
+            return setCacheEntry(branchNode, effectiveType, sawIncomplete);
+        }
+
+        function getTypeFromLoopFlowNode(
+            loopNode: FlowLabel,
+            cacheEntry: FlowNodeTypeResult | undefined
+        ): FlowNodeTypeResult {
+            // The type result from one antecedent may depend on the type
+            // result from another, so loop up to one time for each
+            // antecedent in the loop.
+            const maxAttemptCount = loopNode.antecedents.length;
+
+            if (cacheEntry === undefined) {
+                // We haven't been here before, so create a new incomplete cache entry.
+                cacheEntry = setCacheEntry(
+                    loopNode,
+                    reference ? undefined : UnknownType.create(),
+                    /* isIncomplete */ true
+                );
+            } else if (
+                cacheEntry.incompleteSubtypes &&
+                cacheEntry.incompleteSubtypes.length === loopNode.antecedents.length &&
+                cacheEntry.incompleteSubtypes.some((subtype) => subtype.isPending)
+            ) {
+                // If entries have been added for all antecedents and there are pending entries
+                // that have not been evaluated even once, treat it as incomplete. We clean
+                // any incomplete unknowns from the type here to assist with type convergence.
+                return FlowNodeTypeResult.create(
+                    cleanIncompleteUnknownForCacheEntry(cacheEntry),
+                    /* isIncomplete */ true
+                );
+            }
+
+            let attemptCount = 0;
+
+            while (true) {
+                let sawIncomplete = false;
+                // A reentrant reachability query can start with an existing pending subtype.
+                let sawPending =
+                    reference === undefined &&
+                    (cacheEntry.incompleteSubtypes?.some((subtype) => subtype.isPending) ?? false);
+                let isProvenReachable =
+                    reference === undefined &&
+                    cacheEntry.incompleteSubtypes?.some((subtype) => subtype.type !== undefined);
+                let firstAntecedentTypeIsIncomplete = false;
+                let firstAntecedentTypeIsPending = false;
+
+                loopNode.antecedents.forEach((antecedent, index) => {
+                    // If we've trying to determine reachability and we've already proven
+                    // reachability, then we're done.
+                    if (reference === undefined && isProvenReachable) {
+                        return;
+                    }
+
+                    if (firstAntecedentTypeIsPending && index > 0) {
+                        return;
+                    }
+
+                    cacheEntry = getCacheEntry(loopNode)!;
+
+                    // Is this entry marked "pending"? If so, we have recursed and there
+                    // is another call on the stack that is actively evaluating this
+                    // antecedent. Skip it here to avoid infinite recursion but note that
+                    // we skipped a "pending" antecedent.
+                    if (
+                        cacheEntry.incompleteSubtypes &&
+                        index < cacheEntry.incompleteSubtypes.length &&
+                        cacheEntry.incompleteSubtypes[index].isPending
+                    ) {
+                        // In rare circumstances, it's possible for a code flow graph with
+                        // nested loops to hit the case where the first antecedent is marked
+                        // as pending. In this case, we'll evaluate only the first antecedent
+                        // again even though it's pending. We're guaranteed to make forward
+                        // progress with the first antecedent, and that will allow us to establish
+                        // an initial type for this expression, but we don't want to evaluate
+                        // any other antecedents in this case because this could result in
+                        // infinite recursion.
+                        if (index === 0) {
+                            firstAntecedentTypeIsPending = true;
+                        } else {
+                            sawIncomplete = true;
+                            sawPending = true;
+                            return;
+                        }
+                    }
+
+                    // Have we already been here (i.e. does the entry exist and is
+                    // not marked "pending")? If so, we can use the type that was already
+                    // computed if it is complete.
+                    const subtypeEntry =
+                        cacheEntry.incompleteSubtypes !== undefined && index < cacheEntry.incompleteSubtypes.length
+                            ? cacheEntry.incompleteSubtypes[index]
+                            : undefined;
+                    if (subtypeEntry === undefined || (!subtypeEntry?.isPending && subtypeEntry?.isIncomplete)) {
+                        const entryEvaluationCount = subtypeEntry === undefined ? 0 : subtypeEntry.evaluationCount;
+
+                        // Does it look like this will never converge? If so, stick with the
+                        // previously-computed type for this entry.
+                        if (entryEvaluationCount >= maxConvergenceAttemptLimit) {
+                            // Log this only once.
+                            if (!maxConvergenceLimitHit && enablePrintConvergenceLimitHit) {
+                                console.log('Types failed to converge during code flow analysis');
+                            }
+                            maxConvergenceLimitHit = true;
+                            return;
+                        }
+
+                        // Set this entry to "pending" to prevent infinite recursion.
+                        // We'll mark it "not pending" below.
+                        cacheEntry = setIncompleteSubtype(
+                            loopNode,
+                            index,
+                            subtypeEntry?.type ?? UnknownType.create(/* isIncomplete */ true),
+                            /* isIncomplete */ true,
+                            /* isPending */ true,
+                            entryEvaluationCount
+                        );
+
+                        try {
+                            const flowTypeResult = getTypeFromFlowNode(antecedent);
+
+                            if (flowTypeResult.isIncomplete) {
+                                sawIncomplete = true;
+
+                                if (index === 0) {
+                                    firstAntecedentTypeIsIncomplete = true;
+                                }
                             }
 
-                            // Set this entry to "pending" to prevent infinite recursion.
-                            // We'll mark it "not pending" below.
                             cacheEntry = setIncompleteSubtype(
                                 loopNode,
                                 index,
-                                subtypeEntry?.type ?? UnknownType.create(/* isIncomplete */ true),
-                                /* isIncomplete */ true,
-                                /* isPending */ true,
-                                entryEvaluationCount
+                                flowTypeResult.type ??
+                                    (flowTypeResult.isIncomplete
+                                        ? UnknownType.create(/* isIncomplete */ true)
+                                        : NeverType.createNever()),
+                                flowTypeResult.isIncomplete,
+                                /* isPending */ firstAntecedentTypeIsPending,
+                                entryEvaluationCount + 1
                             );
-
-                            try {
-                                const flowTypeResult = getTypeFromFlowNode(antecedent);
-
-                                if (flowTypeResult.isIncomplete) {
-                                    sawIncomplete = true;
-
-                                    if (index === 0) {
-                                        firstAntecedentTypeIsIncomplete = true;
-                                    }
-                                }
-
-                                cacheEntry = setIncompleteSubtype(
-                                    loopNode,
-                                    index,
-                                    flowTypeResult.type ??
-                                        (flowTypeResult.isIncomplete
-                                            ? UnknownType.create(/* isIncomplete */ true)
-                                            : NeverType.createNever()),
-                                    flowTypeResult.isIncomplete,
-                                    /* isPending */ firstAntecedentTypeIsPending,
-                                    entryEvaluationCount + 1
-                                );
-                            } catch (e) {
-                                cacheEntry = setIncompleteSubtype(
-                                    loopNode,
-                                    index,
-                                    UnknownType.create(/* isIncomplete */ true),
-                                    /* isIncomplete */ true,
-                                    /* isPending */ firstAntecedentTypeIsPending,
-                                    entryEvaluationCount + 1
-                                );
-                                throw e;
-                            }
-                        }
-
-                        if (reference === undefined && cacheEntry?.type !== undefined) {
-                            isProvenReachable = true;
-                        }
-                    });
-
-                    if (isProvenReachable) {
-                        // If we saw a pending entry, do not save over the top of the cache
-                        // entry because we'll overwrite a pending evaluation. The type that
-                        // we return here doesn't matter as long as it's not undefined.
-                        return sawPending
-                            ? FlowNodeTypeResult.create(UnknownType.create(), /* isIncomplete */ false)
-                            : setCacheEntry(loopNode, UnknownType.create(), /* isIncomplete */ false);
-                    }
-
-                    let effectiveType = cacheEntry.type;
-                    if (sawIncomplete) {
-                        // If there is an incomplete "Unknown" type within a union type, remove
-                        // it. Otherwise we might end up resolving the cycle with a type
-                        // that includes an undesirable unknown.
-                        if (effectiveType) {
-                            const cleanedType = cleanIncompleteUnknown(effectiveType);
-                            if (cleanedType !== effectiveType) {
-                                effectiveType = cleanedType;
-                            }
+                        } catch (e) {
+                            cacheEntry = setIncompleteSubtype(
+                                loopNode,
+                                index,
+                                UnknownType.create(/* isIncomplete */ true),
+                                /* isIncomplete */ true,
+                                /* isPending */ firstAntecedentTypeIsPending,
+                                entryEvaluationCount + 1
+                            );
+                            throw e;
                         }
                     }
 
-                    if (!sawIncomplete || attemptCount >= maxAttemptCount) {
-                        // If we were able to evaluate a type along at least one antecedent
-                        // path, mark it as complete. If we couldn't evaluate a type along
-                        // any antecedent path, assume that some recursive call further
-                        // up the stack will be able to produce a valid type.
-                        let reportIncomplete = sawIncomplete;
-                        if (
-                            sawIncomplete &&
-                            !sawPending &&
-                            !isGetTypeFromCodeFlowPending(referenceKeyWithSymbolId) &&
-                            effectiveType &&
-                            !isIncompleteUnknown(effectiveType) &&
-                            !firstAntecedentTypeIsIncomplete
-                        ) {
-                            reportIncomplete = false;
-                        }
-
-                        // If we saw a pending or incomplete entry, do not save over the top
-                        // of the cache entry because we'll overwrite the partial result.
-                        if (sawPending || sawIncomplete) {
-                            if (!reportIncomplete) {
-                                // Bump the generation count because we need to recalculate
-                                // other incomplete types based on this now-complete type.
-                                flowIncompleteGeneration++;
-                            }
-
-                            return FlowNodeTypeResult.create(effectiveType, reportIncomplete);
-                        }
-
-                        // If the first antecedent was pending, we skipped all of the other
-                        // antecedents, so the type is incomplete.
-                        if (firstAntecedentTypeIsPending) {
-                            return FlowNodeTypeResult.create(effectiveType, /* isIncomplete */ true);
-                        }
-
-                        return setCacheEntry(loopNode, effectiveType, /* isIncomplete */ false);
+                    if (reference === undefined && cacheEntry?.type !== undefined) {
+                        isProvenReachable = true;
                     }
+                });
 
-                    attemptCount++;
-                }
-            }
-
-            function getTypeFromPreFinallyGateFlowNode(preFinallyFlowNode: FlowPreFinallyGate): FlowNodeTypeResult {
-                // Is the finally gate closed?
-                if (flowNodeTypeCache.closedFinallyGateNodes.has(preFinallyFlowNode.id)) {
-                    return FlowNodeTypeResult.create(/* type */ undefined, /* isIncomplete */ false);
+                if (isProvenReachable) {
+                    // If we saw a pending entry, do not save over the top of the cache
+                    // entry because we'll overwrite a pending evaluation. The type that
+                    // we return here doesn't matter as long as it's not undefined.
+                    return sawPending
+                        ? FlowNodeTypeResult.create(UnknownType.create(), /* isIncomplete */ false)
+                        : setCacheEntry(loopNode, UnknownType.create(), /* isIncomplete */ false);
                 }
 
-                const flowTypeResult = getTypeFromFlowNode(preFinallyFlowNode.antecedent);
-
-                // We want to cache the type only if we're evaluating the "gate closed" path.
-                deleteCacheEntry(preFinallyFlowNode);
-
-                return FlowNodeTypeResult.create(flowTypeResult.type, flowTypeResult.isIncomplete);
-            }
-
-            function getTypeFromPostFinallyFlowNode(postFinallyFlowNode: FlowPostFinally): FlowNodeTypeResult {
-                const wasGateClosed = flowNodeTypeCache.closedFinallyGateNodes.has(
-                    postFinallyFlowNode.preFinallyGate.id
-                );
-                try {
-                    flowNodeTypeCache.closedFinallyGateNodes.add(postFinallyFlowNode.preFinallyGate.id);
-                    let flowTypeResult: FlowNodeTypeResult | undefined;
-
-                    // Use speculative mode for the remainder of the finally suite
-                    // because the final types within this parse node block should be
-                    // evaluated when the gate is open.
-                    evaluator.useSpeculativeMode(postFinallyFlowNode.finallyNode, () => {
-                        flowTypeResult = getTypeFromFlowNode(postFinallyFlowNode.antecedent);
-                    });
-
-                    // If the type is incomplete, don't write back to the cache.
-                    return flowTypeResult!.isIncomplete
-                        ? flowTypeResult!
-                        : setCacheEntry(postFinallyFlowNode, flowTypeResult!.type, /* isIncomplete */ false);
-                } finally {
-                    if (!wasGateClosed) {
-                        flowNodeTypeCache.closedFinallyGateNodes.delete(postFinallyFlowNode.preFinallyGate.id);
+                let effectiveType = cacheEntry.type;
+                if (sawIncomplete) {
+                    // If there is an incomplete "Unknown" type within a union type, remove
+                    // it. Otherwise we might end up resolving the cycle with a type
+                    // that includes an undesirable unknown.
+                    if (effectiveType) {
+                        const cleanedType = cleanIncompleteUnknown(effectiveType);
+                        if (cleanedType !== effectiveType) {
+                            effectiveType = cleanedType;
+                        }
                     }
                 }
-            }
 
-            if (!flowNode) {
-                // This should happen only in cases where we're evaluating
-                // parse nodes that are created after the initial parse
-                // (namely, string literals that are used for forward
-                // referenced types).
-                return FlowNodeTypeResult.create(options?.typeAtStart?.type, !!options?.typeAtStart?.isIncomplete);
-            }
+                if (!sawIncomplete || attemptCount >= maxAttemptCount) {
+                    // If we were able to evaluate a type along at least one antecedent
+                    // path, mark it as complete. If we couldn't evaluate a type along
+                    // any antecedent path, assume that some recursive call further
+                    // up the stack will be able to produce a valid type.
+                    let reportIncomplete = sawIncomplete;
+                    if (
+                        sawIncomplete &&
+                        !sawPending &&
+                        !isGetTypeFromCodeFlowPending(flowNodeTypeCacheSet, referenceKeyWithSymbolId) &&
+                        effectiveType &&
+                        !isIncompleteUnknown(effectiveType) &&
+                        !firstAntecedentTypeIsIncomplete
+                    ) {
+                        reportIncomplete = false;
+                    }
 
-            const result = getTypeFromFlowNode(flowNode);
-            // The proof is local to this reference's flow; it must not escape into inferred types.
-            if (
-                flowNodeTypeCache.mayHaveExactStringFlow &&
-                result.type &&
-                isClassInstance(result.type) &&
-                result.type.priv.isExactStringFlow
-            ) {
-                result.type = ClassType.cloneExactStringFlow(result.type, false);
-            } else if (
-                flowNodeTypeCache.mayHaveExactStringFlow &&
-                result.type &&
-                isUnion(result.type) &&
-                result.type.priv.subtypes.some((subtype) => isClassInstance(subtype) && subtype.priv.isExactStringFlow)
-            ) {
-                result.type = mapSubtypes(
-                    result.type,
-                    (subtype) =>
-                        isClassInstance(subtype) && subtype.priv.isExactStringFlow
-                            ? ClassType.cloneExactStringFlow(subtype, false)
-                            : subtype,
-                    { retainTypeAlias: true }
-                );
+                    // If we saw a pending or incomplete entry, do not save over the top
+                    // of the cache entry because we'll overwrite the partial result.
+                    if (sawPending || sawIncomplete) {
+                        if (!reportIncomplete) {
+                            // Bump the generation count because we need to recalculate
+                            // other incomplete types based on this now-complete type.
+                            flowIncompleteGeneration++;
+                        }
+
+                        return FlowNodeTypeResult.create(effectiveType, reportIncomplete);
+                    }
+
+                    // If the first antecedent was pending, we skipped all of the other
+                    // antecedents, so the type is incomplete.
+                    if (firstAntecedentTypeIsPending) {
+                        return FlowNodeTypeResult.create(effectiveType, /* isIncomplete */ true);
+                    }
+
+                    return setCacheEntry(loopNode, effectiveType, /* isIncomplete */ false);
+                }
+
+                attemptCount++;
             }
-            return result;
         }
 
-        return {
-            getTypeFromCodeFlow,
-        };
+        function getTypeFromPreFinallyGateFlowNode(preFinallyFlowNode: FlowPreFinallyGate): FlowNodeTypeResult {
+            // Is the finally gate closed?
+            if (flowNodeTypeCache.closedFinallyGateNodes?.has(preFinallyFlowNode.id)) {
+                return FlowNodeTypeResult.create(/* type */ undefined, /* isIncomplete */ false);
+            }
+
+            const flowTypeResult = getTypeFromFlowNode(preFinallyFlowNode.antecedent);
+
+            // We want to cache the type only if we're evaluating the "gate closed" path.
+            deleteCacheEntry(preFinallyFlowNode);
+
+            return FlowNodeTypeResult.create(flowTypeResult.type, flowTypeResult.isIncomplete);
+        }
+
+        function getTypeFromPostFinallyFlowNode(postFinallyFlowNode: FlowPostFinally): FlowNodeTypeResult {
+            const wasGateClosed = !!flowNodeTypeCache.closedFinallyGateNodes?.has(
+                postFinallyFlowNode.preFinallyGate.id
+            );
+            try {
+                let closedGates = flowNodeTypeCache.closedFinallyGateNodes;
+                if (!closedGates) {
+                    closedGates = new Set<number>();
+                    flowNodeTypeCache.closedFinallyGateNodes = closedGates;
+                }
+                closedGates.add(postFinallyFlowNode.preFinallyGate.id);
+                let flowTypeResult: FlowNodeTypeResult | undefined;
+
+                // Use speculative mode for the remainder of the finally suite
+                // because the final types within this parse node block should be
+                // evaluated when the gate is open.
+                evaluator.useSpeculativeMode(postFinallyFlowNode.finallyNode, () => {
+                    flowTypeResult = getTypeFromFlowNode(postFinallyFlowNode.antecedent);
+                });
+
+                // If the type is incomplete, don't write back to the cache.
+                return flowTypeResult!.isIncomplete
+                    ? flowTypeResult!
+                    : setCacheEntry(postFinallyFlowNode, flowTypeResult!.type, /* isIncomplete */ false);
+            } finally {
+                if (!wasGateClosed) {
+                    const closedGates = flowNodeTypeCache.closedFinallyGateNodes;
+                    if (closedGates) {
+                        closedGates.delete(postFinallyFlowNode.preFinallyGate.id);
+                        if (closedGates.size === 0) {
+                            flowNodeTypeCache.closedFinallyGateNodes = undefined;
+                        }
+                    }
+                }
+            }
+        }
+
+        if (!flowNode) {
+            // This should happen only in cases where we're evaluating
+            // parse nodes that are created after the initial parse
+            // (namely, string literals that are used for forward
+            // referenced types).
+            return FlowNodeTypeResult.create(options?.typeAtStart?.type, !!options?.typeAtStart?.isIncomplete);
+        }
+
+        const result = getTypeFromFlowNode(flowNode);
+        // The proof is local to this reference's flow; it must not escape into inferred types.
+        if (
+            flowNodeTypeCache.mayHaveExactStringFlow &&
+            result.type &&
+            isClassInstance(result.type) &&
+            result.type.priv.isExactStringFlow
+        ) {
+            result.type = ClassType.cloneExactStringFlow(result.type, false);
+        } else if (
+            flowNodeTypeCache.mayHaveExactStringFlow &&
+            result.type &&
+            isUnion(result.type) &&
+            result.type.priv.subtypes.some((subtype) => isClassInstance(subtype) && subtype.priv.isExactStringFlow)
+        ) {
+            result.type = mapSubtypes(
+                result.type,
+                (subtype) =>
+                    isClassInstance(subtype) && subtype.priv.isExactStringFlow
+                        ? ClassType.cloneExactStringFlow(subtype, false)
+                        : subtype,
+                { retainTypeAlias: true }
+            );
+        }
+        return result;
+    }
+
+    // Creates a new code flow analyzer that can be used to narrow the types
+    // of the expressions within an execution context. Each code flow analyzer
+    // instance maintains a cache of types it has already determined.
+    function createCodeFlowAnalyzer(): CodeFlowAnalyzer {
+        return new CodeFlowAnalyzerImpl(getTypeFromCodeFlow);
     }
 
     // Proves presence only for this indexed read, without attaching a key/value
@@ -1617,17 +1640,15 @@ export function getCodeFlowEngine(
         }
 
         if (!enablePrintControlFlowGraph) {
-            const cacheEntry = reachabilityCache.get(flowNode.id);
-            if (cacheEntry !== undefined) {
-                if (!sourceFlowNode) {
-                    if (cacheEntry.reachability !== undefined) {
-                        return cacheEntry.reachability;
-                    }
-                } else {
-                    const reachabilityFrom = cacheEntry.reachabilityFrom?.get(sourceFlowNode.id);
-                    if (reachabilityFrom !== undefined) {
-                        return reachabilityFrom;
-                    }
+            if (!sourceFlowNode) {
+                const cached = reachabilityCache.get(flowNode.id);
+                if (cached !== undefined) {
+                    return cached;
+                }
+            } else {
+                const cached = reachabilityFromCache.get(flowNode.id)?.get(sourceFlowNode.id);
+                if (cached !== undefined) {
+                    return cached;
                 }
             }
         }
@@ -1646,19 +1667,15 @@ export function getCodeFlowEngine(
                 return reachability;
             }
 
-            let cacheEntry = reachabilityCache.get(flowNode.id);
-            if (!cacheEntry) {
-                cacheEntry = { reachability: undefined };
-                reachabilityCache.set(flowNode.id, cacheEntry);
-            }
-
             if (!sourceFlowNode) {
-                cacheEntry.reachability = reachability;
+                reachabilityCache.set(flowNode.id, reachability);
             } else {
-                if (!cacheEntry.reachabilityFrom) {
-                    cacheEntry.reachabilityFrom = new Map<number, Reachability>();
+                let fromMap = reachabilityFromCache.get(flowNode.id);
+                if (!fromMap) {
+                    fromMap = new Map<number, Reachability>();
+                    reachabilityFromCache.set(flowNode.id, fromMap);
                 }
-                cacheEntry.reachabilityFrom.set(sourceFlowNode.id, reachability);
+                fromMap.set(sourceFlowNode.id, reachability);
             }
 
             return reachability;
@@ -1677,17 +1694,15 @@ export function getCodeFlowEngine(
             while (true) {
                 // See if we've already cached this result.
                 if (!closedFinallyGateSet || closedFinallyGateSet.size === 0) {
-                    const cacheEntry = reachabilityCache.get(flowNode.id);
-                    if (cacheEntry !== undefined) {
-                        if (!sourceFlowNode) {
-                            if (cacheEntry.reachability !== undefined) {
-                                return cacheEntry.reachability;
-                            }
-                        } else {
-                            const reachabilityFrom = cacheEntry.reachabilityFrom?.get(sourceFlowNode.id);
-                            if (reachabilityFrom !== undefined) {
-                                return reachabilityFrom;
-                            }
+                    if (!sourceFlowNode) {
+                        const cached = reachabilityCache.get(flowNode.id);
+                        if (cached !== undefined) {
+                            return cached;
+                        }
+                    } else {
+                        const reachabilityFrom = reachabilityFromCache.get(flowNode.id)?.get(sourceFlowNode.id);
+                        if (reachabilityFrom !== undefined) {
+                            return reachabilityFrom;
                         }
                     }
                 }
@@ -1875,19 +1890,17 @@ export function getCodeFlowEngine(
 
                 if (curFlowNode.flags & FlowFlags.PostFinally) {
                     const postFinallyFlowNode = curFlowNode as FlowPostFinally;
-                    if (!closedFinallyGateSet) {
-                        closedFinallyGateSet = new Set<number>();
-                    }
-                    const wasGateClosed = closedFinallyGateSet.has(postFinallyFlowNode.preFinallyGate.id);
+                    const wasGateClosed = !!closedFinallyGateSet?.has(postFinallyFlowNode.preFinallyGate.id);
 
                     try {
+                        closedFinallyGateSet ??= new Set<number>();
                         closedFinallyGateSet.add(postFinallyFlowNode.preFinallyGate.id);
                         return cacheReachabilityResult(
                             getFlowNodeReachabilityRecursive(postFinallyFlowNode.antecedent, recursionCount)
                         );
                     } finally {
                         if (!wasGateClosed) {
-                            closedFinallyGateSet.delete(postFinallyFlowNode.preFinallyGate.id);
+                            closedFinallyGateSet?.delete(postFinallyFlowNode.preFinallyGate.id);
                         }
                     }
                 }
@@ -2506,7 +2519,9 @@ export function getCodeFlowEngine(
     function clearCache() {
         isReachableRecursionSet.clear();
         reachabilityCache.clear();
+        reachabilityFromCache.clear();
         callIsNoReturnCache.clear();
+        classNewNotNoReturnCache.clear();
         isExceptionContextManagerCache.clear();
     }
 
