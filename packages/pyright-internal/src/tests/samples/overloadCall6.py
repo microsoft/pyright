@@ -611,3 +611,24 @@ def func23_receiver_unknown_param(raw_keys, key: Any):
     if v is None:
         # This should generate an error.
         v.upper()
+
+
+class Matcher14(Generic[_T]):
+    def __init__(self, values: list[_T]) -> None:
+        self._values = values
+
+    @overload
+    def choose(self, value: list[int]) -> str: ...
+    @overload
+    def choose(self, value: _T) -> object: ...
+    def choose(self, value: object) -> object:
+        return value
+
+
+def make_matcher14(values: list):
+    return Matcher14(values)
+
+
+def func24_unproven_materialization_coverage(values: list, other: list):
+    matcher = make_matcher14(values)
+    reveal_type(matcher.choose(other), expected_text="Unknown")
