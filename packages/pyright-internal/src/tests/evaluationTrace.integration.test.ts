@@ -264,10 +264,15 @@ integration('Evaluation trace real Program captures', () => {
                 return record;
             };
             const live = checkpoint('complete-live');
-            const liveEntry = fields(reader, (live.data.expressionEntries as Record<string, Json>).typeCache, live.seq);
+            const liveCacheRef = (live.data.expressionEntries as Record<string, Json>).typeCache;
+            const liveEntry = fields(reader, liveCacheRef, live.seq);
             const first = reader.firstResult(pair.baseline)!;
             assert.ok(first);
-            assert.deepEqual(liveEntry.typeResult, first.data.value, 'Live cache must hold the actual first result');
+            assert.deepEqual(
+                liveEntry.typeResult ?? liveCacheRef,
+                first.data.value,
+                'Live cache must hold the actual first result'
+            );
             assert.notEqual(fields(reader, first.data.value, first.seq).isIncomplete, true);
             const entry = checkpoint('entry');
             const unwind = checkpoint('unwind');

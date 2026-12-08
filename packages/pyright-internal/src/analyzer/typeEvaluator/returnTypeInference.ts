@@ -12,7 +12,7 @@ import * as AnalyzerNodeInfo from '../analyzerNodeInfo';
 import { CodeFlowEngine } from '../codeFlowEngine';
 import * as ParseTreeUtils from '../parseTreeUtils';
 import { SpeculativeTypeTracker } from '../typeCacheUtils';
-import { ReturnTypeInferenceContext, TypeCacheEntry, TypeFormTypeCacheEntry } from '../typeEvaluator/internals';
+import { ReturnTypeInferenceContext, TypeCacheValue, TypeFormTypeCacheEntry } from '../typeEvaluator/internals';
 import {
     CallSiteEvaluationInfo,
     EvalFlags,
@@ -39,7 +39,7 @@ interface Context {
     readonly maxReturnTypeInferenceStackSize: 2;
     readonly nodeInfo: AnalyzerNodeInfo.AnalyzerNodeInfoAccessor;
     readonly returnTypeInferenceContextStack: ReturnTypeInferenceContext[];
-    returnTypeInferenceTypeCache: Map<number, TypeCacheEntry> | undefined;
+    returnTypeInferenceTypeCache: Map<number, TypeCacheValue> | undefined;
     returnTypeInferenceTypeFormTypeCache: Map<number, TypeFormTypeCacheEntry[]> | undefined;
     readonly speculativeTypeTracker: SpeculativeTypeTracker;
     readonly stripLiteralValue: (type: Type) => Type;
@@ -176,7 +176,7 @@ export function createReturnTypeInference(context: Context) {
             });
 
             try {
-                context.returnTypeInferenceTypeCache = new Map<number, TypeCacheEntry>();
+                context.returnTypeInferenceTypeCache = new Map<number, TypeCacheValue>();
                 context.returnTypeInferenceTypeFormTypeCache = new Map<number, TypeFormTypeCacheEntry[]>();
 
                 let allArgTypesAreUnknown = true;
