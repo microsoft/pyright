@@ -54,7 +54,6 @@ import {
     containsLiteralType,
     derivesFromClassRecursive,
     doForEachSubtype,
-    isPartlyUnknown,
     lookUpClassMember,
     makeFunctionTypeVarsBound,
     makeTypeVarsFree,
@@ -64,6 +63,7 @@ import {
     selfSpecializeClass,
     synthesizeTypeVarForSelfCls,
 } from './typeUtils';
+import { TypeWalker } from './typeWalker';
 
 interface ProtocolAssignmentStackEntry {
     srcType: ClassType;
@@ -1135,10 +1135,13 @@ function assignToProtocolInternal(
                                 createProtocolConstraints(evaluator, destType, constraints)
                             );
 
+                            let printedTypes = evaluator.printSrcDestTypes(srcMemberType, displayDestType);
+
                             if (
                                 !isTypeSame(declaredDestType, displayDestType) &&
                                 !requiresSpecialization(declaredDestType) &&
-                                !(destType.priv.typeArgs ?? []).some((typeArg) => isPartlyUnknown(typeArg)) &&
+                                !(destType.priv.typeArgs ?? []).some((typeArg) => containsUnknownDeep(typeArg)) &&
+                                !containsUnknownDeep(declaredDestType) &&
                                 !evaluator.assignType(
                                     declaredDestType,
                                     srcMemberType,
@@ -1146,11 +1149,13 @@ function assignToProtocolInternal(
                                     /* constraints */ undefined,
                                     memberFlags,
                                     recursionCount
-                                )
+                                ) &&
+                                !usesFullyQualifiedNames(evaluator, srcMemberType, displayDestType, printedTypes) &&
+                                !hasAmbiguousClassNames([srcMemberType, declaredDestType])
                             ) {
                                 displayDestType = declaredDestType;
+                                printedTypes = evaluator.printSrcDestTypes(srcMemberType, displayDestType);
                             }
-                            const printedTypes = evaluator.printSrcDestTypes(srcMemberType, displayDestType);
 
                             // Replace the details with a one-line summary if the source and
                             // solved dest types print differently, unless the dest is a method
@@ -1636,4 +1641,89 @@ function createProtocolConstraints(
     });
 
     return protocolConstraints;
+}
+
+// Walks a type as it would be printed. Unlike TypeWalker, this visits the
+// specialized return types of functions.
+class PrintedTypeWalker extends TypeWalker {
+    override visitFunction(type: FunctionType): void {
+        for (let i = 0; i < type.shared.parameters.length; i++) {
+            // Ignore parameters such as "*" that have no name.
+            if (type.shared.parameters[i].name) {
+                this.walk(FunctionType.getParamType(type, i));
+                if (this.isWalkCanceled) {
+                    return;
+                }
+            }
+        }
+
+        if (!FunctionType.isParamSpecValue(type)) {
+            const returnType = FunctionType.getEffectiveReturnType(type);
+            if (returnType) {
+                this.walk(returnType);
+            }
+        }
+    }
+}
+
+// Determines whether any part of the type, including the parameter and
+// return types of specialized functions, is Unknown.
+function containsUnknownDeep(type: Type): boolean {
+    class UnknownWalker extends PrintedTypeWalker {
+        foundUnknown = false;
+
+        override visitUnknown(type: UnknownType): void {
+            this.foundUnknown = true;
+            this.cancelWalk();
+        }
+    }
+
+    const walker = new UnknownWalker();
+    walker.walk(type);
+    return walker.foundUnknown || walker.isRecursionLimitHit;
+}
+
+// Determines whether the types refer to two different classes that print
+// with the same short name.
+function hasAmbiguousClassNames(types: Type[]): boolean {
+    class ClassNameWalker extends PrintedTypeWalker {
+        fullNames = new Map<string, string>();
+        isAmbiguous = false;
+
+        override visitClass(type: ClassType): void {
+            const name = type.priv.aliasName ?? type.shared.name;
+            const fullName = this.fullNames.get(name);
+
+            if (fullName === undefined) {
+                this.fullNames.set(name, type.shared.fullName);
+            } else if (fullName !== type.shared.fullName) {
+                this.isAmbiguous = true;
+                this.cancelWalk();
+                return;
+            }
+
+            super.visitClass(type);
+        }
+    }
+
+    const walker = new ClassNameWalker();
+    for (const type of types) {
+        walker.walk(type);
+    }
+
+    return walker.isAmbiguous || walker.isRecursionLimitHit;
+}
+
+// Determines whether printSrcDestTypes needed fully-qualified names to
+// distinguish the source and dest types.
+function usesFullyQualifiedNames(
+    evaluator: TypeEvaluator,
+    srcType: Type,
+    destType: Type,
+    printedTypes: { sourceType: string; destType: string }
+): boolean {
+    return (
+        printedTypes.sourceType !== printedTypes.destType &&
+        evaluator.printType(srcType) === evaluator.printType(destType)
+    );
 }
