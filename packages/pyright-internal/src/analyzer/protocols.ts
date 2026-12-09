@@ -275,7 +275,8 @@ export function assignClassToProtocol(
 
     protocolAssignmentStack.push({ srcType, destType });
     let isCompatible = true;
-    const clonedConstraints = constraints?.clone();
+    const willCacheResult = universalCompatibilityStack.length === 0 && (!compat || compat.isFastRejection);
+    const clonedConstraints = willCacheResult ? constraints?.clone() : undefined;
     const checkState: ProtocolCompatibilityCheckState = {
         isOverloadedTypeBindingFailure: false,
         isFastRejection: false,
@@ -314,7 +315,7 @@ export function assignClassToProtocol(
             srcType,
             flags,
             clonedConstraints,
-            constraints?.clone(),
+            isCompatible ? constraints?.clone() : undefined,
             isCompatible,
             checkState.isFastRejection,
             recursionCount
@@ -686,20 +687,7 @@ function isConstraintTrackerSame(context1: ConstraintTracker | undefined, contex
         return context1 === context2;
     }
 
-    if (!context1.isSame(context2)) {
-        return false;
-    }
-
-    return context1.getConstraintSets().every((set, index) => {
-        const other = context2.getConstraintSet(index);
-        const scopes = Array.from(set.getScopeIds());
-        const otherScopes = Array.from(other.getScopeIds());
-        return (
-            scopes.length === otherScopes.length &&
-            scopes.every((scope, scopeIndex) => scope === otherScopes[scopeIndex]) &&
-            set.getTypeVars().every((entry) => entry.retainLiterals === other.getTypeVar(entry.typeVar)?.retainLiterals)
-        );
-    });
+    return context1.isSame(context2, /* includeScopesAndRetainLiterals */ true);
 }
 
 function assignToProtocolInternal(
