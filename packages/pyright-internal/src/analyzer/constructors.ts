@@ -546,15 +546,17 @@ function validateNewMethod(
     if (callResult.argumentErrors) {
         argumentErrors = true;
 
-        // Evaluate the arguments in a non-speculative manner to generate any diagnostics.
-        evaluator.validateCallArgs(
-            errorNode,
-            argList,
-            effectiveNewMethodTypeResult,
-            constraints,
-            skipUnknownArgCheck,
-            newInferenceContext
-        );
+        if (useSpeculativeModeForArgs) {
+            // Evaluate the arguments in a non-speculative manner to generate any diagnostics.
+            evaluator.validateCallArgs(
+                errorNode,
+                argList,
+                effectiveNewMethodTypeResult,
+                constraints,
+                skipUnknownArgCheck,
+                newInferenceContext
+            );
+        }
     } else {
         newReturnType = callResult.returnType;
 
