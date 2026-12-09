@@ -183,6 +183,11 @@ test('CodeFlowManyAssignments', () => {
     TestUtils.validateResults(analysisResults, 1);
 });
 
+test('CodeFlowLinearRun', () => {
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['codeFlowLinearRun.py']);
+    TestUtils.validateResults(analysisResults, 2);
+});
+
 test('CodeFlow1', () => {
     const analysisResults = TestUtils.typeAnalyzeSampleFiles(['codeFlow1.py']);
 
