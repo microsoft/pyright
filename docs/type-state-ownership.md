@@ -43,7 +43,7 @@ to unforeseen side effects.
 ## Implementation gotchas
 
 - **`ITypeServerEvaluator` prototype delegation:** Type-server evaluators wrap `TypeEvaluator` via
-  `Object.create(evaluator)`. `EvaluatorTypeState` is attached via a non-enumerable `Symbol` property on the underlying
+  `Object.create(evaluator)`. `EvaluatorTypeState` is attached via an internal `Symbol` property on the underlying
   `TypeEvaluator` (`evaluatorTypeStateSymbol`), so prototype delegation inherits the state automatically without a
   `WeakMap` lookup or `Object.getPrototypeOf` walk. Any additional `WeakMap<TypeEvaluator, ...>` side table would need
   to walk `Object.getPrototypeOf` explicitly.
