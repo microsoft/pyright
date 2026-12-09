@@ -175,6 +175,44 @@ test('flowNode fast path stores FlowNode directly, promotes on getOrCreate, and 
     assert.equal(getFlowNode(root, context), thirdFlow);
 });
 
+test('dense store preserves overflow entries after dense array growth and getFlowNode cache invalidates on remove', () => {
+    const root = parseModule('x = 1\n');
+    const store = new AnalyzerNodeInfoStore();
+    const firstFlow: FlowNode = { flags: FlowFlags.Start, id: 1 };
+    const overflowFlow: FlowNode = { flags: FlowFlags.Start, id: 2 };
+    const bridgeFlow: FlowNode = { flags: FlowFlags.Start, id: 3 };
+
+    store.setFlowNode(root, firstFlow);
+
+    // Simulate a node ID beyond maxDenseNodeIdGap (4096) written before intermediate nodes.
+    const farNode = { ...root, id: root.id + 5000 } as unknown as ModuleNode;
+    store.setFlowNode(farNode, overflowFlow);
+    assert.equal(store.getFlowNode(farNode), overflowFlow);
+
+    // Grow dense array past farNode's offset in steps within maxDenseNodeIdGap.
+    const midNode = { ...root, id: root.id + 3000 } as unknown as ModuleNode;
+    const pastFarNode = { ...root, id: root.id + 5500 } as unknown as ModuleNode;
+    store.setFlowNode(midNode, bridgeFlow);
+    store.setFlowNode(pastFarNode, bridgeFlow);
+
+    // Overflow entry must still be readable even though dense.length > farNode offset.
+    assert.equal(store.getFlowNode(farNode), overflowFlow);
+
+    // Updating farNode now promotes it into dense and cleans overflow.
+    store.getOrCreate(farNode).codeFlowComplexity = 9;
+    assert.equal(store.get(farNode)?.codeFlowComplexity, 9);
+    assert.equal(store.getFlowNode(farNode), overflowFlow);
+
+    // Context getFlowNode _lastTree cache must invalidate on remove and recover on re-register.
+    const context = new AnalyzerNodeInfoContextImpl();
+    context.registerStore(root, store);
+    assert.equal(context.getFlowNode(root), firstFlow);
+    context.remove(root);
+    assert.equal(context.getFlowNode(root), undefined);
+    context.registerStore(root, store);
+    assert.equal(context.getFlowNode(root), firstFlow);
+});
+
 function parseModule(code: string): ModuleNode {
     return TestUtils.parseText(code, new DiagnosticSink()).parserOutput.parseTree;
 }

@@ -120,21 +120,61 @@ function isFlowNode(entry: StoredNodeInfo): entry is FlowNode {
     return (entry as FlowNode).flags !== undefined;
 }
 
+// Maximum gap allowed when extending the per-tree dense array. Nodes outside
+// this window (e.g. string annotations parsed later with much higher node IDs)
+// fall back to the overflow Map so we never allocate sparse arrays.
+const maxDenseNodeIdGap = 4096;
+
+interface TreeNodeInfo {
+    baseId: number;
+    dense: (StoredNodeInfo | undefined)[];
+    overflow: Map<number, StoredNodeInfo> | undefined;
+}
+
+function getTreeEntry(treeInfo: TreeNodeInfo, id: number): StoredNodeInfo | undefined {
+    const offset = id - treeInfo.baseId;
+    if (offset >= 0 && offset < treeInfo.dense.length) {
+        const entry = treeInfo.dense[offset];
+        if (entry !== undefined) {
+            return entry;
+        }
+    }
+    return treeInfo.overflow?.get(id);
+}
+
+function setTreeEntry(treeInfo: TreeNodeInfo, id: number, entry: StoredNodeInfo): void {
+    const offset = id - treeInfo.baseId;
+    if (offset >= 0 && offset <= treeInfo.dense.length + maxDenseNodeIdGap) {
+        treeInfo.dense[offset] = entry;
+        treeInfo.overflow?.delete(id);
+    } else {
+        (treeInfo.overflow ??= new Map<number, StoredNodeInfo>()).set(id, entry);
+    }
+}
+
 export class AnalyzerNodeInfoStore implements AnalyzerNodeInfoWriter {
-    private readonly _infoByTree = new WeakMap<object, Map<number, StoredNodeInfo>>();
+    private readonly _infoByTree = new WeakMap<object, TreeNodeInfo>();
     private readonly _fileInfoByTree = new WeakMap<object, AnalyzerFileInfo>();
     private _lastInfoTree: object | undefined;
-    private _lastTreeInfo: Map<number, StoredNodeInfo> | undefined;
+    private _lastTreeInfo: TreeNodeInfo | undefined;
     private _lastFileTree: object | undefined;
     private _lastFileInfo: AnalyzerFileInfo | undefined;
 
     get(node: ParseNode): AnalyzerNodeInfo | undefined {
-        const entry = this._getTreeInfo(node.a)?.get(node.id);
+        const treeInfo = this._getTreeInfo(node.a);
+        if (!treeInfo) {
+            return undefined;
+        }
+        const entry = getTreeEntry(treeInfo, node.id);
         return entry && !isFlowNode(entry) ? entry : undefined;
     }
 
     getFlowNode(node: ParseNode): FlowNode | undefined {
-        const entry = this._getTreeInfo(node.a)?.get(node.id);
+        const treeInfo = this._getTreeInfo(node.a);
+        if (!treeInfo) {
+            return undefined;
+        }
+        const entry = getTreeEntry(treeInfo, node.id);
         if (!entry) {
             return undefined;
         }
@@ -155,17 +195,17 @@ export class AnalyzerNodeInfoStore implements AnalyzerNodeInfoWriter {
     }
 
     getOrCreate(node: ParseNode): AnalyzerNodeInfo {
-        const treeInfo = this._getOrCreateTreeInfo(node.a);
-        const existing = treeInfo.get(node.id);
+        const treeInfo = this._getOrCreateTreeInfo(node.a, node.id);
+        const existing = getTreeEntry(treeInfo, node.id);
         if (!existing) {
             const info: AnalyzerNodeInfo = {};
-            treeInfo.set(node.id, info);
+            setTreeEntry(treeInfo, node.id, info);
             return info;
         }
 
         if (isFlowNode(existing)) {
             const info: AnalyzerNodeInfo = { flowNode: existing };
-            treeInfo.set(node.id, info);
+            setTreeEntry(treeInfo, node.id, info);
             return info;
         }
 
@@ -173,10 +213,10 @@ export class AnalyzerNodeInfoStore implements AnalyzerNodeInfoWriter {
     }
 
     setFlowNode(node: ParseNode, flowNode: FlowNode): void {
-        const treeInfo = this._getOrCreateTreeInfo(node.a);
-        const existing = treeInfo.get(node.id);
+        const treeInfo = this._getOrCreateTreeInfo(node.a, node.id);
+        const existing = getTreeEntry(treeInfo, node.id);
         if (!existing || isFlowNode(existing)) {
-            treeInfo.set(node.id, flowNode);
+            setTreeEntry(treeInfo, node.id, flowNode);
         } else {
             existing.flowNode = flowNode;
         }
@@ -188,7 +228,7 @@ export class AnalyzerNodeInfoStore implements AnalyzerNodeInfoWriter {
         this._lastFileInfo = fileInfo;
     }
 
-    private _getTreeInfo(tree: object): Map<number, StoredNodeInfo> | undefined {
+    private _getTreeInfo(tree: object): TreeNodeInfo | undefined {
         if (tree === this._lastInfoTree) {
             return this._lastTreeInfo;
         }
@@ -200,13 +240,13 @@ export class AnalyzerNodeInfoStore implements AnalyzerNodeInfoWriter {
         return treeInfo;
     }
 
-    private _getOrCreateTreeInfo(tree: object): Map<number, StoredNodeInfo> {
+    private _getOrCreateTreeInfo(tree: object, firstNodeId: number): TreeNodeInfo {
         if (tree === this._lastInfoTree && this._lastTreeInfo !== undefined) {
             return this._lastTreeInfo;
         }
         let treeInfo = this._infoByTree.get(tree);
         if (!treeInfo) {
-            treeInfo = new Map<number, StoredNodeInfo>();
+            treeInfo = { baseId: firstNodeId, dense: [], overflow: undefined };
             this._infoByTree.set(tree, treeInfo);
         }
         this._lastInfoTree = tree;
@@ -369,7 +409,16 @@ export class AnalyzerNodeInfoContextImpl implements AnalyzerNodeInfoContext {
 
         const layers = this._layers;
         if (layers.length === 1) {
-            return (layers[0].stores.get(node.a) ?? this._getRetiredStore(node.a))?.getFlowNode(node);
+            if (node.a === this._lastTree) {
+                return this._lastStore!.getFlowNode(node);
+            }
+            const store = layers[0].stores.get(node.a) ?? this._getRetiredStore(node.a);
+            if (store) {
+                this._lastTree = node.a;
+                this._lastStore = store;
+                return store.getFlowNode(node);
+            }
+            return undefined;
         }
 
         for (let index = layers.length - 1; index >= 0; index--) {
