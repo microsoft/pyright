@@ -2458,9 +2458,11 @@ export function convertToInstance(type: TypeVarType, includeSubclasses?: boolean
 export function convertToInstance(type: Type, includeSubclasses?: boolean): Type;
 export function convertToInstance(type: Type, includeSubclasses = true): Type {
     // See if we've already performed this conversion and cached it.
-    const cachedInstance = TypeBase.getCachedInfo(type)?.instanceType;
-    if (cachedInstance && includeSubclasses) {
-        return cachedInstance;
+    if (includeSubclasses) {
+        const cachedInstance = TypeBase.getCachedInfo(type)?.instanceType;
+        if (cachedInstance) {
+            return cachedInstance;
+        }
     }
 
     let result = mapSubtypes(

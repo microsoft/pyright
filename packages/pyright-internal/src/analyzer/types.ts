@@ -179,7 +179,11 @@ export interface CachedTypeInfo {
     requiresSpecialization?: boolean;
 }
 
-const typeBaseCacheMap = new WeakMap<TypeBase<any>, CachedTypeInfo>();
+const cachedInfoSymbol = globalThis.Symbol('cachedTypeInfo');
+
+type TypeWithCachedInfo<T extends TypeBase<any>> = T & {
+    [cachedInfoSymbol]?: CachedTypeInfo | undefined;
+};
 
 export interface TypeBaseProps {
     // Used to handle nested references to instantiable classes
@@ -225,14 +229,15 @@ export interface TypeBase<T extends TypeCategory> {
 
 export namespace TypeBase {
     export function getCachedInfo(type: TypeBase<any>): CachedTypeInfo | undefined {
-        return typeBaseCacheMap.get(type);
+        return (type as TypeWithCachedInfo<TypeBase<any>>)[cachedInfoSymbol];
     }
 
     export function getOrCreateCachedInfo(type: TypeBase<any>): CachedTypeInfo {
-        let info = typeBaseCacheMap.get(type);
+        const cachedType = type as TypeWithCachedInfo<TypeBase<any>>;
+        let info = cachedType[cachedInfoSymbol];
         if (!info) {
             info = {};
-            typeBaseCacheMap.set(type, info);
+            cachedType[cachedInfoSymbol] = info;
         }
         return info;
     }
@@ -287,14 +292,15 @@ export namespace TypeBase {
     }
 
     export function cloneType<T extends TypeBase<any>>(type: T): T {
-        const clone = { ...type };
-        if (type.props) {
-            clone.props = { ...type.props };
-        }
-        if (type.priv) {
-            clone.priv = { ...type.priv };
-        }
-        return clone;
+        const clone: TypeWithCachedInfo<TypeBase<any>> = {
+            category: type.category,
+            flags: type.flags,
+            props: type.props ? { ...type.props } : undefined,
+            shared: type.shared,
+            priv: type.priv ? { ...type.priv } : undefined,
+            [cachedInfoSymbol]: undefined,
+        };
+        return clone as T;
     }
 
     export function cloneAsSpecialForm<T extends TypeBase<any>>(type: T, specialForm: ClassType | undefined): T {
@@ -403,12 +409,13 @@ export namespace TypeBase {
 export interface UnboundType extends TypeBase<TypeCategory.Unbound> {}
 
 export namespace UnboundType {
-    const _instance: UnboundType = {
+    const _instance: TypeWithCachedInfo<UnboundType> = {
         category: TypeCategory.Unbound,
         flags: TypeFlags.Instantiable | TypeFlags.Instance,
         props: undefined,
         shared: undefined,
         priv: undefined,
+        [cachedInfoSymbol]: undefined,
     };
 
     export function create() {
@@ -439,7 +446,7 @@ export interface UnknownType extends TypeBase<TypeCategory.Unknown> {
 }
 
 export namespace UnknownType {
-    const _instance: UnknownType = {
+    const _instance: TypeWithCachedInfo<UnknownType> = {
         category: TypeCategory.Unknown,
         flags: TypeFlags.Instantiable | TypeFlags.Instance,
         props: undefined,
@@ -448,8 +455,9 @@ export namespace UnknownType {
             isIncomplete: false,
             possibleType: undefined,
         },
+        [cachedInfoSymbol]: undefined,
     };
-    const _incompleteInstance: UnknownType = {
+    const _incompleteInstance: TypeWithCachedInfo<UnknownType> = {
         category: TypeCategory.Unknown,
         flags: TypeFlags.Instantiable | TypeFlags.Instance,
         props: undefined,
@@ -458,6 +466,7 @@ export namespace UnknownType {
             isIncomplete: true,
             possibleType: undefined,
         },
+        [cachedInfoSymbol]: undefined,
     };
 
     export function create(isIncomplete = false) {
@@ -465,7 +474,7 @@ export namespace UnknownType {
     }
 
     export function createPossibleType(possibleType: Type, isIncomplete: boolean) {
-        const unknownWithPossibleType: UnknownType = {
+        const unknownWithPossibleType: TypeWithCachedInfo<UnknownType> = {
             category: TypeCategory.Unknown,
             flags: TypeFlags.Instantiable | TypeFlags.Instance,
             props: undefined,
@@ -474,8 +483,8 @@ export namespace UnknownType {
                 isIncomplete,
                 possibleType,
             },
+            [cachedInfoSymbol]: undefined,
         };
-
         return unknownWithPossibleType;
     }
 
@@ -500,7 +509,7 @@ export namespace OverloadResultType {
         uncertaintyKind: TypeCategory.Any | TypeCategory.Unknown
     ): OverloadResultType {
         assert(candidates.length > 0);
-        return {
+        const overloadResult: TypeWithCachedInfo<OverloadResultType> = {
             category: TypeCategory.OverloadResult,
             flags: candidates.reduce<TypeFlags>((flags, candidate) => flags | candidate.flags, candidates[0].flags),
             props: undefined,
@@ -510,7 +519,9 @@ export namespace OverloadResultType {
                 baselineType,
                 uncertaintyKind,
             },
+            [cachedInfoSymbol]: undefined,
         };
+        return overloadResult;
     }
 }
 
@@ -539,7 +550,7 @@ export interface ModuleType extends TypeBase<TypeCategory.Module> {
 
 export namespace ModuleType {
     export function create(moduleName: string, fileUri: Uri, symbolTable?: SymbolTable) {
-        const newModuleType: ModuleType = {
+        const newModuleType: TypeWithCachedInfo<ModuleType> = {
             category: TypeCategory.Module,
             flags: TypeFlags.Instantiable | TypeFlags.Instantiable,
             props: undefined,
@@ -552,6 +563,7 @@ export namespace ModuleType {
                 moduleName,
                 fileUri,
             },
+            [cachedInfoSymbol]: undefined,
         };
         return newModuleType;
     }
@@ -908,7 +920,7 @@ export namespace ClassType {
         effectiveMetaclass: ClassType | UnknownType | undefined,
         docString?: string
     ) {
-        const newClass: ClassType = {
+        const newClass: TypeWithCachedInfo<ClassType> = {
             category: TypeCategory.Class,
             flags: TypeFlags.Instantiable,
             props: undefined,
@@ -928,6 +940,7 @@ export namespace ClassType {
                 docString,
             },
             priv: {},
+            [cachedInfoSymbol]: undefined,
         };
 
         return newClass;
@@ -1957,7 +1970,7 @@ export namespace FunctionType {
         typeFlags: TypeFlags,
         docString?: string
     ) {
-        const newFunctionType: FunctionType = {
+        const newFunctionType: TypeWithCachedInfo<FunctionType> = {
             category: TypeCategory.Function,
             flags: typeFlags,
             props: undefined,
@@ -1977,6 +1990,7 @@ export namespace FunctionType {
                 decoratorDataClassBehaviors: undefined,
             },
             priv: {},
+            [cachedInfoSymbol]: undefined,
         };
         return newFunctionType;
     }
@@ -2545,7 +2559,7 @@ export interface OverloadedType extends TypeBase<TypeCategory.Overloaded> {
 
 export namespace OverloadedType {
     export function create(overloads: FunctionType[], implementation?: Type): OverloadedType {
-        const newType: OverloadedType = {
+        const newType: TypeWithCachedInfo<OverloadedType> = {
             category: TypeCategory.Overloaded,
             flags: TypeFlags.Instance,
             props: undefined,
@@ -2554,6 +2568,7 @@ export namespace OverloadedType {
                 _overloads: [],
                 _implementation: implementation,
             },
+            [cachedInfoSymbol]: undefined,
         };
 
         overloads.forEach((overload) => {
@@ -2591,20 +2606,22 @@ export interface NeverType extends TypeBase<TypeCategory.Never> {
 }
 
 export namespace NeverType {
-    const _neverInstance: NeverType = {
+    const _neverInstance: TypeWithCachedInfo<NeverType> = {
         category: TypeCategory.Never,
         flags: TypeFlags.Instance | TypeFlags.Instantiable,
         props: undefined,
         shared: undefined,
         priv: { isNoReturn: false },
+        [cachedInfoSymbol]: undefined,
     };
 
-    const _noReturnInstance: NeverType = {
+    const _noReturnInstance: TypeWithCachedInfo<NeverType> = {
         category: TypeCategory.Never,
         flags: TypeFlags.Instance | TypeFlags.Instantiable,
         props: undefined,
         shared: undefined,
         priv: { isNoReturn: true },
+        [cachedInfoSymbol]: undefined,
     };
 
     export function createNever() {
@@ -2634,28 +2651,31 @@ export interface AnyType extends TypeBase<TypeCategory.Any> {
 }
 
 export namespace AnyType {
-    const _anyInstanceSpecialForm: AnyType = {
+    const _anyInstanceSpecialForm: TypeWithCachedInfo<AnyType> = {
         category: TypeCategory.Any,
         flags: TypeFlags.Instance | TypeFlags.Instantiable,
         props: undefined,
         shared: undefined,
         priv: { isEllipsis: false },
+        [cachedInfoSymbol]: undefined,
     };
 
-    const _anyInstance: AnyType = {
+    const _anyInstance: TypeWithCachedInfo<AnyType> = {
         category: TypeCategory.Any,
         flags: TypeFlags.Instance | TypeFlags.Instantiable,
         props: undefined,
         shared: undefined,
         priv: { isEllipsis: false },
+        [cachedInfoSymbol]: undefined,
     };
 
-    const _ellipsisInstance: AnyType = {
+    const _ellipsisInstance: TypeWithCachedInfo<AnyType> = {
         category: TypeCategory.Any,
         flags: TypeFlags.Instance | TypeFlags.Instantiable,
         props: undefined,
         shared: undefined,
         priv: { isEllipsis: true },
+        [cachedInfoSymbol]: undefined,
     };
 
     export function create(isEllipsis = false) {
@@ -2793,7 +2813,7 @@ export interface UnionType extends TypeBase<TypeCategory.Union> {
 
 export namespace UnionType {
     export function create() {
-        const newUnionType: UnionType = {
+        const newUnionType: TypeWithCachedInfo<UnionType> = {
             category: TypeCategory.Union,
             flags: TypeFlags.Instance | TypeFlags.Instantiable,
             props: undefined,
@@ -2814,6 +2834,7 @@ export namespace UnionType {
                 includesRecursiveTypeAlias: false,
                 includesEnumLiteral: false,
             },
+            [cachedInfoSymbol]: undefined,
         };
 
         return newUnionType;
@@ -3279,7 +3300,7 @@ export namespace TypeVarType {
     }
 
     function create(name: string, kind: TypeVarKind, typeFlags: TypeFlags): TypeVarType {
-        const newTypeVarType: TypeVarType = {
+        const newTypeVarType: TypeWithCachedInfo<TypeVarType> = {
             category: TypeCategory.TypeVar,
             flags: typeFlags,
             props: undefined,
@@ -3299,6 +3320,7 @@ export namespace TypeVarType {
                 recursiveAlias: undefined,
             },
             priv: {},
+            [cachedInfoSymbol]: undefined,
         };
         return newTypeVarType;
     }

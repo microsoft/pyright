@@ -7,16 +7,22 @@ to unforeseen side effects.
 ## Architectural invariants
 
 1. **No derived caches, deferred mutation thunks, or lazy AST references on `Type` objects (`analyzer/types.ts`).**
-   - Use a two-tier side-table ownership model for derived caches so `Type` instances themselves remain free of mutable
-     cache fields:
+   - Use a two-tier ownership model for derived caches so `Type` instances remain free of public mutable cache fields:
      - **Evaluator-dependent caches and deferred state** (protocol compatibility, hashability, descriptor/accessor
        asymmetry, call-site return type caches, deferred synthesis callbacks, inherited slots memoization, and deferred
        AST expressions such as `typedDictExtraItemsExpr`) live in `analyzer/evaluatorTypeState.ts`
-       (`EvaluatorTypeState`), keyed by `WeakMap` and reset in `dispose()`.
+       (`EvaluatorTypeState`) and are reset in `dispose()`. Long-lived derived caches use `WeakMap` so synthetic or
+       ephemeral `ClassDetailsShared` / `ClassDetailsPriv` / `FunctionDetailsPriv` objects can be garbage-collected in
+       long-lived LSP sessions; short-lived synthesis registries (`pendingMethodSynthesis`, `pendingDataClassSlots`,
+       `synthesizingDataClassSlots`) use `Map`/`Set` (entries are removed as soon as they run and cleared in
+       `dispose()`) to support O(1) `.size === 0` fast paths.
      - **Evaluator-independent conversion and specialization memoization** (`CachedTypeInfo`:
        `instantiableType`/`instanceType`, `typeBaseInstantiableType`/`typeBaseInstanceType`, and
-       `requiresSpecialization`) remains in the module-level `typeBaseCacheMap` `WeakMap` in `analyzer/types.ts`. It is
-       reclaimed with the `Type` instance via garbage collection and is **not** reset by evaluator disposal.
+       `requiresSpecialization`) is stored behind a module-private `Symbol` slot in `analyzer/types.ts` (initialized to
+       `undefined` in each `Type` factory, cleared in `TypeBase.cloneType`, invisible to external callers and
+       `JSON.stringify`, and accessed only via `TypeBase.getCachedInfo` / `getOrCreateCachedInfo`). It is reclaimed with
+       the `Type` instance via garbage collection, avoids V8 `WeakMap` ephemeron chains, and is **not** reset by
+       evaluator disposal.
    - Keep immutable creation-time facts on `Type` objects (for example, `ClassDetailsPriv.isPropertyAsymmetricDescriptor`
      for synthesized `@property` classes). Only move read-time caches and deferred evaluation state into side tables.
 
@@ -42,9 +48,9 @@ to unforeseen side effects.
 ## Implementation gotchas
 
 - **`ITypeServerEvaluator` prototype delegation:** Type-server evaluators wrap `TypeEvaluator` via
-  `Object.create(evaluator)`. Any `WeakMap<TypeEvaluator, ...>` side table must walk `Object.getPrototypeOf` (already
-  handled by `getEvaluatorTypeState`) so wrappers share the underlying evaluator's state rather than silently allocating
-  an empty state.
+  `Object.create(evaluator)`. `registerEvaluatorTypeState` attaches `EvaluatorTypeState` via a non-enumerable
+  module-private `Symbol` property so prototype delegation resolves to the underlying evaluator's state in a single
+  property lookup rather than allocating an empty state.
 - **Removing a read-triggered side effect will not fail TypeScript compilation:** Making a getter pure (such as
   `ClassType.getSymbolTable`) compiles cleanly even when callers silently stop triggering deferred dataclass synthesis.
   Whenever removing a lazy side effect, audit every read site across `analyzer/`, `languageService/`, and `typeServer/`
@@ -58,9 +64,10 @@ to unforeseen side effects.
   modules such as `typedDicts.ts` or `dataClasses.ts` without introducing cycles. Place cross-cutting state and
   evaluator-backed class helpers in `evaluatorTypeState.ts` (which depends only on `types.ts` and
   `typeEvaluatorTypes.ts`) and keep feature rules in their domain modules.
-- **Hot-path `WeakMap` lookups:** Resolve `const state = getEvaluatorTypeState(source)` once before loops or MRO/base
-  recursions (passing `state` into recursive helpers) instead of re-resolving the evaluator map on every step. Verify
-  any broad state-ownership refactor against the CI type-checker benchmark suite.
+- **Hot-path side-table lookups and V8 ephemeron chains:** Resolve `const state = getEvaluatorTypeState(source)` once
+  before loops or MRO/base recursions (passing `state` into recursive helpers). Avoid `WeakMap`s whose values strongly
+  reference other keys in the same `WeakMap` (which creates V8 GC ephemeron chains that hurt both check time and peak
+  memory), and verify any broad state-ownership refactor against the CI type-checker benchmark suite.
 
 ## Continuation roadmap
 

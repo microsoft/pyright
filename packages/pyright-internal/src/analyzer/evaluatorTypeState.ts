@@ -40,7 +40,15 @@ export interface ProtocolCompatibility {
     isFastRejection: boolean;
 }
 
+const evaluatorTypeStateSymbol = globalThis.Symbol('evaluatorTypeState');
+
+interface EvaluatorTypeStateHost {
+    [evaluatorTypeStateSymbol]?: EvaluatorTypeState | undefined;
+}
+
 export class EvaluatorTypeState {
+    readonly [evaluatorTypeStateSymbol]: EvaluatorTypeState = this;
+
     // Cache of protocol compatibility results per source class.
     protocolCompatibility = new WeakMap<ClassDetailsShared, Map<string, ProtocolCompatibility[]>>();
 
@@ -61,15 +69,15 @@ export class EvaluatorTypeState {
 
     // Deferred dataclass method synthesis callbacks, keyed by ClassDetailsShared so
     // Type objects carry no hidden read-triggered mutation thunks.
-    pendingMethodSynthesis = new WeakMap<ClassDetailsShared, () => void>();
+    pendingMethodSynthesis = new Map<ClassDetailsShared, () => void>();
 
     // Deferred dataclass slot calculation callbacks, used to answer disjoint-base queries
     // without triggering full dataclass method synthesis.
-    pendingDataClassSlots = new WeakMap<ClassDetailsShared, () => void>();
+    pendingDataClassSlots = new Map<ClassDetailsShared, () => void>();
 
     // Classes currently undergoing slot-only synthesis; prevents reentrant field annotation
     // reads from triggering full dataclass method synthesis.
-    synthesizingDataClassSlots = new WeakSet<ClassDetailsShared>();
+    synthesizingDataClassSlots = new Set<ClassDetailsShared>();
 
     // Memoized full list of inherited __slots__ names for classes limited to slots.
     inheritedSlotsNames = new WeakMap<ClassDetailsShared, string[] | undefined>();
@@ -85,9 +93,9 @@ export class EvaluatorTypeState {
         this.isAsymmetricDescriptor = new WeakMap<ClassDetailsPriv, boolean>();
         this.isAsymmetricAttributeAccessor = new WeakMap<ClassDetailsPriv, boolean>();
         this.callSiteReturnTypeCache = new WeakMap<FunctionDetailsPriv, CallSiteInferenceTypeCacheEntry[]>();
-        this.pendingMethodSynthesis = new WeakMap<ClassDetailsShared, () => void>();
-        this.pendingDataClassSlots = new WeakMap<ClassDetailsShared, () => void>();
-        this.synthesizingDataClassSlots = new WeakSet<ClassDetailsShared>();
+        this.pendingMethodSynthesis.clear();
+        this.pendingDataClassSlots.clear();
+        this.synthesizingDataClassSlots.clear();
         this.inheritedSlotsNames = new WeakMap<ClassDetailsShared, string[] | undefined>();
         this.typedDictExtraItemsExpr = new WeakMap<ClassDetailsShared, ExpressionNode>();
     }
@@ -95,38 +103,35 @@ export class EvaluatorTypeState {
 
 export type EvaluatorTypeStateSource = TypeEvaluator | EvaluatorTypeState;
 
-const evaluatorTypeStates = new WeakMap<TypeEvaluator, EvaluatorTypeState>();
-
 export function registerEvaluatorTypeState(evaluator: TypeEvaluator, state: EvaluatorTypeState): void {
-    evaluatorTypeStates.set(evaluator, state);
+    Object.defineProperty(evaluator, evaluatorTypeStateSymbol, {
+        value: state,
+        configurable: true,
+        writable: true,
+    });
 }
 
 export function getEvaluatorTypeState(source: EvaluatorTypeStateSource): EvaluatorTypeState {
-    if (source instanceof EvaluatorTypeState) {
-        return source;
-    }
-
-    // Walk prototype delegation (e.g. ITypeServerEvaluator created via Object.create(evaluator))
-    // so wrappers share the underlying TypeEvaluator's state.
-    let current: object | null = source;
-    while (current && current !== Object.prototype) {
-        const existing = evaluatorTypeStates.get(current as TypeEvaluator);
-        if (existing) {
-            return existing;
-        }
-        current = Object.getPrototypeOf(current);
+    // Direct symbol lookup also walks prototype delegation (e.g. ITypeServerEvaluator
+    // created via Object.create(evaluator)) via a single V8 inline-cached property load.
+    const existing = (source as unknown as EvaluatorTypeStateHost)[evaluatorTypeStateSymbol];
+    if (existing) {
+        return existing;
     }
 
     const state = new EvaluatorTypeState();
-    evaluatorTypeStates.set(source, state);
+    registerEvaluatorTypeState(source as TypeEvaluator, state);
     return state;
 }
 
 export function clearEvaluatorTypeState(evaluator: TypeEvaluator): void {
-    const state = evaluatorTypeStates.get(evaluator);
+    const host = evaluator as unknown as EvaluatorTypeStateHost;
+    const state = Object.prototype.hasOwnProperty.call(host, evaluatorTypeStateSymbol)
+        ? host[evaluatorTypeStateSymbol]
+        : undefined;
     if (state) {
         state.dispose();
-        evaluatorTypeStates.delete(evaluator);
+        delete host[evaluatorTypeStateSymbol];
     }
 }
 
@@ -147,12 +152,14 @@ export function registerPendingDataClassSlots(
 }
 
 export function clearPendingDataClassSlots(source: EvaluatorTypeStateSource, classType: ClassType): void {
-    getEvaluatorTypeState(source).pendingDataClassSlots.delete(classType.shared);
+    const state = getEvaluatorTypeState(source);
+    if (state.pendingDataClassSlots.size > 0) {
+        state.pendingDataClassSlots.delete(classType.shared);
+    }
 }
 
-export function ensureClassMethodsSynthesized(source: EvaluatorTypeStateSource, classType: ClassType): void {
-    const state = getEvaluatorTypeState(source);
-    if (state.synthesizingDataClassSlots.has(classType.shared)) {
+function ensureClassMethodsSynthesizedInternal(state: EvaluatorTypeState, classType: ClassType): void {
+    if (state.synthesizingDataClassSlots.size > 0 && state.synthesizingDataClassSlots.has(classType.shared)) {
         return;
     }
 
@@ -163,18 +170,35 @@ export function ensureClassMethodsSynthesized(source: EvaluatorTypeStateSource, 
     }
 }
 
+export function ensureClassMethodsSynthesized(source: EvaluatorTypeStateSource, classType: ClassType): void {
+    const state = getEvaluatorTypeState(source);
+    if (state.pendingMethodSynthesis.size === 0) {
+        return;
+    }
+    ensureClassMethodsSynthesizedInternal(state, classType);
+}
+
 export function ensureClassHierarchyMethodsSynthesized(source: EvaluatorTypeStateSource, classType: ClassType): void {
     const state = getEvaluatorTypeState(source);
-    ensureClassMethodsSynthesized(state, classType);
+    if (state.pendingMethodSynthesis.size === 0) {
+        return;
+    }
+    ensureClassMethodsSynthesizedInternal(state, classType);
     for (const mroClass of classType.shared.mro) {
         if (isClass(mroClass)) {
-            ensureClassMethodsSynthesized(state, mroClass);
+            if (state.pendingMethodSynthesis.size === 0) {
+                return;
+            }
+            ensureClassMethodsSynthesizedInternal(state, mroClass);
         }
     }
 }
 
 export function ensureDataClassSlotsSynthesized(source: EvaluatorTypeStateSource, classType: ClassType): void {
     const state = getEvaluatorTypeState(source);
+    if (state.pendingDataClassSlots.size === 0) {
+        return;
+    }
     const synthesizeSlots = state.pendingDataClassSlots.get(classType.shared);
     if (!synthesizeSlots) {
         return;
@@ -190,12 +214,18 @@ export function ensureDataClassSlotsSynthesized(source: EvaluatorTypeStateSource
 }
 
 export function getClassSymbolTable(source: EvaluatorTypeStateSource, classType: ClassType): SymbolTable {
-    ensureClassMethodsSynthesized(source, classType);
+    const state = getEvaluatorTypeState(source);
+    if (state.pendingMethodSynthesis.size > 0) {
+        ensureClassMethodsSynthesizedInternal(state, classType);
+    }
     return classType.shared.fields;
 }
 
 export function getDataClassEntries(source: EvaluatorTypeStateSource, classType: ClassType): DataClassEntry[] {
-    ensureClassMethodsSynthesized(source, classType);
+    const state = getEvaluatorTypeState(source);
+    if (state.pendingMethodSynthesis.size > 0) {
+        ensureClassMethodsSynthesizedInternal(state, classType);
+    }
     return classType.shared.dataClassEntries || [];
 }
 
