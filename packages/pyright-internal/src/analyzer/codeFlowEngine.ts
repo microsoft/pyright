@@ -123,7 +123,8 @@ export interface CodeFlowAnalyzer {
     getTypeFromCodeFlow: (
         flowNode: FlowNode,
         reference: CodeFlowReferenceExpressionNode | undefined,
-        options?: FlowNodeTypeOptions
+        options?: FlowNodeTypeOptions,
+        precomputedReferenceKey?: string
     ) => FlowNodeTypeResult;
 }
 
@@ -277,13 +278,19 @@ export function getCodeFlowEngine(
         function getTypeFromCodeFlow(
             flowNode: FlowNode,
             reference: CodeFlowReferenceExpressionNode | undefined,
-            options?: FlowNodeTypeOptions
+            options?: FlowNodeTypeOptions,
+            precomputedReferenceKey?: string
         ): FlowNodeTypeResult {
             if (enablePrintControlFlowGraph) {
                 printControlFlowGraph(flowNode, reference, 'getTypeFromCodeFlow');
             }
 
-            const referenceKey = reference !== undefined ? createKeyForReference(reference) : undefined;
+            const referenceKey =
+                precomputedReferenceKey !== undefined
+                    ? precomputedReferenceKey
+                    : reference !== undefined
+                    ? createKeyForReference(reference)
+                    : undefined;
             let subexpressionReferenceKeys: string[] | undefined;
             const referenceKeyWithSymbolId =
                 referenceKey !== undefined && options?.targetSymbolId !== undefined

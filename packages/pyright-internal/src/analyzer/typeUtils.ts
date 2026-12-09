@@ -1555,22 +1555,25 @@ export function addSolutionForSelfType(
     contextClassType: ClassType,
     selfClass: ClassType | TypeVarType
 ) {
-    const synthesizedSelfTypeVar = synthesizeTypeVarForSelfCls(contextClassType, /* isClsParam */ false);
     const selfInstance = convertToInstance(selfClass);
 
     // We can't call stripLiteralValue here because that method requires the type evaluator.
     // Instead, we'll do a simplified version of it here.
-    const selfWithoutLiteral = mapSubtypes(selfInstance, (subtype) => {
-        if (isClass(subtype)) {
-            if (subtype.priv.literalValue !== undefined) {
-                return ClassType.cloneWithLiteral(subtype, /* value */ undefined);
-            }
-        }
+    const selfWithoutLiteral = isClass(selfInstance)
+        ? selfInstance.priv.literalValue !== undefined
+            ? ClassType.cloneWithLiteral(selfInstance, /* value */ undefined)
+            : selfInstance
+        : mapSubtypes(selfInstance, (subtype) => {
+              if (isClass(subtype) && subtype.priv.literalValue !== undefined) {
+                  return ClassType.cloneWithLiteral(subtype, /* value */ undefined);
+              }
 
-        return subtype;
-    });
+              return subtype;
+          });
 
-    solution.setType(synthesizedSelfTypeVar, selfWithoutLiteral);
+    const scopeId = getTypeVarScopeId(contextClassType) ?? '';
+    const selfKey = TypeVarType.makeNameWithScope('__type_of_self__', scopeId, '');
+    solution.setTypeByKey(selfKey, selfWithoutLiteral);
 }
 
 // Looks for duplicate function types within the type and ensures that
