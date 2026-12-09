@@ -18064,19 +18064,24 @@ export function createTypeEvaluator(
                 return assignFromUnionType(destType, srcType, diag, constraints, flags, recursionCount);
             }
 
-            // If srcType is not a TypeVar, makeTopLevelTypeVarsConcrete(srcType) cannot
-            // expand it into a union, so we can run assignToUnionType directly once
-            // without cloning constraints or retrying on failure.
-            if (!isTypeVar(srcType)) {
-                return assignToUnionType(destType, srcType, diag, constraints, flags, recursionCount);
-            }
-
+            // Always run the first pass with diag = undefined so a match against a later union
+            // arm does not pay to format DiagnosticAddendum entries for earlier non-matching arms.
             const clonedConstraints = constraints?.clone();
             if (assignToUnionType(destType, srcType, /* diag */ undefined, clonedConstraints, flags, recursionCount)) {
                 if (constraints && clonedConstraints) {
                     constraints.copyFromClone(clonedConstraints);
                 }
                 return true;
+            }
+
+            // If srcType is not a TypeVar, makeTopLevelTypeVarsConcrete(srcType) cannot
+            // expand it into a union. Avoid calling assignToUnionType a second time when
+            // no diagnostic output is needed.
+            if (!isTypeVar(srcType)) {
+                if (!diag) {
+                    return false;
+                }
+                return assignToUnionType(destType, srcType, diag, constraints, flags, recursionCount);
             }
         }
 
