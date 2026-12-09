@@ -243,6 +243,7 @@ const maxConvergenceAttemptLimit = 256;
 const enablePrintConvergenceLimitHit = false;
 
 const linearFlowRunThreshold = 32;
+const linearFlowRunLookupThreshold = 8;
 
 interface LinearFlowRun {
     readonly nodes: FlowNode[];
@@ -262,7 +263,7 @@ export function getCodeFlowEngine(
     const callIsNoReturnCache = new Map<number, boolean>();
     const classNewNotNoReturnCache = new Set<ClassDetailsShared>();
     const isExceptionContextManagerCache = new Map<number, boolean>();
-    let linearFlowRuns = new WeakMap<FlowNode, { run: LinearFlowRun; offset: number }>();
+    const linearFlowRuns = new Map<number, { run: LinearFlowRun; offset: number }>();
     let flowIncompleteGeneration = 1;
     let noReturnAnalysisDepth = 0;
     let contextManagerAnalysisDepth = 0;
@@ -324,11 +325,11 @@ export function getCodeFlowEngine(
     }
 
     function findInLinearFlowRun(start: FlowNode, symbolId: number): FlowNode {
-        let entry = linearFlowRuns.get(start);
+        let entry = linearFlowRuns.get(start.id);
         if (!entry) {
             const pending: FlowNode[] = [];
             let antecedent: FlowNode = start;
-            while (!linearFlowRuns.has(antecedent)) {
+            while (!linearFlowRuns.has(antecedent.id)) {
                 const nextAntecedent = getLinearFlowAntecedent(antecedent);
                 if (!nextAntecedent) {
                     break;
@@ -343,7 +344,7 @@ export function getCodeFlowEngine(
 
             // If antecedent is the tip of an existing run, extend that run in place
             // so top-down analysis produces a single run instead of a chain of 32-node runs.
-            const prevEntry = linearFlowRuns.get(antecedent);
+            const prevEntry = linearFlowRuns.get(antecedent.id);
             let run: LinearFlowRun;
             if (prevEntry && prevEntry.offset === prevEntry.run.nodes.length - 1) {
                 run = prevEntry.run;
@@ -367,7 +368,7 @@ export function getCodeFlowEngine(
                     }
                 }
                 run.nodes.push(node);
-                linearFlowRuns.set(node, { run, offset });
+                linearFlowRuns.set(node.id, { run, offset });
             }
 
             entry = { run, offset: run.nodes.length - 1 };
@@ -697,8 +698,8 @@ export function getCodeFlowEngine(
 
             let unrelatedLinearNodes = 0;
             while (true) {
-                if (nameSymbolId !== undefined) {
-                    const existingRunEntry = linearFlowRuns.get(curFlowNode);
+                if (nameSymbolId !== undefined && unrelatedLinearNodes >= linearFlowRunLookupThreshold) {
+                    const existingRunEntry = linearFlowRuns.size > 0 ? linearFlowRuns.get(curFlowNode.id) : undefined;
                     if (existingRunEntry) {
                         const nextNode = lookupInLinearFlowRun(
                             existingRunEntry.run,
@@ -714,7 +715,10 @@ export function getCodeFlowEngine(
                         // Linear nodes (unrelated name/member assignments, annotations, mutations, and
                         // cached non-NoReturn non-TypedDict-deletion calls) cannot cache a result or be
                         // pending for this name.
-                        while (linearFlowRuns.has(curFlowNode) || getLinearFlowAntecedent(curFlowNode) !== undefined) {
+                        while (
+                            linearFlowRuns.has(curFlowNode.id) ||
+                            getLinearFlowAntecedent(curFlowNode) !== undefined
+                        ) {
                             const nextNode = findInLinearFlowRun(curFlowNode, nameSymbolId);
                             if (nextNode === curFlowNode) {
                                 break;
@@ -1843,6 +1847,7 @@ export function getCodeFlowEngine(
             recursionCount++;
 
             let curFlowNode = flowNode;
+            let linearSteps = 0;
             let linearPath: FlowNode[] | undefined;
 
             function cacheLinearPath(result: Reachability): Reachability {
@@ -1890,17 +1895,21 @@ export function getCodeFlowEngine(
 
                 // If this node is part of a pre-indexed linear flow run, jump directly
                 // across the entire run in O(1).
-                const runEntry = linearFlowRuns.get(curFlowNode);
-                if (runEntry) {
-                    if (sourceFlowNode) {
-                        const srcEntry = linearFlowRuns.get(sourceFlowNode);
-                        if (srcEntry && srcEntry.run === runEntry.run && srcEntry.offset <= runEntry.offset) {
-                            return Reachability.Reachable;
+                if (linearSteps >= linearFlowRunLookupThreshold && linearFlowRuns.size > 0) {
+                    const runEntry = linearFlowRuns.get(curFlowNode.id);
+                    if (runEntry) {
+                        if (sourceFlowNode) {
+                            const srcEntry = linearFlowRuns.get(sourceFlowNode.id);
+                            if (srcEntry && srcEntry.run === runEntry.run && srcEntry.offset <= runEntry.offset) {
+                                return Reachability.Reachable;
+                            }
                         }
+                        curFlowNode = runEntry.run.antecedent;
+                        linearSteps = 0;
+                        continue;
                     }
-                    curFlowNode = runEntry.run.antecedent;
-                    continue;
                 }
+                linearSteps++;
 
                 if (curFlowNode.flags & FlowFlags.UnreachableStructural) {
                     return cacheLinearPath(Reachability.UnreachableStructural);
@@ -2719,7 +2728,7 @@ export function getCodeFlowEngine(
         callIsNoReturnCache.clear();
         classNewNotNoReturnCache.clear();
         isExceptionContextManagerCache.clear();
-        linearFlowRuns = new WeakMap<FlowNode, { run: LinearFlowRun; offset: number }>();
+        linearFlowRuns.clear();
     }
 
     return {
