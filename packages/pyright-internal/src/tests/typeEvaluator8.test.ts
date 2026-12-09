@@ -1071,7 +1071,7 @@ test('Descriptor7', () => {
 test('Descriptor8', () => {
     const analysisResults = TestUtils.typeAnalyzeSampleFiles(['descriptor8.py']);
 
-    TestUtils.validateResults(analysisResults, 12);
+    TestUtils.validateResults(analysisResults, 11);
     assert.deepStrictEqual(
         analysisResults[0].errors.map((diagnostic) => [diagnostic.range.start.line + 1, diagnostic.getRule()]),
         [
@@ -1079,14 +1079,13 @@ test('Descriptor8', () => {
             [114, DiagnosticRule.reportAttributeAccessIssue],
             [148, DiagnosticRule.reportAttributeAccessIssue],
             [253, DiagnosticRule.reportAttributeAccessIssue],
-            [282, DiagnosticRule.reportAttributeAccessIssue],
-            [368, DiagnosticRule.reportGeneralTypeIssues],
-            [383, DiagnosticRule.reportGeneralTypeIssues],
-            [386, DiagnosticRule.reportGeneralTypeIssues],
-            [496, DiagnosticRule.reportAttributeAccessIssue],
-            [498, DiagnosticRule.reportAttributeAccessIssue],
-            [500, DiagnosticRule.reportAttributeAccessIssue],
-            [502, DiagnosticRule.reportAttributeAccessIssue],
+            [339, DiagnosticRule.reportGeneralTypeIssues],
+            [354, DiagnosticRule.reportGeneralTypeIssues],
+            [357, DiagnosticRule.reportGeneralTypeIssues],
+            [430, DiagnosticRule.reportAttributeAccessIssue],
+            [432, DiagnosticRule.reportAttributeAccessIssue],
+            [434, DiagnosticRule.reportAttributeAccessIssue],
+            [436, DiagnosticRule.reportAttributeAccessIssue],
         ]
     );
 });

@@ -309,6 +309,7 @@ import {
     getUnknownForTypeVar,
     InferenceContext,
     invertVariance,
+    isDataDescriptorInstance,
     isDescriptorInstance,
     isEffectivelyInstantiable,
     isEllipsisType,
@@ -16680,28 +16681,6 @@ export function createTypeEvaluator(
         return memberResolution.includesVariableTypeDecl(decls);
     }
 
-    // Determines whether every subtype of `type` is a concrete descriptor instance
-    // (defining `__get__`, `__set__`, or `__delete__` on a concrete class in its MRO,
-    // as opposed to Any/Unknown or a class inheriting from Any/Unknown).
-    function isConcreteDescriptor(type: Type): boolean {
-        const concreteType = makeTopLevelTypeVarsConcrete(type);
-        if (isUnion(concreteType)) {
-            return concreteType.priv.subtypes.every((subtype) => isConcreteDescriptor(subtype));
-        }
-
-        if (!isClassInstance(concreteType)) {
-            return false;
-        }
-
-        const lookupFlags = MemberAccessFlags.SkipInstanceMembers | MemberAccessFlags.SkipObjectBaseClass;
-        const hasConcreteMember = (name: string) => {
-            const member = lookUpObjectMember(concreteType, name, lookupFlags);
-            return !!member && isInstantiableClass(member.classType);
-        };
-
-        return hasConcreteMember('__get__') || hasConcreteMember('__set__') || hasConcreteMember('__delete__');
-    }
-
     function inferTypeOfSymbolForUsage(
         symbol: Symbol,
         usageNode?: NameNode,
@@ -16896,14 +16875,16 @@ export function createTypeEvaluator(
             });
 
             // For class-level access, evaluate class-level declarations first. If all
-            // of them resolve to a concrete descriptor, instance-level assignments
-            // (`self.x = ...`) cannot replace the class attribute.
+            // of them resolve to a data descriptor (one that defines `__set__` or
+            // `__delete__`), instance-level assignments (`self.x = ...`) go through the
+            // descriptor and cannot replace the class attribute. For a non-data descriptor,
+            // `self.x = ...` writes to the instance `__dict__`, so keep those declarations.
             const classEval = evaluateSymbolDecls(symbol, classDecls);
 
             if (
                 classEval.typesToCombine.length === classDecls.length &&
                 !classEval.sawPendingEvaluation &&
-                isConcreteDescriptor(combineTypes(classEval.typesToCombine))
+                isDataDescriptorInstance(combineTypes(classEval.typesToCombine), /* requireGetter */ false)
             ) {
                 result = finalizeSymbolDeclEvaluation(symbol, classEval, effectiveTypeCacheKey);
             } else {
@@ -19293,7 +19274,6 @@ export function createTypeEvaluator(
         getTypeOfClass,
         getTypeOfFunction,
         inferReturnTypeIfNecessary,
-        isConcreteDescriptor,
         isFlowPathBetweenNodes,
         isLegalTypeAliasExpressionForm,
         isSymbolValidTypeExpression,

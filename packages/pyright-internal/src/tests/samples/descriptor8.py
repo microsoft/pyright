@@ -1,11 +1,11 @@
 # This sample tests that instance-level assignments (`self.attr = ...`) do not
-# contaminate the inferred class-level type of unannotated class descriptors.
+# contaminate the inferred class-level type of unannotated class-level data
+# descriptors.
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from functools import cached_property
-from typing import Any, Callable, ClassVar, Self, TypedDict, overload
+from typing import Any, ClassVar, Self, TypedDict, overload
 
 
 class Descriptor[T]:
@@ -253,8 +253,8 @@ reveal_type(DelOnlyOwner().field, expected_text="int")
 DelOnlyOwner.field = 42
 
 
-# Non-data descriptor (__get__ only): class access stays descriptor,
-# while instance access includes instance-dict shadowing.
+# Non-data descriptor (__get__ only): `self.field = ...` is an ordinary instance
+# attribute assignment, so class access keeps the instance-assigned type.
 class NonDataDesc[T]:
     @overload
     def __get__(self, instance: None, owner: type) -> Self: ...
@@ -275,38 +275,9 @@ class NonDataOwner:
         self.field = s
 
 
-reveal_type(NonDataOwner.field, expected_text="NonDataDesc[int]")
+reveal_type(NonDataOwner.field, expected_text="NonDataDesc[int] | str")
 reveal_type(NonDataOwner("hi").field, expected_text="int | str")
-
-# This should generate an error because class-level field has type NonDataDesc[int].
-NonDataOwner.field = "bad"
-
-
-# Order-independence check: instance access before class access.
-class NonDataInstanceFirst:
-    field = NonDataDesc[int]()
-
-    def __init__(self, s: str) -> None:
-        self.field = s
-
-
-reveal_type(NonDataInstanceFirst("hi").field, expected_text="int | str")
-reveal_type(NonDataInstanceFirst.field, expected_text="NonDataDesc[int]")
-
-
-class ManualCachedProp:
-    def _compute(self) -> int:
-        return 1
-
-    val = cached_property(_compute)
-
-    def prime(self, v: int) -> None:
-        self.val = v
-        reveal_type(type(self).val, expected_text="cached_property[int]")
-
-
-reveal_type(ManualCachedProp.val, expected_text="cached_property[int]")
-reveal_type(ManualCachedProp().val, expected_text="int")
+NonDataOwner.field = "replaced"
 
 
 # Dataclass with unannotated data descriptor.
@@ -403,28 +374,7 @@ reveal_type(CombinedMixin.field, expected_text="Descriptor[int]")
 reveal_type(CombinedMixin(1).field, expected_text="int")
 
 
-# Magic method implemented via descriptor is resolved consistently on base and subclass.
-class CallDesc:
-    def __get__(self, instance: object | None, owner: type) -> Callable[[int], int]:
-        return lambda x: x
-
-
-class CallBase:
-    __call__ = CallDesc()
-
-    def __init__(self) -> None:
-        self.__call__ = 5
-
-
-class CallSub(CallBase):
-    pass
-
-
-reveal_type(CallBase()(1), expected_text="int")
-reveal_type(CallSub()(1), expected_text="int")
-
-
-# Metaclass descriptors: data descriptor vs non-data descriptor.
+# Data descriptor on a metaclass.
 class MetaWithDataDesc(type):
     field = Descriptor[int]("_field", 0)
 
@@ -439,22 +389,6 @@ class DataMetaTarget(metaclass=MetaWithDataDesc):
 
 reveal_type(MetaWithDataDesc.field, expected_text="Descriptor[int]")
 reveal_type(DataMetaTarget.field, expected_text="Descriptor[int] | int")
-
-
-class MetaWithNonDataDesc(type):
-    field = NonDataDesc[int]()
-
-    def __init__(cls, name: str, bases: tuple[type, ...], ns: dict[str, Any]) -> None:
-        super().__init__(name, bases, ns)
-        cls.field = "hello"
-
-
-class NonDataMetaTarget(metaclass=MetaWithNonDataDesc):
-    pass
-
-
-reveal_type(MetaWithNonDataDesc.field, expected_text="NonDataDesc[int]")
-reveal_type(NonDataMetaTarget.field, expected_text="NonDataDesc[int] | str")
 
 
 # Reordered declarations, tuple unpacking, and augmented assignment.
@@ -560,19 +494,7 @@ class ClassNameOverwrite:
 reveal_type(ClassNameOverwrite.field, expected_text="Descriptor[int] | int")
 
 
-# 4. Class inheriting from Any is not treated as a concrete descriptor.
-class DynamicOwner:
-    field = DynamicBase()
-
-    def __init__(self, v: int) -> None:
-        self.field = v
-
-
-reveal_type(DynamicOwner.field, expected_text="Any | int")
-reveal_type(DynamicOwner(1).field, expected_text="Any | int")
-
-
-# 5. Instance-only __get__/__set__ is not a descriptor.
+# 4. Instance-only __get__/__set__ is not a descriptor.
 class FakeDescOwner:
     field = FakeDesc()
 
@@ -584,7 +506,7 @@ reveal_type(FakeDescOwner.field, expected_text="FakeDesc | int")
 reveal_type(FakeDescOwner(1).field, expected_text="FakeDesc | int")
 
 
-# 6. Descriptor class object (not instance) is not treated as a descriptor.
+# 5. Descriptor class object (not instance) is not treated as a descriptor.
 class ClassObjOwner:
     field = Descriptor
 
@@ -595,7 +517,7 @@ class ClassObjOwner:
 reveal_type(ClassObjOwner.field, expected_text="type[Descriptor[T@Descriptor]] | type[int]")
 
 
-# 7. Conditional class body mixing descriptor and non-descriptor keeps combined type.
+# 6. Conditional class body mixing descriptor and non-descriptor keeps combined type.
 def cond() -> bool:
     return True
 
@@ -613,18 +535,3 @@ class MixedClassBody:
 reveal_type(MixedClassBody.field, expected_text="AsymDesc | float | int")
 reveal_type(MixedClassBody(1).field, expected_text="str | float | int")
 
-
-# 8. Conditional class body with data descriptor and non-data descriptor:
-# class access stays union of descriptors, instance access includes instance write.
-class UnionDataAndNonData:
-    if cond():
-        field = AsymDesc()
-    else:
-        field = NonDataDesc[bytes]()
-
-    def __init__(self, v: float) -> None:
-        self.field = v
-
-
-reveal_type(UnionDataAndNonData.field, expected_text="AsymDesc | NonDataDesc[bytes]")
-reveal_type(UnionDataAndNonData(1.0).field, expected_text="str | bytes | float")

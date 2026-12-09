@@ -87,6 +87,7 @@ import {
     doForEachSubtype,
     getDeclaredGeneratorReturnType,
     InferenceContext,
+    isDataDescriptorInstance,
     isEllipsisType,
     isInstantiableMetaclass,
     isNoneInstance,
@@ -156,7 +157,6 @@ interface Context {
     readonly getTypeOfClass: (node: ClassNode) => ClassTypeResult | undefined;
     readonly getTypeOfFunction: (node: FunctionNode) => FunctionTypeResult | undefined;
     readonly inferReturnTypeIfNecessary: (type: Type) => void;
-    readonly isConcreteDescriptor: (type: Type) => boolean;
     readonly isFlowPathBetweenNodes: (sourceNode: ParseNode, sinkNode: ParseNode, allowSelf?: boolean) => boolean;
     readonly isLegalTypeAliasExpressionForm: (node: ExpressionNode, allowStrLiteral: boolean) => boolean;
     readonly isSymbolValidTypeExpression: (type: Type, includesVarDecl: boolean) => boolean;
@@ -219,7 +219,6 @@ export function createMemberResolution(context: Context) {
         getTypeOfClass,
         getTypeOfFunction,
         inferReturnTypeIfNecessary,
-        isConcreteDescriptor,
         isFlowPathBetweenNodes,
         isLegalTypeAliasExpressionForm,
         isSymbolValidTypeExpression,
@@ -367,9 +366,9 @@ export function createMemberResolution(context: Context) {
         inferReturnTypeIfNecessary(typeResult.type);
 
         // Check for ambiguous accesses to attributes with generic types?
-        // An unannotated class-level descriptor written via `self.x = ...` is marked
-        // as an instance member by the binder, but class-level access resolves to the
-        // class descriptor itself rather than an instance variable.
+        // An unannotated class-level data descriptor written via `self.x = ...` is
+        // marked as an instance member by the binder, but class-level access resolves
+        // to the class descriptor itself rather than an instance variable.
         if (
             errorNode &&
             selfClass &&
@@ -383,7 +382,7 @@ export function createMemberResolution(context: Context) {
                 member.isClassMember &&
                 !member.isSlotsMember &&
                 !member.isTypeDeclared &&
-                isConcreteDescriptor(typeResult.type)
+                isDataDescriptorInstance(typeResult.type, /* requireGetter */ false)
             )
         ) {
             const specializedType = partiallySpecializeType(
