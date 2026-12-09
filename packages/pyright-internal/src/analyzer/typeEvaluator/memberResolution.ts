@@ -135,8 +135,13 @@ interface Context {
         diag?: DiagnosticAddendum,
         recursionCount?: number
     ) => FunctionType | OverloadedType | undefined;
-    readonly getEffectiveTypeOfClassMember: (symbol: Symbol, isClassAccess: boolean) => EffectiveTypeResult;
     readonly getEffectiveTypeOfSymbol: (symbol: Symbol) => Type;
+    readonly getEffectiveTypeOfSymbolForUsage: (
+        symbol: Symbol,
+        usageNode?: NameNode,
+        useLastDecl?: boolean,
+        isClassAccess?: boolean
+    ) => EffectiveTypeResult;
     readonly getExpectedType: (node: ExpressionNode) => ExpectedTypeResult | undefined;
     readonly getInferredTypeOfDeclaration: (symbol: Symbol, decl: Declaration) => Type | undefined;
     readonly getScopeForNode: (node: ParseNode) => Scope | undefined;
@@ -206,8 +211,8 @@ export function createMemberResolution(context: Context) {
         evaluatorOptions,
         getAbstractSymbolInfo,
         getBoundMagicMethod,
-        getEffectiveTypeOfClassMember,
         getEffectiveTypeOfSymbol,
+        getEffectiveTypeOfSymbolForUsage,
         getExpectedType,
         getInferredTypeOfDeclaration,
         getScopeForNode,
@@ -345,7 +350,12 @@ export function createMemberResolution(context: Context) {
             return undefined;
         }
 
-        const typeResult = getEffectiveTypeOfClassMember(member.symbol, isClassAccess);
+        const typeResult = getEffectiveTypeOfSymbolForUsage(
+            member.symbol,
+            /* usageNode */ undefined,
+            /* useLastDecl */ false,
+            isClassAccess
+        );
 
         if (!typeResult) {
             return undefined;
@@ -365,10 +375,9 @@ export function createMemberResolution(context: Context) {
         // prior to specializing.
         inferReturnTypeIfNecessary(typeResult.type);
 
-        // Check for ambiguous accesses to attributes with generic types?
-        // An unannotated class-level data descriptor written via `self.x = ...` is
-        // marked as an instance member by the binder, but class-level access resolves
-        // to the class descriptor itself rather than an instance variable.
+        // Check for ambiguous accesses to attributes with generic types? An unannotated
+        // class-level data descriptor that is also assigned through `self` is not an
+        // instance variable when accessed through the class.
         if (
             errorNode &&
             selfClass &&
@@ -379,7 +388,6 @@ export function createMemberResolution(context: Context) {
             requiresSpecialization(typeResult.type, { ignoreSelf: true, ignoreImplicitTypeArgs: true }) &&
             !(
                 isClassAccess &&
-                member.isClassMember &&
                 !member.isSlotsMember &&
                 !member.isTypeDeclared &&
                 isDataDescriptorInstance(typeResult.type, /* requireGetter */ false)

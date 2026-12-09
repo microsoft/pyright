@@ -4938,9 +4938,9 @@ export function createTypeEvaluator(
                 }
             }
 
-            // Treat SkipInstanceMembers lookups as class accesses only when the member
-            // also has instance assignments and comes from `classType`'s own MRO rather
-            // than its metaclass (where `classType` is an instance of the metaclass).
+            // A class-level lookup of a member that is also assigned through `self`. Members
+            // that `lookUpClassMember` finds on the metaclass are excluded because they are
+            // accessed through an instance of the metaclass.
             const isClassAccess =
                 memberInfo.isInstanceMember &&
                 (flags & MemberAccessFlags.SkipInstanceMembers) !== 0 &&
@@ -16610,25 +16610,8 @@ export function createTypeEvaluator(
     function getEffectiveTypeOfSymbolForUsage(
         symbol: Symbol,
         usageNode?: NameNode,
-        useLastDecl = false
-    ): EffectiveTypeResult {
-        return getEffectiveTypeOfSymbolForUsageInternal(symbol, usageNode, useLastDecl, /* isClassAccess */ false);
-    }
-
-    function getEffectiveTypeOfClassMember(symbol: Symbol, isClassAccess: boolean): EffectiveTypeResult {
-        return getEffectiveTypeOfSymbolForUsageInternal(
-            symbol,
-            /* usageNode */ undefined,
-            /* useLastDecl */ false,
-            isClassAccess
-        );
-    }
-
-    function getEffectiveTypeOfSymbolForUsageInternal(
-        symbol: Symbol,
-        usageNode: NameNode | undefined,
-        useLastDecl: boolean,
-        isClassAccess: boolean
+        useLastDecl = false,
+        isClassAccess = false
     ): EffectiveTypeResult {
         let declaredTypeInfo: DeclaredSymbolTypeInfo | undefined;
 
@@ -16688,12 +16671,11 @@ export function createTypeEvaluator(
         isClassAccess = false
     ): EffectiveTypeResult {
         // Look in the inferred type cache to see if we've computed this already.
-        const effectiveClassAccess = isClassAccess && symbol.isClassMember() && symbol.isInstanceMember();
         let cacheEntries = effectiveTypeCache.get(symbol.id);
         const usageNodeId = usageNode ? usageNode.id : undefined;
         const effectiveTypeCacheKey = `${usageNodeId === undefined ? '.' : usageNodeId.toString()}${
             useLastDecl ? '*' : ''
-        }${effectiveClassAccess ? '^' : ''}`;
+        }${isClassAccess ? '^' : ''}`;
         const cacheEntry = cacheEntries?.get(effectiveTypeCacheKey);
 
         if (cacheEntry && !cacheEntry.isIncomplete) {
@@ -16745,9 +16727,6 @@ export function createTypeEvaluator(
 
         // Determine which declarations to use for inference.
         const declsToConsider: Declaration[] = [];
-        const isInstanceMemberDeclFlags: boolean[] = [];
-        let hasClassLevelDecl = false;
-        let hasInstanceMemberDecl = false;
         let includesVariableDecl = false;
         let includesIllegalTypeAliasDecl = false;
 
@@ -16833,16 +16812,7 @@ export function createTypeEvaluator(
                 evaluateTypesForAssignmentStatement(resolvedDecl.inferredTypeSource.parent);
             }
 
-            const isInstanceMemberDecl =
-                decl.type === DeclarationType.Variable && !!decl.isDefinedByInstanceMemberAccess;
-            if (isInstanceMemberDecl) {
-                hasInstanceMemberDecl = true;
-            } else {
-                hasClassLevelDecl = true;
-            }
-
             declsToConsider.push(resolvedDecl);
-            isInstanceMemberDeclFlags.push(isInstanceMemberDecl);
         });
 
         // If all of the decls come from augmented assignments, we won't be able to
@@ -16855,81 +16825,30 @@ export function createTypeEvaluator(
             )
         ) {
             declsToConsider.splice(0);
-            isInstanceMemberDeclFlags.splice(0);
         }
 
-        let result: EffectiveTypeResult;
-        if (effectiveClassAccess && declsToConsider.length > 0 && hasClassLevelDecl && hasInstanceMemberDecl) {
-            const classDecls: Declaration[] = [];
-            const instanceDecls: Declaration[] = [];
-            const classIndices: number[] = [];
-            const instanceIndices: number[] = [];
-            declsToConsider.forEach((decl, i) => {
-                if (isInstanceMemberDeclFlags[i]) {
-                    instanceDecls.push(decl);
-                    instanceIndices.push(i);
-                } else {
-                    classDecls.push(decl);
-                    classIndices.push(i);
-                }
-            });
+        let result: EffectiveTypeResult | undefined;
 
-            // For class-level access, evaluate class-level declarations first. If all
-            // of them resolve to a data descriptor (one that defines `__set__` or
-            // `__delete__`), instance-level assignments (`self.x = ...`) go through the
-            // descriptor and cannot replace the class attribute. For a non-data descriptor,
-            // `self.x = ...` writes to the instance `__dict__`, so keep those declarations.
-            const classEval = evaluateSymbolDecls(symbol, classDecls);
-
-            if (
-                classEval.typesToCombine.length === classDecls.length &&
-                !classEval.sawPendingEvaluation &&
-                isDataDescriptorInstance(combineTypes(classEval.typesToCombine), /* requireGetter */ false)
-            ) {
-                result = finalizeSymbolDeclEvaluation(symbol, classEval, effectiveTypeCacheKey);
-            } else {
-                const instanceEval = evaluateSymbolDecls(symbol, instanceDecls);
-
-                // Merge evaluated types back in original declaration order so union
-                // ordering is preserved for non-descriptor symbols.
-                const orderedTypes: Type[] = [];
-                let ci = 0;
-                let ii = 0;
-                while (ci < classEval.typePositions.length && ii < instanceEval.typePositions.length) {
-                    if (classIndices[classEval.typePositions[ci]] < instanceIndices[instanceEval.typePositions[ii]]) {
-                        orderedTypes.push(classEval.typesToCombine[ci++]);
-                    } else {
-                        orderedTypes.push(instanceEval.typesToCombine[ii++]);
-                    }
-                }
-                while (ci < classEval.typesToCombine.length) {
-                    orderedTypes.push(classEval.typesToCombine[ci++]);
-                }
-                while (ii < instanceEval.typesToCombine.length) {
-                    orderedTypes.push(instanceEval.typesToCombine[ii++]);
-                }
-
-                result = finalizeSymbolDeclEvaluation(
-                    symbol,
-                    {
-                        typesToCombine: orderedTypes,
-                        typePositions: [],
-                        isIncomplete: classEval.isIncomplete || instanceEval.isIncomplete,
-                        sawPendingEvaluation: classEval.sawPendingEvaluation || instanceEval.sawPendingEvaluation,
-                        includesSpeculativeResult:
-                            classEval.includesSpeculativeResult || instanceEval.includesSpeculativeResult,
-                    },
-                    effectiveTypeCacheKey
-                );
-            }
-        } else {
-            result = finalizeSymbolDeclEvaluation(
-                symbol,
-                evaluateSymbolDecls(symbol, declsToConsider),
-                effectiveTypeCacheKey
+        // A data descriptor intercepts `self.x = ...`, so those assignments can't
+        // replace the class attribute and are omitted when it is accessed through
+        // the class. A non-data descriptor doesn't, so they are kept.
+        if (isClassAccess) {
+            const classDecls = declsToConsider.filter(
+                (decl) => !isVariableDeclaration(decl) || !decl.isDefinedByInstanceMemberAccess
             );
+
+            if (classDecls.length > 0 && classDecls.length < declsToConsider.length) {
+                const classResult = getTypeOfSymbolForDecls(symbol, classDecls, effectiveTypeCacheKey);
+                if (
+                    !classResult.isIncomplete &&
+                    isDataDescriptorInstance(classResult.type, /* requireGetter */ false)
+                ) {
+                    result = classResult;
+                }
+            }
         }
 
+        result ??= getTypeOfSymbolForDecls(symbol, declsToConsider, effectiveTypeCacheKey);
         result.includesVariableDecl = includesVariableDecl;
         result.includesIllegalTypeAliasDecl = includesIllegalTypeAliasDecl;
 
@@ -16951,23 +16870,14 @@ export function createTypeEvaluator(
         }
     }
 
-    interface SymbolDeclEvalResult {
-        typesToCombine: Type[];
-        typePositions: number[];
-        isIncomplete: boolean;
-        sawPendingEvaluation: boolean;
-        includesSpeculativeResult: boolean;
-    }
-
-    // Evaluates a subset of declarations for a symbol without combining them yet.
-    function evaluateSymbolDecls(symbol: Symbol, decls: Declaration[]): SymbolDeclEvalResult {
+    // Returns the type of a symbol based on a subset of its declarations.
+    function getTypeOfSymbolForDecls(symbol: Symbol, decls: Declaration[], typeCacheKey: string): EffectiveTypeResult {
         const typesToCombine: Type[] = [];
-        const typePositions: number[] = [];
         let isIncomplete = false;
         let sawPendingEvaluation = false;
         let includesSpeculativeResult = false;
 
-        decls.forEach((decl, declPosition) => {
+        decls.forEach((decl) => {
             if (pushSymbolResolution(symbol, decl)) {
                 let symbolPopped = false;
                 try {
@@ -17006,7 +16916,6 @@ export function createTypeEvaluator(
                         }
 
                         typesToCombine.push(type);
-                        typePositions.push(declPosition);
 
                         if (isSpeculativeModeInUse(decl.node)) {
                             includesSpeculativeResult = true;
@@ -17026,7 +16935,6 @@ export function createTypeEvaluator(
                     const classTypeInfo = getTypeOfClass(decl.node);
                     if (classTypeInfo?.decoratedType) {
                         typesToCombine.push(classTypeInfo.decoratedType);
-                        typePositions.push(declPosition);
                     }
                 }
 
@@ -17037,24 +16945,6 @@ export function createTypeEvaluator(
                 sawPendingEvaluation = true;
             }
         });
-
-        return {
-            typesToCombine,
-            typePositions,
-            isIncomplete,
-            sawPendingEvaluation,
-            includesSpeculativeResult,
-        };
-    }
-
-    // Finalizes an evaluated set of symbol declarations into an EffectiveTypeResult.
-    function finalizeSymbolDeclEvaluation(
-        symbol: Symbol,
-        evalResult: SymbolDeclEvalResult,
-        typeCacheKey: string
-    ): EffectiveTypeResult {
-        const { typesToCombine, sawPendingEvaluation, includesSpeculativeResult } = evalResult;
-        let { isIncomplete } = evalResult;
 
         // How many times have we already attempted to evaluate this declaration already?
         const cacheEntries = effectiveTypeCache.get(symbol.id);
@@ -19261,8 +19151,8 @@ export function createTypeEvaluator(
         evaluatorOptions,
         getAbstractSymbolInfo,
         getBoundMagicMethod,
-        getEffectiveTypeOfClassMember,
         getEffectiveTypeOfSymbol,
+        getEffectiveTypeOfSymbolForUsage,
         getExpectedType,
         getInferredTypeOfDeclaration,
         getScopeForNode,

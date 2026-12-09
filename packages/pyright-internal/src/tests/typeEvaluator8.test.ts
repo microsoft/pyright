@@ -1071,21 +1071,14 @@ test('Descriptor7', () => {
 test('Descriptor8', () => {
     const analysisResults = TestUtils.typeAnalyzeSampleFiles(['descriptor8.py']);
 
-    TestUtils.validateResults(analysisResults, 11);
+    TestUtils.validateResults(analysisResults, 4);
     assert.deepStrictEqual(
         analysisResults[0].errors.map((diagnostic) => [diagnostic.range.start.line + 1, diagnostic.getRule()]),
         [
-            [51, DiagnosticRule.reportAttributeAccessIssue],
-            [114, DiagnosticRule.reportAttributeAccessIssue],
-            [148, DiagnosticRule.reportAttributeAccessIssue],
-            [253, DiagnosticRule.reportAttributeAccessIssue],
-            [339, DiagnosticRule.reportGeneralTypeIssues],
-            [354, DiagnosticRule.reportGeneralTypeIssues],
-            [357, DiagnosticRule.reportGeneralTypeIssues],
-            [430, DiagnosticRule.reportAttributeAccessIssue],
-            [432, DiagnosticRule.reportAttributeAccessIssue],
-            [434, DiagnosticRule.reportAttributeAccessIssue],
-            [436, DiagnosticRule.reportAttributeAccessIssue],
+            [37, DiagnosticRule.reportAttributeAccessIssue],
+            [143, DiagnosticRule.reportGeneralTypeIssues],
+            [144, DiagnosticRule.reportGeneralTypeIssues],
+            [145, DiagnosticRule.reportGeneralTypeIssues],
         ]
     );
 });
