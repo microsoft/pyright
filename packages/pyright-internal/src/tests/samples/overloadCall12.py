@@ -44,11 +44,12 @@ def check_pandas_operators(
     index_unknown: Index,
     index_str: Index[str],
 ) -> None:
-    # Known rollback limitation (#11601/#11732): gradual self loses the str alternatives.
+    # Known rollback limitation (#11601/#11732): explicit Any self loses the str alternatives.
     reveal_type(series_any + 1, expected_text="Series[int]")
-    reveal_type(series_unknown + 1, expected_text="Series[int]")
     reveal_type(index_any * 2, expected_text="Index[int]")
-    reveal_type(index_unknown * 2, expected_text="Index[int]")
+    # Nested Unknown (missing type information) leaves the overload selection ambiguous.
+    reveal_type(series_unknown + 1, expected_text="Unknown")
+    reveal_type(index_unknown * 2, expected_text="Unknown")
 
     concrete_series = series_int + 1
     reveal_type(concrete_series, expected_text="Series[int]")
@@ -71,9 +72,10 @@ class Flow(Generic[_P, _R]):
 
 
 def check_flow(flow_any: Flow[[], Any], flow_unknown: Flow, flow_int: Flow[[], int]) -> None:
-    # Known rollback limitation (#11601): the Never-specialized first signature wins.
+    # Known rollback limitation (#11601): with explicit Any, the Never-specialized first signature wins.
     reveal_type(flow_any(), expected_text="None")
-    reveal_type(flow_unknown(), expected_text="None")
+    # Nested Unknown makes the selection ambiguous (a simplified shape, not a library's real Flow).
+    reveal_type(flow_unknown(), expected_text="Unknown")
     reveal_type(flow_int(), expected_text="int")
     reveal_type(flow_int() + 1, expected_text="int")
 
@@ -131,9 +133,10 @@ def check_shape_overloads(
     rotations_unknown: list[Rotation],
     rotations_scalar: list[Rotation[tuple[()]]],
 ) -> None:
-    # Known rollback limitation (#11601/#11732): other possible shapes are discarded.
+    # Known rollback limitation (#11601/#11732): with explicit Any, other possible shapes are discarded.
     reveal_type(Rotation.concatenate(rotations_any), expected_text="Rotation[tuple[int]]")
-    reveal_type(Rotation.concatenate(rotations_unknown), expected_text="Rotation[tuple[int]]")
+    # Nested Unknown (missing type information) leaves the overload selection ambiguous.
+    reveal_type(Rotation.concatenate(rotations_unknown), expected_text="Unknown")
     reveal_type(Rotation.concatenate(rotations_scalar), expected_text="Rotation[tuple[int]]")
 
 
@@ -143,9 +146,10 @@ def check_pattern(
     pattern_str: re.Pattern[str],
     text: str,
 ) -> None:
-    # Known rollback limitation (#11601): gradual Pattern self selects the str signatures.
-    reveal_type(pattern.match(text), expected_text="Match[str] | None")
-    reveal_type(pattern.sub("", text), expected_text="str")
+    # Nested Unknown (missing type information) leaves the overload selection ambiguous.
+    reveal_type(pattern.match(text), expected_text="Unknown")
+    reveal_type(pattern.sub("", text), expected_text="Unknown")
+    # Known rollback limitation (#11601): explicit Any Pattern self selects the str signatures.
     reveal_type(pattern_any.match(text), expected_text="Match[str] | None")
     reveal_type(pattern_any.sub("", text), expected_text="str")
     reveal_type(pattern_str.match(text), expected_text="Match[str] | None")
@@ -211,7 +215,8 @@ class InferredTable(Generic[_T]):
 def check_constructors(values_any: list[Any], values_unknown: list, values_int: list[int]) -> None:
     # Known rollback limitation (#11601/#11732): only the first inferred self is retained.
     reveal_type(Table(values_any), expected_text="Table[int]")
-    reveal_type(Table(values_unknown), expected_text="Table[int]")
+    # Nested Unknown (missing type information) leaves the overload selection ambiguous.
+    reveal_type(Table(values_unknown), expected_text="Unknown")
     reveal_type(Table(values_int), expected_text="Table[int]")
     reveal_type(Table[int](values_any), expected_text="Table[int]")
 
@@ -229,11 +234,12 @@ def check_constructor_union(
     values_inferred: list[int] | set[str],
 ) -> None:
     # Union-expanded constructors preserve each branch and its own constraints.
-    # Known rollback limitation (#11601/#11732): each gradual list still selects int, not str.
+    # Known rollback limitation (#11601/#11732): each explicit Any list still selects int, not str.
+    # A nested Unknown branch leaves its constructed type ambiguous.
     reveal_type(Table(values_any), expected_text="Table[int] | Table[bytes]")
-    reveal_type(Table(values_unknown), expected_text="Table[int] | Table[bytes]")
+    reveal_type(Table(values_unknown), expected_text="Unknown | Table[bytes]")
     reveal_type(Table(values_int), expected_text="Table[int] | Table[bytes]")
-    reveal_type(AmbiguousTable(values_gradual), expected_text="AmbiguousTable[int]")
+    reveal_type(AmbiguousTable(values_gradual), expected_text="AmbiguousTable[int] | Unknown")
     reveal_type(
         PartiallySpecializedTable(values_partially_specialized),
         expected_text="PartiallySpecializedTable[int] | PartiallySpecializedTable[float]",
@@ -360,9 +366,10 @@ def keyword_default_case(value: list[Any], *, name: str, scale: int = 0) -> int 
 
 
 def check_keyword_default(values_any: list[Any], values_unknown: list) -> None:
-    # Known rollback limitation (#11601): keyword/default alignment no longer materializes list elements.
+    # Known rollback limitation (#11601): keyword/default alignment no longer materializes explicit Any elements.
     reveal_type(keyword_default_case(name="value", value=values_any), expected_text="int")
-    reveal_type(keyword_default_case(name="value", value=values_unknown), expected_text="int")
+    # Nested Unknown (missing type information) leaves the overload selection ambiguous.
+    reveal_type(keyword_default_case(name="value", value=values_unknown), expected_text="Unknown")
     reveal_type(keyword_default_case(name="value", value=values_any, scale=1), expected_text="int")
 
 
@@ -515,9 +522,9 @@ def check_supported_and_unsupported_shapes(
     reveal_type(callable_case(values_unknown), expected_text="int")
     reveal_type(union_case(values_any), expected_text="int")
     reveal_type(union_case(values_unknown), expected_text="int")
-    # Known rollback limitation (#11601): nested tuple materializations select the int branch.
+    # Known rollback limitation (#11601): explicit Any tuple materializations select the int branch.
     reveal_type(tuple_case(tuple_values), expected_text="int")
-    reveal_type(tuple_case(tuple_unknown_values), expected_text="int")
+    reveal_type(tuple_case(tuple_unknown_values), expected_text="Unknown")
     reveal_type(tuple_union_case(tuple_union_values), expected_text="int")
 
 
@@ -562,3 +569,19 @@ def check_deprecated(values: list[Any], string_values: list[str]) -> None:
     # Known rollback limitation (#11601): first-match int inference still reports deprecation.
     reveal_type(deprecated_case(values), expected_text="int")
     reveal_type(deprecated_case(string_values), expected_text="str")
+
+
+class PairedTable(Generic[_T]):
+    @overload
+    def __init__(self: "PairedTable[int]", values: list[int], key: int) -> None: ...
+
+    @overload
+    def __init__(self: "PairedTable[str]", values: list[str], key: str) -> None: ...
+
+    def __init__(self, values: list[Any], key: Any) -> None:
+        pass
+
+
+def check_constructor_union_with_unknown(values_unknown: list, key: int | str) -> None:
+    # Each union-expanded branch uses its own constructed type.
+    reveal_type(PairedTable(values_unknown, key), expected_text="PairedTable[int] | PairedTable[str]")

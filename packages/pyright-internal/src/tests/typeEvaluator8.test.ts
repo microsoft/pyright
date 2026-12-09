@@ -2276,6 +2276,22 @@ test('TupleComparisonResults25', () => {
     TestUtils.validateResults(analysisResults, 7);
 });
 
+test('TupleComparisonResults26', () => {
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['tupleComparisonResults26.py']);
+    TestUtils.validateResults(analysisResults, 3);
+    assert.deepStrictEqual(
+        analysisResults[0].errors
+            .slice()
+            .sort((left, right) => left.range.start.line - right.range.start.line)
+            .map((diag) => [diag.range.start.line + 1, diag.getRule()]),
+        [
+            [10, DiagnosticRule.reportPossiblyUnboundVariable],
+            [16, DiagnosticRule.reportPossiblyUnboundVariable],
+            [32, DiagnosticRule.reportOperatorIssue],
+        ]
+    );
+});
+
 test('TupleComparisonResults24', () => {
     const analysisResults = TestUtils.typeAnalyzeSampleFiles(['tupleComparisonResults24.py']);
     TestUtils.validateResults(analysisResults, 14);

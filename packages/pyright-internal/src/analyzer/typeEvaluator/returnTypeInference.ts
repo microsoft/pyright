@@ -7,10 +7,18 @@
  */
 
 import { assert } from '../../common/debug';
-import { ExpressionNode, FunctionNode, ParseNode } from '../../parser/parseNodes';
+import {
+    ArgCategory,
+    ExpressionNode,
+    FunctionNode,
+    ParamCategory,
+    ParameterNode,
+    ParseNode,
+} from '../../parser/parseNodes';
 import * as AnalyzerNodeInfo from '../analyzerNodeInfo';
 import { CodeFlowEngine } from '../codeFlowEngine';
 import * as ParseTreeUtils from '../parseTreeUtils';
+import { makeTupleObject } from '../tuples';
 import { SpeculativeTypeTracker } from '../typeCacheUtils';
 import { ReturnTypeInferenceContext, TypeCacheValue, TypeFormTypeCacheEntry } from '../typeEvaluator/internals';
 import {
@@ -19,13 +27,25 @@ import {
     FunctionTypeResult,
     TypeEvaluator,
     TypeResult,
+    ValidateArgTypeParams,
 } from '../typeEvaluatorTypes';
-import { FunctionType, isTypeSame, isUnknown, removeUnbound, Type, UnknownType } from '../types';
-import { InferenceContext, stripTypeForm } from '../typeUtils';
+import {
+    combineTypes,
+    FunctionType,
+    isAnyOrUnknown,
+    isTypeSame,
+    isUnknown,
+    removeUnbound,
+    TupleTypeArg,
+    Type,
+    UnknownType,
+} from '../types';
+import { containsAnyOrUnknown, InferenceContext, stripTypeForm } from '../typeUtils';
 
 interface Context {
     readonly codeFlowEngine: CodeFlowEngine;
     readonly convertSpecialFormToRuntimeValue: (type: Type, flags: EvalFlags, convertModule?: boolean) => Type;
+    readonly getTupleClassType: TypeEvaluator['getTupleClassType'];
     readonly getTypeOfExpression: TypeEvaluator['getTypeOfExpression'];
     readonly getTypeOfFunction: (node: FunctionNode) => FunctionTypeResult | undefined;
     readonly inferFunctionReturnType: (
@@ -62,6 +82,7 @@ export function createReturnTypeInference(context: Context) {
     const {
         codeFlowEngine,
         convertSpecialFormToRuntimeValue,
+        getTupleClassType,
         getTypeOfExpression,
         getTypeOfFunction,
         inferFunctionReturnType,
@@ -101,6 +122,63 @@ export function createReturnTypeInference(context: Context) {
         assert(stackSize > 0);
         const contextNode = returnTypeInferenceContextStack[stackSize - 1];
         return contextNode.codeFlowAnalyzer;
+    }
+
+    // Determines the type to assume for a parameter that may be supplied by
+    // an unpacked "**" argument. The default value can't simply be assumed
+    // because the unpacked argument may override it.
+    function getUnpackedDictArgType(
+        argType: Type,
+        unpackedDictSource: 'typedDict' | 'mapping',
+        isUnpackedDictEntryRequired: boolean,
+        param: ParameterNode,
+        paramIndex: number,
+        functionType: FunctionType
+    ): Type | undefined {
+        const isAnnotated = !!(param.d.annotation ?? param.d.annotationComment);
+
+        const getDeclaredOrDefaultType = () => {
+            if (isAnnotated && paramIndex < functionType.shared.parameters.length) {
+                return FunctionType.getParamType(functionType, paramIndex);
+            }
+
+            return param.d.defaultValue ? getTypeOfExpression(param.d.defaultValue).type : UnknownType.create();
+        };
+
+        if (unpackedDictSource === 'typedDict') {
+            // TypedDict entries have exact per-key types. A key that isn't
+            // required may be absent, in which case the default value applies.
+            if (isUnpackedDictEntryRequired || !param.d.defaultValue) {
+                return argType;
+            }
+
+            return combineTypes([argType, getDeclaredOrDefaultType()]);
+        }
+
+        // Use the declared type of an annotated parameter. If the mapping's
+        // value type is Any or Unknown, use that rather than the default value.
+        if (isAnnotated) {
+            return getDeclaredOrDefaultType();
+        }
+
+        if (isAnyOrUnknown(argType)) {
+            return argType;
+        }
+
+        // If the mapping's value type includes Any or Unknown (as in "Any | None"),
+        // the mapping may supply any value for this parameter, so combine its
+        // value type with the default value.
+        if (containsAnyOrUnknown(argType, /* recurse */ false)) {
+            return param.d.defaultValue ? combineTypes([argType, getDeclaredOrDefaultType()]) : argType;
+        }
+
+        // For a mapping with a fully known value type, fall back on the default
+        // value. This is an approximation: the mapping may supply this parameter,
+        // but its value type applies to all of its keys, and concrete mappings
+        // (such as dict literals) usually supply only a few of the callee's
+        // parameters. Using the value type for every parameter the mapping could
+        // supply produces many false positives.
+        return undefined;
     }
 
     function inferReturnTypeForCallSite(type: FunctionType, callSiteInfo: CallSiteEvaluationInfo): Type | undefined {
@@ -155,14 +233,72 @@ export function createReturnTypeInference(context: Context) {
         // for the same reason we don't do literal math in loops.
         const stripLiteralArgTypes = ParseTreeUtils.isWithinLoop(callSiteInfo.errorNode);
 
+        const stripArgType = (argType: Type) =>
+            stripTypeForm(
+                convertSpecialFormToRuntimeValue(stripLiteralValue(argType), EvalFlags.None, /* convertModule */ true)
+            );
+
         // Suppress diagnostics because we don't want to generate errors.
         suppressDiagnostics(functionNode, () => {
             // Argument expressions belong to the caller's contextual cache.
-            const argTypes = functionNode.d.params.map((param) => {
-                const arg = args.find((arg) => param.d.name?.d.value === arg.paramName);
-                return arg?.argument.valueExpression
-                    ? getTypeOfExpression(arg.argument.valueExpression).type
-                    : undefined;
+            const argTypes = functionNode.d.params.map((param, paramIndex) => {
+                const paramName = param.d.name?.d.value;
+                if (!paramName) {
+                    return undefined;
+                }
+
+                if (param.d.category === ParamCategory.ArgsList) {
+                    return getVarArgListType(paramName, args, stripLiteralArgTypes ? stripArgType : undefined);
+                }
+
+                // Keyword args matched to a **kwargs parameter are labeled with
+                // the keyword name rather than the parameter name, so they can't
+                // be mapped by name. Leave **kwargs unbound.
+                if (param.d.category === ParamCategory.KwargsDict) {
+                    return undefined;
+                }
+
+                const arg = args.find(
+                    (arg) => arg.paramName === paramName && arg.paramCategory !== ParamCategory.KwargsDict
+                );
+
+                // A "**" argument whose type is a TypeVar or ParamSpec (e.g. "**kwargs: P.kwargs")
+                // doesn't produce synthesized arguments, but it may supply these parameters.
+                if (
+                    (!arg || arg.isDefaultArg) &&
+                    param.d.category === ParamCategory.Simple &&
+                    callSiteInfo.typeVarUnpackedDictParamNames?.includes(paramName)
+                ) {
+                    return getUnpackedDictArgType(
+                        UnknownType.create(),
+                        /* unpackedDictSource */ 'mapping',
+                        /* isUnpackedDictEntryRequired */ false,
+                        param,
+                        paramIndex,
+                        functionTypeResult.functionType
+                    );
+                }
+
+                if (!arg) {
+                    return undefined;
+                }
+
+                if (arg.argument.valueExpression) {
+                    return getTypeOfExpression(arg.argument.valueExpression).type;
+                }
+
+                if (arg.unpackedDictSource && !arg.isDefaultArg && param.d.category === ParamCategory.Simple) {
+                    return getUnpackedDictArgType(
+                        arg.argument.typeResult?.type ?? UnknownType.create(),
+                        arg.unpackedDictSource,
+                        !!arg.isUnpackedDictEntryRequired,
+                        param,
+                        paramIndex,
+                        functionTypeResult.functionType
+                    );
+                }
+
+                return undefined;
             });
 
             // Allocate a new temporary type cache for the context of just
@@ -213,13 +349,7 @@ export function createReturnTypeInference(context: Context) {
                         }
 
                         if (stripLiteralArgTypes) {
-                            paramType = stripTypeForm(
-                                convertSpecialFormToRuntimeValue(
-                                    stripLiteralValue(paramType),
-                                    EvalFlags.None,
-                                    /* convertModule */ true
-                                )
-                            );
+                            paramType = stripArgType(paramType);
                         }
 
                         paramTypes.push(paramType);
@@ -286,6 +416,61 @@ export function createReturnTypeInference(context: Context) {
         }
 
         return undefined;
+    }
+
+    // Builds the tuple bound to a *args parameter from the arguments that map to it.
+    // Returns undefined (leaving the parameter Unknown) if no arguments map to it or
+    // the arguments can't be represented precisely.
+    function getVarArgListType(
+        paramName: string,
+        args: ValidateArgTypeParams[],
+        stripArgType: ((type: Type) => Type) | undefined
+    ): Type | undefined {
+        const varArgs = args.filter(
+            (arg) => arg.paramName === paramName && arg.paramCategory !== ParamCategory.KwargsDict
+        );
+        if (varArgs.length === 0) {
+            return undefined;
+        }
+
+        const tupleTypeArgs: TupleTypeArg[] = [];
+        for (const arg of varArgs) {
+            let entry: TupleTypeArg;
+
+            if (arg.argument.argCategory === ArgCategory.Simple && arg.argument.valueExpression) {
+                entry = { type: getTypeOfExpression(arg.argument.valueExpression).type, isUnbounded: false };
+            } else if (
+                arg.paramCategory === ParamCategory.ArgsList &&
+                arg.argument.argCategory === ArgCategory.Simple &&
+                !arg.argument.valueExpression &&
+                arg.argument.typeResult
+            ) {
+                // An unpacked iterable argument; its type is the element type.
+                entry = { type: arg.argument.typeResult.type, isUnbounded: true };
+            } else {
+                return undefined;
+            }
+
+            if (stripArgType) {
+                entry = { ...entry, type: stripArgType(entry.type) };
+            }
+
+            tupleTypeArgs.push(entry);
+        }
+
+        // If no argument type is known, leave the parameter Unknown. A tuple of
+        // Unknowns would count as a known argument type and trigger call-site
+        // inference that would otherwise be skipped.
+        if (tupleTypeArgs.every((entry) => isUnknown(entry.type))) {
+            return undefined;
+        }
+
+        // A tuple can contain at most one unbounded entry.
+        if (tupleTypeArgs.filter((entry) => entry.isUnbounded).length > 1) {
+            return undefined;
+        }
+
+        return makeTupleObject({ getTupleClassType }, tupleTypeArgs);
     }
 
     return {
