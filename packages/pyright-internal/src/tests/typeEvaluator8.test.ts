@@ -1076,8 +1076,8 @@ test('Descriptor8', () => {
         analysisResults[0].errors.map((diagnostic) => [diagnostic.range.start.line + 1, diagnostic.getRule()]),
         [
             [37, DiagnosticRule.reportAttributeAccessIssue],
-            [144, DiagnosticRule.reportGeneralTypeIssues],
-            [145, DiagnosticRule.reportGeneralTypeIssues],
+            [154, DiagnosticRule.reportGeneralTypeIssues],
+            [155, DiagnosticRule.reportGeneralTypeIssues],
         ]
     );
 });

@@ -1,7 +1,7 @@
 # This sample tests that `self.x = ...` assignments don't widen the type
 # of an unannotated class-level data descriptor accessed through the class.
 
-from typing import Any, Self, overload
+from typing import Any, Final, Self, overload
 
 
 class Descriptor[T]:
@@ -49,6 +49,16 @@ class ManualProperty:
 
 
 reveal_type(ManualProperty.value, expected_text="property")
+
+
+class FinalComment:
+    field = Descriptor[int]()
+
+    def __init__(self, value: int) -> None:
+        self.field = value  # type: Final
+
+
+reveal_type(FinalComment.field, expected_text="Descriptor[int]")
 
 
 # `__delete__` alone makes a data descriptor, even without `__get__`.
