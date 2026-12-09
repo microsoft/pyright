@@ -47,7 +47,21 @@ export function createTypeEvaluatorWithTracker(
                 );
             };
         } else if (!isDebugMode()) {
-            return timingStats.typeEvaluationTime.timeOperation.bind(timingStats.typeEvaluationTime, func);
+            const stat = timingStats.typeEvaluationTime;
+            return function (this: unknown) {
+                stat.callCount++;
+                if (stat.isTiming) {
+                    // eslint-disable-next-line prefer-rest-params
+                    return func.apply(this, arguments as any);
+                }
+                stat.isTiming = true;
+                const startTime = Date.now();
+                // eslint-disable-next-line prefer-rest-params
+                const result = func.apply(this, arguments as any);
+                stat.totalTime += Date.now() - startTime;
+                stat.isTiming = false;
+                return result;
+            } as (...args: Parameters<T>) => ReturnType<T>;
         } else {
             return func;
         }
