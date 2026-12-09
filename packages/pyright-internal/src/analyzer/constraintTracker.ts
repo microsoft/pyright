@@ -54,6 +54,7 @@ export class ConstraintSet {
     // Maps type variable IDs to their current constraints. Allocated lazily
     // so empty constraint sets avoid a Map allocation.
     private _typeVarMap: Map<string, TypeVarConstraints> | undefined;
+    private _isTypeVarMapShared = false;
 
     // A set of one or more TypeVar scope IDs that identify this constraint set.
     // This corresponds to the scope ID of the overload signature. Normally
@@ -62,16 +63,21 @@ export class ConstraintSet {
     // (e.g. when solving for multiple ParamSpecs bound to multiple overloads).
     private _singleScopeId: TypeVarScopeId | undefined;
     private _scopeIds: Set<string> | undefined;
+    private _isScopeIdsShared = false;
 
     clone() {
         const constraintSet = new ConstraintSet();
 
         if (this._typeVarMap && this._typeVarMap.size > 0) {
-            constraintSet._typeVarMap = new Map(this._typeVarMap);
+            constraintSet._typeVarMap = this._typeVarMap;
+            this._isTypeVarMapShared = true;
+            constraintSet._isTypeVarMapShared = true;
         }
 
         if (this._scopeIds) {
-            constraintSet._scopeIds = new Set(this._scopeIds);
+            constraintSet._scopeIds = this._scopeIds;
+            this._isScopeIdsShared = true;
+            constraintSet._isScopeIdsShared = true;
         } else {
             constraintSet._singleScopeId = this._singleScopeId;
         }
@@ -90,7 +96,7 @@ export class ConstraintSet {
             return false;
         }
 
-        if (thisSize === 0) {
+        if (thisSize === 0 || this._typeVarMap === other._typeVarMap) {
             return true;
         }
 
@@ -142,7 +148,15 @@ export class ConstraintSet {
 
     setBounds(typeVar: TypeVarType, lowerBound: Type | undefined, upperBound?: Type, retainLiterals?: boolean) {
         const key = TypeVarType.getNameWithScope(typeVar);
-        const map = (this._typeVarMap ??= new Map<string, TypeVarConstraints>());
+        let map = this._typeVarMap;
+        if (!map) {
+            map = new Map<string, TypeVarConstraints>();
+            this._typeVarMap = map;
+        } else if (this._isTypeVarMapShared) {
+            map = new Map(map);
+            this._typeVarMap = map;
+            this._isTypeVarMapShared = false;
+        }
         map.set(key, {
             typeVar,
             lowerBound,
@@ -175,6 +189,13 @@ export class ConstraintSet {
 
     addScopeId(scopeId: TypeVarScopeId) {
         if (this._scopeIds) {
+            if (this._scopeIds.has(scopeId)) {
+                return;
+            }
+            if (this._isScopeIdsShared) {
+                this._scopeIds = new Set(this._scopeIds);
+                this._isScopeIdsShared = false;
+            }
             this._scopeIds.add(scopeId);
         } else if (this._singleScopeId === undefined) {
             this._singleScopeId = scopeId;
@@ -214,8 +235,8 @@ export class ConstraintSet {
     }
 
     private _hasSameScopeIds(other: ConstraintSet): boolean {
-        if (!this._scopeIds && !other._scopeIds) {
-            return this._singleScopeId === other._singleScopeId;
+        if (this._scopeIds === other._scopeIds) {
+            return this._scopeIds !== undefined || this._singleScopeId === other._singleScopeId;
         }
 
         if (!this._scopeIds || !other._scopeIds) {
