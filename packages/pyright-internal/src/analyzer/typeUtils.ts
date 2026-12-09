@@ -2458,9 +2458,8 @@ export function convertToInstance(type: TypeVarType, includeSubclasses?: boolean
 export function convertToInstance(type: Type, includeSubclasses?: boolean): Type;
 export function convertToInstance(type: Type, includeSubclasses = true): Type {
     // See if we've already performed this conversion and cached it.
-    const cachedInstance = TypeBase.getCachedInfo(type)?.instanceType;
-    if (cachedInstance && includeSubclasses) {
-        return cachedInstance;
+    if (type.cached?.instanceType && includeSubclasses) {
+        return type.cached.instanceType;
     }
 
     let result = mapSubtypes(
@@ -2534,7 +2533,10 @@ export function convertToInstance(type: Type, includeSubclasses = true): Type {
 
     if (type !== result && includeSubclasses) {
         // Cache the converted value for next time.
-        TypeBase.getOrCreateCachedInfo(type).instanceType = result;
+        if (!type.cached) {
+            type.cached = {};
+        }
+        type.cached.instanceType = result;
     }
 
     return result;
@@ -2542,9 +2544,8 @@ export function convertToInstance(type: Type, includeSubclasses = true): Type {
 
 export function convertToInstantiable(type: Type, includeSubclasses = true): Type {
     // See if we've already performed this conversion and cached it.
-    const cachedInstantiable = TypeBase.getCachedInfo(type)?.instantiableType;
-    if (cachedInstantiable) {
-        return cachedInstantiable;
+    if (type.cached?.instantiableType) {
+        return type.cached.instantiableType;
     }
 
     const result = mapSubtypes(type, (subtype) => {
@@ -2567,7 +2568,10 @@ export function convertToInstantiable(type: Type, includeSubclasses = true): Typ
 
     if (type !== result) {
         // Cache the converted value for next time.
-        TypeBase.getOrCreateCachedInfo(type).instantiableType = result;
+        if (!type.cached) {
+            type.cached = {};
+        }
+        type.cached.instantiableType = result;
     }
 
     return result;
@@ -3048,17 +3052,17 @@ export function requiresSpecialization(
 
     // Is the answer cached?
     const canUseCache = !options?.ignorePseudoGeneric && !options?.ignoreSelf;
-    if (canUseCache) {
-        const cachedValue = TypeBase.getCachedInfo(type)?.requiresSpecialization;
-        if (cachedValue !== undefined) {
-            return cachedValue;
-        }
+    if (canUseCache && type.cached?.requiresSpecialization !== undefined) {
+        return type.cached.requiresSpecialization;
     }
 
     const result = _requiresSpecialization(type, options, recursionCount);
 
     if (canUseCache) {
-        TypeBase.getOrCreateCachedInfo(type).requiresSpecialization = result;
+        if (type.cached === undefined) {
+            type.cached = {};
+        }
+        type.cached.requiresSpecialization = result;
     }
 
     return result;

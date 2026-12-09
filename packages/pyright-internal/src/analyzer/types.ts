@@ -165,7 +165,7 @@ export interface TypeAliasInfo {
     typeArgs: Type[] | undefined;
 }
 
-export interface CachedTypeInfo {
+interface CachedTypeInfo {
     // Type converted to instantiable and instance by convertToInstance
     // and convertToInstantiable (cached)
     instantiableType?: Type;
@@ -178,8 +178,6 @@ export interface CachedTypeInfo {
     // Requires specialization flag (cached)
     requiresSpecialization?: boolean;
 }
-
-const typeBaseCacheMap = new WeakMap<TypeBase<any>, CachedTypeInfo>();
 
 export interface TypeBaseProps {
     // Used to handle nested references to instantiable classes
@@ -212,6 +210,9 @@ export interface TypeBase<T extends TypeCategory> {
     // Optional properties common to all types.
     props: TypeBaseProps | undefined;
 
+    // Optional cached values are not cloned.
+    cached: CachedTypeInfo | undefined;
+
     // Fields that are specific to a particular type category.
     // These are shared between type instances and are not
     // cloned.
@@ -224,19 +225,6 @@ export interface TypeBase<T extends TypeCategory> {
 }
 
 export namespace TypeBase {
-    export function getCachedInfo(type: TypeBase<any>): CachedTypeInfo | undefined {
-        return typeBaseCacheMap.get(type);
-    }
-
-    export function getOrCreateCachedInfo(type: TypeBase<any>): CachedTypeInfo {
-        let info = typeBaseCacheMap.get(type);
-        if (!info) {
-            info = {};
-            typeBaseCacheMap.set(type, info);
-        }
-        return info;
-    }
-
     export function isInstantiable(type: TypeBase<any>) {
         return (type.flags & TypeFlags.Instantiable) !== 0;
     }
@@ -294,6 +282,7 @@ export namespace TypeBase {
         if (type.priv) {
             clone.priv = { ...type.priv };
         }
+        clone.cached = undefined;
         return clone;
     }
 
@@ -325,7 +314,11 @@ export namespace TypeBase {
 
         // Should we cache it for next time?
         if (cache) {
-            TypeBase.getOrCreateCachedInfo(type).typeBaseInstanceType = newInstance;
+            if (!type.cached) {
+                type.cached = {};
+            }
+
+            type.cached.typeBaseInstanceType = newInstance;
         }
 
         return newInstance;
@@ -355,7 +348,11 @@ export namespace TypeBase {
 
         // Should we cache it for next time?
         if (cache) {
-            TypeBase.getOrCreateCachedInfo(type).typeBaseInstantiableType = newInstance;
+            if (!type.cached) {
+                type.cached = {};
+            }
+
+            type.cached.typeBaseInstantiableType = newInstance;
         }
 
         return newInstance;
@@ -407,6 +404,7 @@ export namespace UnboundType {
         category: TypeCategory.Unbound,
         flags: TypeFlags.Instantiable | TypeFlags.Instance,
         props: undefined,
+        cached: undefined,
         shared: undefined,
         priv: undefined,
     };
@@ -443,6 +441,7 @@ export namespace UnknownType {
         category: TypeCategory.Unknown,
         flags: TypeFlags.Instantiable | TypeFlags.Instance,
         props: undefined,
+        cached: undefined,
         shared: undefined,
         priv: {
             isIncomplete: false,
@@ -453,6 +452,7 @@ export namespace UnknownType {
         category: TypeCategory.Unknown,
         flags: TypeFlags.Instantiable | TypeFlags.Instance,
         props: undefined,
+        cached: undefined,
         shared: undefined,
         priv: {
             isIncomplete: true,
@@ -469,6 +469,7 @@ export namespace UnknownType {
             category: TypeCategory.Unknown,
             flags: TypeFlags.Instantiable | TypeFlags.Instance,
             props: undefined,
+            cached: undefined,
             shared: undefined,
             priv: {
                 isIncomplete,
@@ -504,6 +505,7 @@ export namespace OverloadResultType {
             category: TypeCategory.OverloadResult,
             flags: candidates.reduce<TypeFlags>((flags, candidate) => flags | candidate.flags, candidates[0].flags),
             props: undefined,
+            cached: undefined,
             shared: undefined,
             priv: {
                 candidates: Object.freeze([...candidates]),
@@ -543,6 +545,7 @@ export namespace ModuleType {
             category: TypeCategory.Module,
             flags: TypeFlags.Instantiable | TypeFlags.Instantiable,
             props: undefined,
+            cached: undefined,
             shared: undefined,
             priv: {
                 fields: symbolTable || new Map<string, Symbol>(),
@@ -912,6 +915,7 @@ export namespace ClassType {
             category: TypeCategory.Class,
             flags: TypeFlags.Instantiable,
             props: undefined,
+            cached: undefined,
             shared: {
                 name,
                 fullName,
@@ -938,11 +942,8 @@ export namespace ClassType {
             return type;
         }
 
-        if (includeSubclasses) {
-            const cachedInstance = TypeBase.getCachedInfo(type)?.typeBaseInstanceType;
-            if (cachedInstance) {
-                return cachedInstance as ClassType;
-            }
+        if (includeSubclasses && type.cached?.typeBaseInstanceType) {
+            return type.cached.typeBaseInstanceType as ClassType;
         }
 
         const newInstance = TypeBase.cloneTypeAsInstance(type, /* cache */ includeSubclasses);
@@ -970,11 +971,8 @@ export namespace ClassType {
     }
 
     export function cloneAsInstantiable(type: ClassType, includeSubclasses = true): ClassType {
-        if (includeSubclasses) {
-            const cachedInstantiable = TypeBase.getCachedInfo(type)?.typeBaseInstantiableType;
-            if (cachedInstantiable) {
-                return cachedInstantiable as ClassType;
-            }
+        if (includeSubclasses && type.cached?.typeBaseInstantiableType) {
+            return type.cached.typeBaseInstantiableType as ClassType;
         }
 
         const newInstance = TypeBase.cloneTypeAsInstantiable(type, includeSubclasses);
@@ -1961,6 +1959,7 @@ export namespace FunctionType {
             category: TypeCategory.Function,
             flags: typeFlags,
             props: undefined,
+            cached: undefined,
             shared: {
                 name,
                 fullName,
@@ -2037,9 +2036,8 @@ export namespace FunctionType {
     }
 
     export function cloneAsInstance(type: FunctionType): FunctionType {
-        const cachedInstance = TypeBase.getCachedInfo(type)?.typeBaseInstanceType;
-        if (cachedInstance) {
-            return cachedInstance as FunctionType;
+        if (type.cached?.typeBaseInstanceType) {
+            return type.cached.typeBaseInstanceType as FunctionType;
         }
 
         const newInstance = TypeBase.cloneTypeAsInstance(type, /* cache */ true);
@@ -2050,9 +2048,8 @@ export namespace FunctionType {
     }
 
     export function cloneAsInstantiable(type: FunctionType): FunctionType {
-        const cachedInstantiable = TypeBase.getCachedInfo(type)?.typeBaseInstantiableType;
-        if (cachedInstantiable) {
-            return cachedInstantiable as FunctionType;
+        if (type.cached?.typeBaseInstantiableType) {
+            return type.cached.typeBaseInstantiableType as FunctionType;
         }
 
         const newInstance = TypeBase.cloneTypeAsInstantiable(type, /* cache */ true);
@@ -2549,6 +2546,7 @@ export namespace OverloadedType {
             category: TypeCategory.Overloaded,
             flags: TypeFlags.Instance,
             props: undefined,
+            cached: undefined,
             shared: undefined,
             priv: {
                 _overloads: [],
@@ -2595,6 +2593,7 @@ export namespace NeverType {
         category: TypeCategory.Never,
         flags: TypeFlags.Instance | TypeFlags.Instantiable,
         props: undefined,
+        cached: undefined,
         shared: undefined,
         priv: { isNoReturn: false },
     };
@@ -2603,6 +2602,7 @@ export namespace NeverType {
         category: TypeCategory.Never,
         flags: TypeFlags.Instance | TypeFlags.Instantiable,
         props: undefined,
+        cached: undefined,
         shared: undefined,
         priv: { isNoReturn: true },
     };
@@ -2638,6 +2638,7 @@ export namespace AnyType {
         category: TypeCategory.Any,
         flags: TypeFlags.Instance | TypeFlags.Instantiable,
         props: undefined,
+        cached: undefined,
         shared: undefined,
         priv: { isEllipsis: false },
     };
@@ -2646,6 +2647,7 @@ export namespace AnyType {
         category: TypeCategory.Any,
         flags: TypeFlags.Instance | TypeFlags.Instantiable,
         props: undefined,
+        cached: undefined,
         shared: undefined,
         priv: { isEllipsis: false },
     };
@@ -2654,6 +2656,7 @@ export namespace AnyType {
         category: TypeCategory.Any,
         flags: TypeFlags.Instance | TypeFlags.Instantiable,
         props: undefined,
+        cached: undefined,
         shared: undefined,
         priv: { isEllipsis: true },
     };
@@ -2797,6 +2800,7 @@ export namespace UnionType {
             category: TypeCategory.Union,
             flags: TypeFlags.Instance | TypeFlags.Instantiable,
             props: undefined,
+            cached: undefined,
             shared: undefined,
             priv: {
                 subtypes: [],
@@ -3067,9 +3071,8 @@ export namespace TypeVarType {
     export function cloneAsInstance(type: TypeVarType): TypeVarType {
         assert(TypeBase.isInstantiable(type));
 
-        const cachedInstance = TypeBase.getCachedInfo(type)?.typeBaseInstanceType;
-        if (cachedInstance) {
-            return cachedInstance as TypeVarType;
+        if (type.cached?.typeBaseInstanceType) {
+            return type.cached.typeBaseInstanceType as TypeVarType;
         }
 
         const newInstance = TypeBase.cloneTypeAsInstance(type, /* cache */ true);
@@ -3085,9 +3088,8 @@ export namespace TypeVarType {
     }
 
     export function cloneAsInstantiable(type: TypeVarType): TypeVarType {
-        const cachedInstantiable = TypeBase.getCachedInfo(type)?.typeBaseInstantiableType;
-        if (cachedInstantiable) {
-            return cachedInstantiable as TypeVarType;
+        if (type.cached?.typeBaseInstantiableType) {
+            return type.cached.typeBaseInstantiableType as TypeVarType;
         }
 
         const newInstance = TypeBase.cloneTypeAsInstantiable(type, /* cache */ true);
@@ -3283,6 +3285,7 @@ export namespace TypeVarType {
             category: TypeCategory.TypeVar,
             flags: typeFlags,
             props: undefined,
+            cached: undefined,
             shared: {
                 kind,
                 name,
