@@ -11356,6 +11356,10 @@ export function createTypeEvaluator(
                         return;
                     }
 
+                    if (!isClassInstance(subtype) && !isTypeVar(subtype)) {
+                        return;
+                    }
+
                     const subtypeResult = useSpeculativeMode(node, () => {
                         return getTypeOfDictionaryWithContext(node, flags, makeInferenceContext(subtype));
                     });
@@ -11371,6 +11375,10 @@ export function createTypeEvaluator(
                 },
                 /* sortSubtypes */ true
             );
+
+            if (matchingSubtypeResult && isSpeculativeModeInUse(node)) {
+                return matchingSubtypeResult;
+            }
 
             expectedType = matchingSubtype;
         }
@@ -11467,6 +11475,10 @@ export function createTypeEvaluator(
                 },
                 /* sortSubtypes */ true
             );
+
+            if (matchingSubtypeResult && !matchingSubtypeResult.typeErrors && isSpeculativeModeInUse(node)) {
+                return matchingSubtypeResult;
+            }
 
             expectedType = matchingSubtype;
         }
