@@ -1736,13 +1736,8 @@ export function getCodeFlowEngine(
 
                 if (curFlowNode.flags & FlowFlags.PreFinallyGate) {
                     const preFinallyFlowNode = curFlowNode as FlowPreFinallyGate;
-<<<<<<< HEAD
                     if (closedFinallyGateSet.has(preFinallyFlowNode.id)) {
-                        return cacheReachabilityResult(Reachability.UnreachableByAnalysis);
-=======
-                    if (closedFinallyGateSet?.has(preFinallyFlowNode.id)) {
                         return Reachability.UnreachableByAnalysis;
->>>>>>> 828d6fb44 (perf(analyzer): look up curFlowNode.id in getFlowNodeReachabilityRecursive)
                     }
 
                     curFlowNode = preFinallyFlowNode.antecedent;
