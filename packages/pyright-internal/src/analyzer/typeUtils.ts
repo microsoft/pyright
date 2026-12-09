@@ -1605,7 +1605,11 @@ export function addSolutionForSelfType(
     contextClassType: ClassType,
     selfClass: ClassType | TypeVarType
 ) {
-    const synthesizedSelfTypeVar = synthesizeTypeVarForSelfCls(contextClassType, /* isClsParam */ false);
+    // ConstraintSolution keys TypeVars strictly by nameWithScope, so build the
+    // synthesized Self key directly instead of allocating a temporary TypeVarType
+    // and cloned bound ClassTypes via synthesizeTypeVarForSelfCls.
+    const scopeId = getTypeVarScopeId(contextClassType) ?? '';
+    const selfTypeVarKey = TypeVarType.makeNameWithScope('__type_of_self__', scopeId, '');
     const selfInstance = convertToInstance(selfClass);
 
     // We can't call stripLiteralValue here because that method requires the type evaluator.
@@ -1628,7 +1632,7 @@ export function addSolutionForSelfType(
         selfWithoutLiteral = selfInstance;
     }
 
-    solution.setType(synthesizedSelfTypeVar, selfWithoutLiteral);
+    solution.setTypeByKey(selfTypeVarKey, selfWithoutLiteral);
 }
 
 // Looks for duplicate function types within the type and ensures that
@@ -4330,7 +4334,10 @@ export class TypeVarTransformer {
 
             for (let i = 0; i < typeArgs.length; i++) {
                 const oldTypeArgType = typeArgs[i];
-                let newTypeArgType = this.apply(oldTypeArgType, recursionCount);
+                let newTypeArgType =
+                    oldTypeArgType.props === undefined && oldTypeArgType.cached?.requiresSpecialization === false
+                        ? oldTypeArgType
+                        : this.apply(oldTypeArgType, recursionCount);
                 if (newTypeArgType !== oldTypeArgType) {
                     if (!newTypeArgs) {
                         newTypeArgs = typeArgs.slice(0, i);
@@ -4381,7 +4388,11 @@ export class TypeVarTransformer {
         let functionType = sourceType;
 
         const declaredReturnType = FunctionType.getEffectiveReturnType(functionType);
-        let specializedReturnType = declaredReturnType ? this.apply(declaredReturnType, recursionCount) : undefined;
+        let specializedReturnType =
+            declaredReturnType === undefined ||
+            (declaredReturnType.props === undefined && declaredReturnType.cached?.requiresSpecialization === false)
+                ? declaredReturnType
+                : this.apply(declaredReturnType, recursionCount);
         let typesRequiredSpecialization = declaredReturnType !== specializedReturnType;
 
         const paramSpec = FunctionType.getParamSpecFromArgsKwargs(functionType);
@@ -4406,28 +4417,53 @@ export class TypeVarTransformer {
         let variadicTypesToUnpack: TupleTypeArg[] | undefined;
         let specializedParamTypes: Type[] | undefined;
         let specializedDefaultArgs: (Type | undefined)[] | undefined;
-        let hasDefaultArgs = false;
 
-        for (let i = 0; i < functionType.shared.parameters.length; i++) {
-            const paramType = FunctionType.getParamType(functionType, i);
-            const specializedType = this.apply(paramType, recursionCount);
+        const params = functionType.shared.parameters;
+        const existingParamTypes = functionType.priv.specializedTypes?.parameterTypes;
+        const existingDefaultTypes = functionType.priv.specializedTypes?.parameterDefaultTypes;
+        const paramCount = params.length;
+
+        for (let i = 0; i < paramCount; i++) {
+            const param = params[i];
+            const paramType = existingParamTypes && i < existingParamTypes.length ? existingParamTypes[i] : param._type;
+            const specializedType =
+                paramType.props === undefined && paramType.cached?.requiresSpecialization === false
+                    ? paramType
+                    : this.apply(paramType, recursionCount);
             if (paramType !== specializedType) {
-                specializedParamTypes ??= functionType.shared.parameters.map((_, index) =>
-                    FunctionType.getParamType(functionType, index)
-                );
+                if (!specializedParamTypes) {
+                    specializedParamTypes = new Array<Type>(paramCount);
+                    for (let j = 0; j < paramCount; j++) {
+                        specializedParamTypes[j] =
+                            existingParamTypes && j < existingParamTypes.length
+                                ? existingParamTypes[j]
+                                : params[j]._type;
+                    }
+                }
                 specializedParamTypes[i] = specializedType;
                 typesRequiredSpecialization = true;
             }
 
             // Do we need to specialize the default argument type for this parameter?
-            const defaultArgType = FunctionType.getParamDefaultType(functionType, i);
+            const defaultArgType =
+                existingDefaultTypes && i < existingDefaultTypes.length && existingDefaultTypes[i]
+                    ? existingDefaultTypes[i]
+                    : param._defaultType;
             if (defaultArgType) {
-                hasDefaultArgs = true;
-                const specializedArgType = this.apply(defaultArgType, recursionCount);
+                const specializedArgType =
+                    defaultArgType.props === undefined && defaultArgType.cached?.requiresSpecialization === false
+                        ? defaultArgType
+                        : this.apply(defaultArgType, recursionCount);
                 if (specializedArgType !== defaultArgType) {
-                    specializedDefaultArgs ??= functionType.shared.parameters.map((_, index) =>
-                        FunctionType.getParamDefaultType(functionType, index)
-                    );
+                    if (!specializedDefaultArgs) {
+                        specializedDefaultArgs = new Array<Type | undefined>(paramCount);
+                        for (let j = 0; j < paramCount; j++) {
+                            specializedDefaultArgs[j] =
+                                existingDefaultTypes && j < existingDefaultTypes.length && existingDefaultTypes[j]
+                                    ? existingDefaultTypes[j]
+                                    : params[j]._defaultType;
+                        }
+                    }
                     specializedDefaultArgs[i] = specializedArgType;
                     typesRequiredSpecialization = true;
                 }
@@ -4436,7 +4472,7 @@ export class TypeVarTransformer {
             if (
                 variadicParamIndex === undefined &&
                 isTypeVarTuple(paramType) &&
-                functionType.shared.parameters[i].category === ParamCategory.ArgsList
+                param.category === ParamCategory.ArgsList
             ) {
                 variadicParamIndex = i;
 
@@ -4452,8 +4488,12 @@ export class TypeVarTransformer {
 
         let specializedInferredReturnType: Type | undefined;
         if (functionType.shared.inferredReturnType) {
-            specializedInferredReturnType = this.apply(functionType.shared.inferredReturnType?.type, recursionCount);
-            if (specializedInferredReturnType !== functionType.shared.inferredReturnType?.type) {
+            const inferredType = functionType.shared.inferredReturnType.type;
+            specializedInferredReturnType =
+                inferredType.props === undefined && inferredType.cached?.requiresSpecialization === false
+                    ? inferredType
+                    : this.apply(inferredType, recursionCount);
+            if (specializedInferredReturnType !== inferredType) {
                 specializedReturnType = specializedInferredReturnType;
                 typesRequiredSpecialization = true;
             }
@@ -4461,16 +4501,24 @@ export class TypeVarTransformer {
 
         // Do we need to update the boundToType?
         if (functionType.priv.boundToType) {
-            const newBoundToType = this.apply(functionType.priv.boundToType, recursionCount);
-            if (newBoundToType !== functionType.priv.boundToType && isClass(newBoundToType)) {
+            const boundToType = functionType.priv.boundToType;
+            const newBoundToType =
+                boundToType.props === undefined && boundToType.cached?.requiresSpecialization === false
+                    ? boundToType
+                    : this.apply(boundToType, recursionCount);
+            if (newBoundToType !== boundToType && isClass(newBoundToType)) {
                 functionType = FunctionType.clone(functionType, /* stripFirstParam */ false, newBoundToType);
             }
         }
 
         // Do we need to update the strippedFirstParamType?
         if (functionType.priv.strippedFirstParamType && !isAnyOrUnknown(functionType.priv.strippedFirstParamType)) {
-            const newStrippedType = this.apply(functionType.priv.strippedFirstParamType, recursionCount);
-            if (newStrippedType !== functionType.priv.strippedFirstParamType) {
+            const strippedType = functionType.priv.strippedFirstParamType;
+            const newStrippedType =
+                strippedType.props === undefined && strippedType.cached?.requiresSpecialization === false
+                    ? strippedType
+                    : this.apply(strippedType, recursionCount);
+            if (newStrippedType !== strippedType) {
                 functionType = TypeBase.cloneType(functionType);
                 functionType.priv.strippedFirstParamType = newStrippedType;
             }
@@ -4483,13 +4531,10 @@ export class TypeVarTransformer {
         const specializedParams: SpecializedFunctionTypes = {
             parameterTypes:
                 specializedParamTypes ??
-                functionType.shared.parameters.map((_, index) => FunctionType.getParamType(functionType, index)),
-            parameterDefaultTypes: hasDefaultArgs
-                ? specializedDefaultArgs ??
-                  functionType.shared.parameters.map((_, index) =>
-                      FunctionType.getParamDefaultType(functionType, index)
-                  )
-                : undefined,
+                (existingParamTypes && existingParamTypes.length === paramCount
+                    ? existingParamTypes
+                    : params.map((_, index) => FunctionType.getParamType(functionType, index))),
+            parameterDefaultTypes: specializedDefaultArgs ?? existingDefaultTypes,
             returnType: specializedReturnType,
         };
 

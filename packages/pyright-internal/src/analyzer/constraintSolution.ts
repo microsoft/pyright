@@ -40,7 +40,10 @@ export class ConstraintSolutionSet {
     }
 
     setType(typeVar: TypeVarType, type: Type | undefined) {
-        const key = TypeVarType.getNameWithScope(typeVar);
+        this.setTypeByKey(TypeVarType.getNameWithScope(typeVar), type);
+    }
+
+    setTypeByKey(key: string, type: Type | undefined) {
         if (this._typeVarMap) {
             this._typeVarMap.set(key, type);
             return;
@@ -109,9 +112,14 @@ export class ConstraintSolution {
     }
 
     setType(typeVar: TypeVarType, type: Type) {
+        const key = TypeVarType.getNameWithScope(typeVar);
+        this.setTypeByKey(key, type);
+    }
+
+    setTypeByKey(key: string, type: Type) {
         const sets = this._solutionSets;
         for (let i = 0; i < sets.length; i++) {
-            sets[i].setType(typeVar, type);
+            sets[i].setTypeByKey(key, type);
         }
     }
 

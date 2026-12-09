@@ -123,7 +123,8 @@ export interface CodeFlowAnalyzer {
     getTypeFromCodeFlow: (
         flowNode: FlowNode,
         reference: CodeFlowReferenceExpressionNode | undefined,
-        options?: FlowNodeTypeOptions
+        options?: FlowNodeTypeOptions,
+        precomputedReferenceKey?: string
     ) => FlowNodeTypeResult;
 }
 
@@ -192,17 +193,25 @@ class CodeFlowAnalyzerImpl implements CodeFlowAnalyzer {
             flowNodeTypeCacheSet: Map<string, CodeFlowTypeCache>,
             flowNode: FlowNode,
             reference: CodeFlowReferenceExpressionNode | undefined,
-            options?: FlowNodeTypeOptions
+            options?: FlowNodeTypeOptions,
+            precomputedReferenceKey?: string
         ) => FlowNodeTypeResult
     ) {}
 
     getTypeFromCodeFlow(
         flowNode: FlowNode,
         reference: CodeFlowReferenceExpressionNode | undefined,
-        options?: FlowNodeTypeOptions
+        options?: FlowNodeTypeOptions,
+        precomputedReferenceKey?: string
     ): FlowNodeTypeResult {
         this._flowNodeTypeCacheSet ??= new Map<string, CodeFlowTypeCache>();
-        return this._getTypeFromCodeFlow(this._flowNodeTypeCacheSet, flowNode, reference, options);
+        return this._getTypeFromCodeFlow(
+            this._flowNodeTypeCacheSet,
+            flowNode,
+            reference,
+            options,
+            precomputedReferenceKey
+        );
     }
 }
 
@@ -354,19 +363,60 @@ export function getCodeFlowEngine(
         flowNodeTypeCacheSet: Map<string, CodeFlowTypeCache>,
         flowNode: FlowNode,
         reference: CodeFlowReferenceExpressionNode | undefined,
-        options?: FlowNodeTypeOptions
+        options?: FlowNodeTypeOptions,
+        precomputedReferenceKey?: string
     ): FlowNodeTypeResult {
         if (enablePrintControlFlowGraph) {
             printControlFlowGraph(flowNode, reference, 'getTypeFromCodeFlow');
         }
 
-        const referenceKey = reference !== undefined ? createKeyForReference(reference) : undefined;
-        let subexpressionReferenceKeys: string[] | undefined;
+        const referenceKey =
+            precomputedReferenceKey ?? (reference !== undefined ? createKeyForReference(reference) : undefined);
         const referenceKeyWithSymbolId =
             referenceKey !== undefined && options?.targetSymbolId !== undefined
-                ? referenceKey + `.${options?.targetSymbolId.toString()}`
+                ? `${referenceKey}.${options.targetSymbolId}`
                 : '.';
-        const flowNodeTypeCache = getFlowNodeTypeCacheForReference(flowNodeTypeCacheSet, referenceKeyWithSymbolId);
+
+        // Fast path: return a complete cached result before entering getTypeFromCodeFlowSlow
+        // so we avoid allocating its nested closures and V8 context on cache hits.
+        let flowNodeTypeCache = flowNodeTypeCacheSet.get(referenceKeyWithSymbolId);
+        if (flowNodeTypeCache) {
+            const cache = flowNodeTypeCache.cache;
+            if (cache.size > 0 && !flowNodeTypeCache.mayHaveExactStringFlow) {
+                const cachedEntry = cache.get(flowNode.id);
+                if (cachedEntry !== undefined) {
+                    if (!isIncompleteType(cachedEntry)) {
+                        return FlowNodeTypeResult.create(cachedEntry, /* isIncomplete */ false);
+                    }
+                } else if (cache.has(flowNode.id)) {
+                    return FlowNodeTypeResult.create(/* type */ undefined, /* isIncomplete */ false);
+                }
+            }
+        } else {
+            flowNodeTypeCache = getFlowNodeTypeCacheForReference(flowNodeTypeCacheSet, referenceKeyWithSymbolId);
+        }
+
+        return getTypeFromCodeFlowSlow(
+            flowNodeTypeCacheSet,
+            flowNodeTypeCache,
+            flowNode,
+            reference,
+            referenceKey,
+            referenceKeyWithSymbolId,
+            options
+        );
+    }
+
+    function getTypeFromCodeFlowSlow(
+        flowNodeTypeCacheSet: Map<string, CodeFlowTypeCache>,
+        flowNodeTypeCache: CodeFlowTypeCache,
+        flowNode: FlowNode,
+        reference: CodeFlowReferenceExpressionNode | undefined,
+        referenceKey: string | undefined,
+        referenceKeyWithSymbolId: string,
+        options?: FlowNodeTypeOptions
+    ): FlowNodeTypeResult {
+        let subexpressionReferenceKeys: string[] | undefined;
         const nameSymbolId = reference?.nodeType === ParseNodeType.Name ? options?.targetSymbolId : undefined;
 
         // Caches the type of the flow node in our local cache, keyed by the flow node ID.
@@ -473,13 +523,16 @@ export function getCodeFlowEngine(
         // Incomplete types are types that haven't gone through all flow nodes yet.
         // Incomplete only happens for branch and loop nodes.
         function getCacheEntry(flowNode: FlowNode): FlowNodeTypeResult | undefined {
-            if (!flowNodeTypeCache.cache.has(flowNode.id)) {
+            const cache = flowNodeTypeCache.cache;
+            if (cache.size === 0) {
                 return undefined;
             }
 
-            const cachedEntry = flowNodeTypeCache.cache.get(flowNode.id);
+            const cachedEntry = cache.get(flowNode.id);
             if (cachedEntry === undefined) {
-                return FlowNodeTypeResult.create(/* type */ undefined, /* isIncomplete */ false);
+                return cache.has(flowNode.id)
+                    ? FlowNodeTypeResult.create(/* type */ undefined, /* isIncomplete */ false)
+                    : undefined;
             }
 
             if (!isIncompleteType(cachedEntry)) {
