@@ -4938,17 +4938,12 @@ export function createTypeEvaluator(
                 }
             }
 
-            // A class-level lookup of a member that is also assigned through `self`. Members
-            // that `lookUpClassMember` finds on the metaclass are excluded because they are
-            // accessed through an instance of the metaclass.
+            // A class-level lookup of a member that is also assigned through `self`. A member
+            // found on the metaclass is accessed through an instance of the metaclass instead.
             const isClassAccess =
                 memberInfo.isInstanceMember &&
                 (flags & MemberAccessFlags.SkipInstanceMembers) !== 0 &&
-                isInstantiableClass(memberInfo.classType) &&
-                ClassType.isDerivedFrom(
-                    isAccessedThroughObject ? ClassType.cloneAsInstantiable(classType) : classType,
-                    memberInfo.classType
-                );
+                !memberInfo.isMetaclassMember;
             const typeResult = getTypeOfMemberInternal(errorNode, memberInfo, selfClass, flags, isClassAccess);
 
             type = typeResult?.type ?? UnknownType.create();
@@ -16843,7 +16838,7 @@ export function createTypeEvaluator(
                     !classResult.isIncomplete &&
                     isDataDescriptorInstance(classResult.type, /* requireGetter */ false)
                 ) {
-                    result = classResult;
+                    result = { ...classResult, isClassDataDescriptor: true };
                 }
             }
         }

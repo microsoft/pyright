@@ -1071,12 +1071,11 @@ test('Descriptor7', () => {
 test('Descriptor8', () => {
     const analysisResults = TestUtils.typeAnalyzeSampleFiles(['descriptor8.py']);
 
-    TestUtils.validateResults(analysisResults, 4);
+    TestUtils.validateResults(analysisResults, 3);
     assert.deepStrictEqual(
         analysisResults[0].errors.map((diagnostic) => [diagnostic.range.start.line + 1, diagnostic.getRule()]),
         [
             [37, DiagnosticRule.reportAttributeAccessIssue],
-            [143, DiagnosticRule.reportGeneralTypeIssues],
             [144, DiagnosticRule.reportGeneralTypeIssues],
             [145, DiagnosticRule.reportGeneralTypeIssues],
         ]

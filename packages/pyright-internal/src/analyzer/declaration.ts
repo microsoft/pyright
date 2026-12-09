@@ -178,9 +178,8 @@ export interface VariableDeclaration extends DeclarationBase {
     // within the class?
     isDefinedByMemberAccess?: boolean;
 
-    // Is the declaration an instance variable assignment through a member
-    // access (e.g. `self.x = ...`) rather than a class-level assignment
-    // (e.g. `cls.x = ...` or `ClassName.x = ...`)?
+    // Is the declaration an unannotated assignment through `self` (e.g.
+    // `self.x = ...`) rather than through the class (e.g. `cls.x = ...`)?
     isDefinedByInstanceMemberAccess?: boolean;
 
     // If an "attribute docstring" (as defined in PEP 258) is present...

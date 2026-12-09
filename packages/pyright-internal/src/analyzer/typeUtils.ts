@@ -108,6 +108,9 @@ export interface ClassMember {
     // True if member lookup skipped an undeclared (inferred) type
     // in a subclass before finding a declared type in a base class
     skippedUndeclaredType: boolean;
+
+    // True if lookUpClassMember found the member on the metaclass
+    isMetaclassMember?: boolean;
 }
 
 export const enum MemberAccessFlags {
@@ -1840,6 +1843,7 @@ export function lookUpClassMember(
             // Set the isClassMember to true because it's a class member from the
             // perspective of the classType.
             metaMember.isClassMember = true;
+            metaMember.isMetaclassMember = true;
             return metaMember;
         }
     }

@@ -87,7 +87,6 @@ import {
     doForEachSubtype,
     getDeclaredGeneratorReturnType,
     InferenceContext,
-    isDataDescriptorInstance,
     isEllipsisType,
     isInstantiableMetaclass,
     isNoneInstance,
@@ -375,9 +374,8 @@ export function createMemberResolution(context: Context) {
         // prior to specializing.
         inferReturnTypeIfNecessary(typeResult.type);
 
-        // Check for ambiguous accesses to attributes with generic types? An unannotated
-        // class-level data descriptor that is also assigned through `self` is not an
-        // instance variable when accessed through the class.
+        // Check for ambiguous accesses to attributes with generic types? A class-level
+        // data descriptor that is also assigned through `self` is not an instance variable.
         if (
             errorNode &&
             selfClass &&
@@ -386,12 +384,7 @@ export function createMemberResolution(context: Context) {
             isClass(member.unspecializedClassType) &&
             (flags & MemberAccessFlags.DisallowGenericInstanceVariableAccess) !== 0 &&
             requiresSpecialization(typeResult.type, { ignoreSelf: true, ignoreImplicitTypeArgs: true }) &&
-            !(
-                isClassAccess &&
-                !member.isSlotsMember &&
-                !member.isTypeDeclared &&
-                isDataDescriptorInstance(typeResult.type, /* requireGetter */ false)
-            )
+            !typeResult.isClassDataDescriptor
         ) {
             const specializedType = partiallySpecializeType(
                 typeResult.type,

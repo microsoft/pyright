@@ -4354,7 +4354,6 @@ export class Binder extends ParseTreeWalker {
                         node: target.d.member,
                         isConstant: isConstantName(name.d.value),
                         isDefinedByMemberAccess: true,
-                        isDefinedByInstanceMemberAccess: memberAccessInfo.isInstanceMember,
                         isFinal: finalInfo.isFinal,
                         uri: this._fileInfo.fileUri,
                         typeAnnotationNode: finalInfo.isFinal && !finalInfo.finalTypeNode ? undefined : typeAnnotation,

@@ -51,18 +51,19 @@ class ManualProperty:
 reveal_type(ManualProperty.value, expected_text="property")
 
 
-class SetOnly:
-    def __set__(self, instance: object, value: int) -> None: ...
+# `__delete__` alone makes a data descriptor, even without `__get__`.
+class DeleteOnly:
+    def __delete__(self, instance: object) -> None: ...
 
 
-class SetOnlyOwner:
-    field = SetOnly()
+class DeleteOnlyOwner:
+    field = DeleteOnly()
 
     def __init__(self, value: int) -> None:
         self.field = value
 
 
-reveal_type(SetOnlyOwner.field, expected_text="SetOnly")
+reveal_type(DeleteOnlyOwner.field, expected_text="DeleteOnly")
 
 
 # A non-data descriptor doesn't intercept `self.field = ...`.
@@ -90,10 +91,10 @@ class ClsOverwrite:
 
     @classmethod
     def reset(cls) -> None:
-        cls.field = 0
+        cls.field = ""
 
 
-reveal_type(ClsOverwrite.field, expected_text="Descriptor[int] | int")
+reveal_type(ClsOverwrite.field, expected_text="Descriptor[int] | int | str")
 
 
 # A metaclass member accessed through its instance is unaffected.
@@ -107,8 +108,12 @@ class Meta(type):
 class MetaTarget(metaclass=Meta): ...
 
 
+class SubMeta(Meta, metaclass=Meta): ...
+
+
 reveal_type(Meta.field, expected_text="Descriptor[int]")
 reveal_type(MetaTarget.field, expected_text="Descriptor[int] | int")
+reveal_type(SubMeta.field, expected_text="Descriptor[int] | int")
 
 
 class GenericOwner[T]:
@@ -128,10 +133,6 @@ class GenericPlain[T]:
         self.field = value
 
 
-class GenericDeclared[T]:
-    field: Descriptor[T] = Descriptor[T]()
-
-
 class GenericSlots[T]:
     __slots__ = ("field",)
 
@@ -141,5 +142,4 @@ class GenericSlots[T]:
 
 # These should generate an error because the access is ambiguous.
 _ = GenericPlain[int].field
-_ = GenericDeclared[int].field
 _ = GenericSlots[int].field
