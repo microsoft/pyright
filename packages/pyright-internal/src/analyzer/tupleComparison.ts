@@ -40,6 +40,7 @@ import {
     TypeVarType,
     Variance,
     maxTypeRecursionCount,
+    removeUnbound,
 } from './types';
 
 const comparisonMethods: { [operator: number]: [string, string] } = {
@@ -392,6 +393,10 @@ function inferTupleComparison(
         recursionCount: number,
         isConditional: boolean
     ): boolean => {
+        // A possibly-unbound element is reported where it is read, so compare
+        // only its bound part. A fully unbound element becomes Unknown.
+        left = removeUnbound(left);
+        right = removeUnbound(right);
         if (exceedsInferredTupleLiteralProduct(left, right)) {
             left = getInferredTupleLiteralBase(left);
             right = getInferredTupleLiteralBase(right);

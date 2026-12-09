@@ -415,6 +415,13 @@ export interface ValidateArgTypeParams {
     isParamNameSynthesized?: boolean;
     mapsToVarArgList?: boolean | undefined;
     isinstanceParam?: boolean;
+
+    // Set for arguments synthesized from an unpacked "**" argument that may
+    // supply this parameter. "typedDict" indicates the argument type is the
+    // declared type of a TypedDict entry; "mapping" indicates it is the value
+    // type of some other mapping.
+    unpackedDictSource?: 'typedDict' | 'mapping' | undefined;
+    isUnpackedDictEntryRequired?: boolean;
 }
 
 export interface ExpectedTypeOptions {
@@ -474,7 +481,9 @@ export interface CallResult {
     // Were any errors discovered when evaluating argument types?
     argumentErrors?: boolean;
 
-    // Did one or more arguments evaluated to Any or Unknown?
+    // Did one or more arguments evaluate to Any or Unknown? This reflects only
+    // top-level Any or Unknown argument types. Overload evaluation separately
+    // detects an Unknown nested in an invariant position.
     anyOrUnknownArg?: UnknownType | AnyType;
 
     // Was one or more of the arguments an unpacked iterable or
@@ -594,6 +603,10 @@ export interface MapSubtypesOptions {
 export interface CallSiteEvaluationInfo {
     errorNode: ExpressionNode;
     args: ValidateArgTypeParams[];
+
+    // Names of parameters that may be supplied by an unpacked dictionary
+    // argument whose type is a TypeVar (e.g. "**kwargs: P.kwargs").
+    typeVarUnpackedDictParamNames?: string[] | undefined;
 }
 
 export interface SymbolDeclInfo {
@@ -681,8 +694,9 @@ export const enum AssignTypeFlags {
     DisallowExtraKwargsForTd = 1 << 17,
 
     // Reject a cyclic TypeVar lower bound even when no constraint tracker
-    // records it. Overload consistency validation uses this when comparing
-    // return types.
+    // records it. Overload consistency validation sets this when comparing
+    // return types, and the constraint solver sets it for its nested bound
+    // checks whenever a constraint tracker is present.
     RejectCyclicLowerBound = 1 << 18,
 }
 
