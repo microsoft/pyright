@@ -1596,7 +1596,7 @@ export function partiallySpecializeType(
 
 const emptyApplyTypeVarOptions: ApplyTypeVarOptions = {};
 
-function canSkipTypeVarTransform(type: Type): boolean {
+export function canSkipTypeVarTransform(type: Type): boolean {
     return type.props === undefined && (type.cached?.requiresSpecialization === false || !requiresSpecialization(type));
 }
 
