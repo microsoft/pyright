@@ -65,6 +65,9 @@ def func2(movie: MovieRO, other: MovieRO):
     # This should generate an error because "title" is read-only.
     movie |= {"title": "Alien"}
 
+    # This should generate an error because "title" is read-only.
+    movie |= {"title": "Alien", "year": 1979}
+
 
 class GenericMovie[T](TypedDict):
     title: str
@@ -88,6 +91,8 @@ def func5(movie: Movie):
         movie |= {"year": 2000}
         reveal_type(movie["rating"], expected_text="float")
 
+    reveal_type((movie | {"rating": 8.5})["rating"], expected_text="float")
+
 
 class MovieExtraRO(TETypedDict, extra_items=ReadOnly[int]):
     title: str
@@ -107,3 +112,52 @@ def func6(movie: MovieExtraRO, other: MovieExtra):
     reveal_type(other | {"year": 1999}, expected_text="MovieExtra")
     other |= {"year": 1999}
     other.update({"year": 1999})
+
+
+class MovieExtraROKey(TETypedDict, extra_items=int):
+    title: ReadOnly[str]
+
+
+def func7(movie: MovieExtraROKey):
+    reveal_type(movie | {"year": 1999}, expected_text="MovieExtraROKey")
+
+
+class MoviePatch(TypedDict, total=False):
+    year: str
+
+
+def func8(movie: Movie, patch: MoviePatch):
+    # This should generate an error because "year" may be a str.
+    movie |= {**patch}
+
+
+class PublicMovie(TypedDict):
+    title: str
+
+
+class PublicMoviePatch(TypedDict, total=False):
+    title: str
+    budget: str
+
+
+def func9(movie: PublicMovie, patch: PublicMoviePatch):
+    # This should generate an error because a subclass of
+    # PublicMovie may declare "budget" with another type.
+    movie |= patch
+
+
+class Cast(TypedDict):
+    lead: NotRequired[str]
+
+
+class MovieCast(TypedDict):
+    title: str
+    cast: NotRequired[Cast]
+
+
+def func10():
+    movie: MovieCast = {"title": "Alien", "cast": {"lead": "Sigourney Weaver"}}
+    merged = movie | {"cast": {}}
+
+    # This should generate an error because "lead" is no longer provided.
+    merged["cast"]["lead"]

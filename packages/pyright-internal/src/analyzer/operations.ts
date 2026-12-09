@@ -392,7 +392,7 @@ export function getTypeOfBinaryOperation(
             // If this is a bitwise or ("|"), use the type of the left operand. This allows
             // us to support the case where a TypedDict is being updated with a dict expression.
             if (isClassInstance(leftType) && ClassType.isTypedDictClass(leftType)) {
-                expectedOperandType = getTypedDictUpdateType(leftType);
+                expectedOperandType = getTypedDictUpdateType(leftType, rightExpression, /* isInPlace */ false);
             }
         }
     }
@@ -406,6 +406,13 @@ export function getTypeOfBinaryOperation(
 
     if (leftTypeResult.isIncomplete || rightTypeResult.isIncomplete) {
         isIncomplete = true;
+    }
+
+    if (node.d.operator === OperatorType.BitwiseOr) {
+        const updatedType = getTypeOfTypedDictPartialUpdate(leftType, rightType);
+        if (updatedType) {
+            return { type: updatedType, isIncomplete };
+        }
     }
 
     // Is this a "|" operator used in a context where it is supposed to be
@@ -585,7 +592,7 @@ export function getTypeOfAugmentedAssignment(
         // us to support the case where a TypedDict is being updated with a dict expression.
         expectedOperandType =
             isClassInstance(leftType) && ClassType.isTypedDictClass(leftType)
-                ? getTypedDictUpdateType(leftType)
+                ? getTypedDictUpdateType(leftType, node.d.rightExpr, /* isInPlace */ true)
                 : leftType;
     }
 
@@ -597,8 +604,15 @@ export function getTypeOfAugmentedAssignment(
     const rightType = rightTypeResult.type;
     const isIncomplete = !!rightTypeResult.isIncomplete || !!leftTypeResult.isIncomplete;
 
+    const updatedType =
+        node.d.operator === OperatorType.BitwiseOrEqual
+            ? getTypeOfTypedDictPartialUpdate(leftType, rightType)
+            : undefined;
+
     if (isNever(leftType) || isNever(rightType)) {
         typeResult = { type: NeverType.createNever(), isIncomplete };
+    } else if (updatedType) {
+        typeResult = { type: updatedType, isIncomplete };
     } else {
         type = evaluator.mapSubtypesExpandTypeVars(
             leftType,
@@ -1216,14 +1230,46 @@ export function customMetaclassSupportsMethod(type: Type, methodName: string): b
     return true;
 }
 
-// Returns the expected type for a dict expression used to update a TypedDict
-// with "|" or "|=". It may provide all entries or any subset of the
-// (unnarrowed) writable entries.
-function getTypedDictUpdateType(typedDictType: ClassType): Type {
-    return combineTypes([
-        typedDictType,
-        ClassType.cloneForPartialTypedDict(ClassType.cloneForNarrowedTypedDictEntries(typedDictType, undefined)),
-    ]);
+// Returns the expected type for the right operand of "|" or "|=" when the
+// left operand is a TypedDict. A dict expression may provide any subset of the
+// (unnarrowed) writable entries. With "|", it may also provide all entries,
+// including read-only ones. A dict expression that unpacks another mapping
+// is inferred against the TypedDict only.
+function getTypedDictUpdateType(typedDictType: ClassType, rightExpr: ExpressionNode, isInPlace: boolean): Type {
+    if (
+        rightExpr.nodeType !== ParseNodeType.Dictionary ||
+        rightExpr.d.items.some((entry) => entry.nodeType !== ParseNodeType.DictionaryKeyEntry)
+    ) {
+        return typedDictType;
+    }
+
+    const partialType = ClassType.cloneForPartialTypedDict(
+        ClassType.cloneForNarrowedTypedDictEntries(typedDictType, undefined)
+    );
+
+    return isInPlace ? partialType : combineTypes([typedDictType, partialType]);
+}
+
+// If the right operand of "|" or "|=" was inferred as the partial form of the
+// TypedDict on the left, returns the left type with the entries provided by
+// the right operand replacing the corresponding narrowed entries.
+function getTypeOfTypedDictPartialUpdate(leftType: Type, rightType: Type): Type | undefined {
+    if (
+        !isClassInstance(leftType) ||
+        !ClassType.isTypedDictClass(leftType) ||
+        !isClassInstance(rightType) ||
+        !rightType.priv.isTypedDictPartial ||
+        rightType.shared !== leftType.shared
+    ) {
+        return undefined;
+    }
+
+    const narrowedEntries = new Map(leftType.priv.typedDictNarrowedEntries);
+    rightType.priv.typedDictNarrowedEntries?.forEach((entry, name) => {
+        narrowedEntries.set(name, entry);
+    });
+
+    return ClassType.cloneForNarrowedTypedDictEntries(leftType, narrowedEntries.size > 0 ? narrowedEntries : undefined);
 }
 
 // All functions in Python derive from object, so they inherit all
