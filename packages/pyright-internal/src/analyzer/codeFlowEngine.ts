@@ -2194,6 +2194,20 @@ export function getCodeFlowEngine(
     // type, thus preventing further traversal of the code flow graph.
     function isCallNoReturn(evaluator: TypeEvaluator, flowNode: FlowCall) {
         const node = flowNode.node;
+
+        // See if this information is cached already. Calls within stub files are
+        // never added to this cache, so checking it first avoids walking the AST
+        // for fileInfo on cache hits.
+        const cachedResult = callIsNoReturnCache.get(node.id);
+        if (cachedResult !== undefined) {
+            if (enablePrintCallNoReturn) {
+                console.log(`isCallNoReturn@${flowNode.id} Pre depth ${noReturnAnalysisDepth}`);
+                console.log(`isCallNoReturn@${flowNode.id} Post: ${cachedResult ? 'true' : 'false'} (cached)`);
+            }
+
+            return cachedResult;
+        }
+
         const fileInfo = nodeInfo.getFileInfo(node);
 
         // Assume that calls within a pyi file are not "NoReturn" calls.
@@ -2203,17 +2217,6 @@ export function getCodeFlowEngine(
 
         if (enablePrintCallNoReturn) {
             console.log(`isCallNoReturn@${flowNode.id} Pre depth ${noReturnAnalysisDepth}`);
-        }
-
-        // See if this information is cached already.
-        if (callIsNoReturnCache.has(node.id)) {
-            const result = callIsNoReturnCache.get(node.id);
-
-            if (enablePrintCallNoReturn) {
-                console.log(`isCallNoReturn@${flowNode.id} Post: ${result ? 'true' : 'false'} (cached)`);
-            }
-
-            return result;
         }
 
         // See if we've exceeded the max recursion depth.
