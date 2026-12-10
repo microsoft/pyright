@@ -542,6 +542,9 @@ export function createTypeEvaluator(
     wrapWithLogger: LogWrapper
 ): TypeEvaluator {
     const nodeInfo = AnalyzerNodeInfo.createAnalyzerNodeInfoAccessor(evaluatorOptions.nodeInfoReader);
+    // Special-form metadata references this evaluator's classes and must not
+    // be attached to a process-global Any singleton.
+    const anyTypeSpecialForm = AnyType.createSpecialForm();
     const maxCodeComplexity = evaluatorOptions.maxCodeComplexity;
     const operationController: EvaluationOperationController | undefined =
         evaluatorOptions.experimentalOverloadResult ?? evaluatorOptions.testOnlyExpression;
@@ -1113,6 +1116,32 @@ export function createTypeEvaluator(
 
             prefetched.objectClass = getBuiltInType(node, 'object');
             prefetched.typeClass = getBuiltInType(node, 'type');
+
+            // Wire up the `Any` class to the special-form version of our internal AnyType
+            // as soon as `object` and `type` are available so builtin/typing stubs evaluated
+            // during prefetching see the initialized special form.
+            if (
+                prefetched.objectClass &&
+                isInstantiableClass(prefetched.objectClass) &&
+                prefetched.typeClass &&
+                isInstantiableClass(prefetched.typeClass)
+            ) {
+                const anyClass = ClassType.createInstantiable(
+                    'Any',
+                    'typing.Any',
+                    'typing',
+                    Uri.empty(),
+                    ClassTypeFlags.BuiltIn | ClassTypeFlags.SpecialFormClass | ClassTypeFlags.IllegalIsinstanceClass,
+                    /* typeSourceId */ -1,
+                    /* declaredMetaclass */ undefined,
+                    /* effectiveMetaclass */ prefetched.typeClass
+                );
+                anyClass.shared.baseClasses.push(prefetched.objectClass);
+                computeMroLinearization(anyClass);
+                TypeBase.setSpecialForm(anyTypeSpecialForm, anyClass);
+                TypeBase.setTypeForm(anyTypeSpecialForm, convertToInstance(anyTypeSpecialForm));
+            }
+
             prefetched.functionClass = getTypesType(node, 'FunctionType') ?? getBuiltInType(node, 'function');
             prefetched.methodClass = getTypesType(node, 'MethodType');
 
@@ -1151,33 +1180,6 @@ export function createTypeEvaluator(
             if (!prefetched.supportsKeysAndGetItemClass) {
                 // Fall back on 'Mapping' if 'SupportsKeysAndGetItem' is not available.
                 prefetched.supportsKeysAndGetItemClass = prefetched.mappingClass;
-            }
-
-            // Wire up the `Any` class to the special-form version of our internal AnyType.
-            if (
-                prefetched.objectClass &&
-                isInstantiableClass(prefetched.objectClass) &&
-                prefetched.typeClass &&
-                isInstantiableClass(prefetched.typeClass)
-            ) {
-                const anyClass = ClassType.createInstantiable(
-                    'Any',
-                    'typing.Any',
-                    'typing',
-                    Uri.empty(),
-                    ClassTypeFlags.BuiltIn | ClassTypeFlags.SpecialFormClass | ClassTypeFlags.IllegalIsinstanceClass,
-                    /* typeSourceId */ -1,
-                    /* declaredMetaclass */ undefined,
-                    /* effectiveMetaclass */ prefetched.typeClass
-                );
-                anyClass.shared.baseClasses.push(prefetched.objectClass);
-                computeMroLinearization(anyClass);
-                const anySpecialForm = AnyType.createSpecialForm();
-
-                if (isAny(anySpecialForm)) {
-                    TypeBase.setSpecialForm(anySpecialForm, anyClass);
-                    TypeBase.setTypeForm(anySpecialForm, convertToInstance(anySpecialForm));
-                }
             }
         }
     }
@@ -12669,7 +12671,7 @@ export function createTypeEvaluator(
         const assignedName = nameNode.d.value;
 
         if (assignedName === 'Any') {
-            return AnyType.createSpecialForm();
+            return anyTypeSpecialForm;
         }
 
         const specialTypes: Map<string, AliasMapEntry> = new Map([
@@ -14002,7 +14004,7 @@ export function createTypeEvaluator(
 
             // If Any is defined using a class statement, treat it as a special form.
             if (node.d.name.d.value === 'Any' && fileInfo.isTypingStubFile) {
-                decoratedType = AnyType.createSpecialForm();
+                decoratedType = anyTypeSpecialForm;
             }
 
             // Update the undecorated class type.
