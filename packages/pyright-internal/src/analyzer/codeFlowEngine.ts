@@ -170,7 +170,7 @@ export interface IncompleteType {
 
 interface ReachabilityCacheEntry {
     reachability: Reachability | undefined;
-    reachabilityFrom: Map<number, Reachability>;
+    reachabilityFrom?: Map<number, Reachability>;
 }
 
 // Define a user type guard function for IncompleteType.
@@ -1510,36 +1510,65 @@ export function getCodeFlowEngine(
         sourceFlowNode?: FlowNode,
         ignoreNoReturn = false
     ): Reachability {
-        const visitedFlowNodeSet = new Set<number>();
-        const closedFinallyGateSet = new Set<number>();
-
         if (enablePrintControlFlowGraph) {
             printControlFlowGraph(flowNode, /* reference */ undefined, 'getFlowNodeReachability');
         }
 
-        function cacheReachabilityResult(reachability: Reachability): Reachability {
-            // If there is a finally gate set, we will not cache the results
-            // because this can affect the reachability.
-            if (closedFinallyGateSet.size > 0) {
+        // Fast-path cache lookup before allocating traversal state.
+        if (!ignoreNoReturn) {
+            const cached = getCachedReachability(flowNode.id, sourceFlowNode);
+            if (cached !== undefined) {
+                return cached;
+            }
+        }
+
+        // Protect against infinite recursion.
+        if (isReachableRecursionSet.has(flowNode.id)) {
+            return Reachability.Reachable;
+        }
+
+        const visitedFlowNodeSet = new Set<number>();
+        let closedFinallyGateSet: Set<number> | undefined;
+
+        function getCachedReachability(flowNodeId: number, source?: FlowNode): Reachability | undefined {
+            const cacheEntry = reachabilityCache.get(flowNodeId);
+            if (cacheEntry === undefined) {
+                return undefined;
+            }
+
+            if (!source) {
+                return cacheEntry.reachability;
+            }
+
+            return cacheEntry.reachabilityFrom?.get(source.id);
+        }
+
+        function cacheReachabilityResult(targetFlowNodeId: number, reachability: Reachability): Reachability {
+            // If there is a finally gate set or NoReturn calls were ignored, do not
+            // cache the result because it depends on traversal-specific state.
+            if (ignoreNoReturn || (closedFinallyGateSet !== undefined && closedFinallyGateSet.size > 0)) {
                 return reachability;
             }
 
-            let cacheEntry = reachabilityCache.get(flowNode.id);
+            let cacheEntry = reachabilityCache.get(targetFlowNodeId);
             if (!cacheEntry) {
-                cacheEntry = { reachability: undefined, reachabilityFrom: new Map<number, Reachability>() };
-                reachabilityCache.set(flowNode.id, cacheEntry);
+                cacheEntry = { reachability: undefined };
+                reachabilityCache.set(targetFlowNodeId, cacheEntry);
             }
 
             if (!sourceFlowNode) {
                 cacheEntry.reachability = reachability;
             } else {
+                if (!cacheEntry.reachabilityFrom) {
+                    cacheEntry.reachabilityFrom = new Map<number, Reachability>();
+                }
                 cacheEntry.reachabilityFrom.set(sourceFlowNode.id, reachability);
             }
 
             return reachability;
         }
 
-        function getFlowNodeReachabilityRecursive(flowNode: FlowNode, recursionCount = 0): Reachability {
+        function getFlowNodeReachabilityRecursive(startFlowNode: FlowNode, recursionCount = 0): Reachability {
             // Cut off the recursion at some point to prevent a stack overflow.
             const maxFlowNodeReachableRecursionCount = 64;
             if (recursionCount > maxFlowNodeReachableRecursionCount) {
@@ -1547,43 +1576,36 @@ export function getCodeFlowEngine(
             }
             recursionCount++;
 
-            let curFlowNode = flowNode;
+            let curFlowNode = startFlowNode;
 
             while (true) {
+                if (curFlowNode === sourceFlowNode) {
+                    return Reachability.Reachable;
+                }
+
                 // See if we've already cached this result.
-                const cacheEntry = reachabilityCache.get(flowNode.id);
-                if (cacheEntry !== undefined && closedFinallyGateSet.size === 0) {
-                    if (!sourceFlowNode) {
-                        if (cacheEntry.reachability !== undefined) {
-                            return cacheEntry.reachability;
-                        }
-                    } else {
-                        const reachabilityFrom = cacheEntry.reachabilityFrom.get(sourceFlowNode.id);
-                        if (reachabilityFrom !== undefined) {
-                            return reachabilityFrom;
-                        }
+                if (!ignoreNoReturn && (closedFinallyGateSet === undefined || closedFinallyGateSet.size === 0)) {
+                    const cached = getCachedReachability(curFlowNode.id, sourceFlowNode);
+                    if (cached !== undefined) {
+                        return cached;
                     }
                 }
 
                 // If we've already visited this node, we can assume
                 // it wasn't reachable.
                 if (visitedFlowNodeSet.has(curFlowNode.id)) {
-                    return cacheReachabilityResult(Reachability.UnreachableStructural);
+                    return Reachability.UnreachableStructural;
                 }
 
                 // Note that we've been here before.
                 visitedFlowNodeSet.add(curFlowNode.id);
 
                 if (curFlowNode.flags & FlowFlags.UnreachableStructural) {
-                    return cacheReachabilityResult(Reachability.UnreachableStructural);
+                    return Reachability.UnreachableStructural;
                 }
 
                 if (curFlowNode.flags & FlowFlags.UnreachableStaticCondition) {
-                    return cacheReachabilityResult(Reachability.UnreachableStaticCondition);
-                }
-
-                if (curFlowNode === sourceFlowNode) {
-                    return cacheReachabilityResult(Reachability.Reachable);
+                    return Reachability.UnreachableStaticCondition;
                 }
 
                 if (
@@ -1615,7 +1637,7 @@ export function getCodeFlowEngine(
                     });
 
                     if (typeResult && isNever(typeResult.type)) {
-                        return cacheReachabilityResult(Reachability.UnreachableByAnalysis);
+                        return Reachability.UnreachableByAnalysis;
                     }
 
                     curFlowNode = patternFlowNode.antecedent;
@@ -1669,7 +1691,7 @@ export function getCodeFlowEngine(
                             }
 
                             if (isUnreachable) {
-                                return cacheReachabilityResult(Reachability.UnreachableByAnalysis);
+                                return Reachability.UnreachableByAnalysis;
                             }
                         }
                     }
@@ -1685,7 +1707,7 @@ export function getCodeFlowEngine(
                     // it always raises an exception or otherwise doesn't return,
                     // so we can assume that the code before this is unreachable.
                     if (!ignoreNoReturn && isCallNoReturn(evaluator, callFlowNode)) {
-                        return cacheReachabilityResult(Reachability.UnreachableByAnalysis);
+                        return Reachability.UnreachableByAnalysis;
                     }
 
                     curFlowNode = callFlowNode.antecedent;
@@ -1702,7 +1724,7 @@ export function getCodeFlowEngine(
                                 isExceptionContextManager(evaluator, expr, contextMgrNode.isAsync)
                             )
                         ) {
-                            return cacheReachabilityResult(Reachability.UnreachableByAnalysis);
+                            return Reachability.UnreachableByAnalysis;
                         }
                     }
 
@@ -1712,34 +1734,30 @@ export function getCodeFlowEngine(
                     for (const antecedent of labelNode.antecedents) {
                         const reachability = getFlowNodeReachabilityRecursive(antecedent, recursionCount);
                         if (reachability === Reachability.Reachable) {
-                            return cacheReachabilityResult(reachability);
+                            return reachability;
                         } else if (reachability === Reachability.UnreachableByAnalysis) {
                             unreachableByType = true;
                         } else if (reachability === Reachability.UnreachableStaticCondition) {
                             unreachableByStaticCondition = true;
                         }
                     }
-                    return cacheReachabilityResult(
-                        unreachableByType
-                            ? Reachability.UnreachableByAnalysis
-                            : unreachableByStaticCondition
-                            ? Reachability.UnreachableStaticCondition
-                            : Reachability.UnreachableStructural
-                    );
+                    return unreachableByType
+                        ? Reachability.UnreachableByAnalysis
+                        : unreachableByStaticCondition
+                        ? Reachability.UnreachableStaticCondition
+                        : Reachability.UnreachableStructural;
                 }
 
                 if (curFlowNode.flags & FlowFlags.Start) {
                     // If we hit the start but were looking for a particular source flow
                     // node, return false. Otherwise, the start is what we're looking for.
-                    return cacheReachabilityResult(
-                        sourceFlowNode ? Reachability.UnreachableByAnalysis : Reachability.Reachable
-                    );
+                    return sourceFlowNode ? Reachability.UnreachableByAnalysis : Reachability.Reachable;
                 }
 
                 if (curFlowNode.flags & FlowFlags.PreFinallyGate) {
                     const preFinallyFlowNode = curFlowNode as FlowPreFinallyGate;
-                    if (closedFinallyGateSet.has(preFinallyFlowNode.id)) {
-                        return cacheReachabilityResult(Reachability.UnreachableByAnalysis);
+                    if (closedFinallyGateSet?.has(preFinallyFlowNode.id)) {
+                        return Reachability.UnreachableByAnalysis;
                     }
 
                     curFlowNode = preFinallyFlowNode.antecedent;
@@ -1748,13 +1766,14 @@ export function getCodeFlowEngine(
 
                 if (curFlowNode.flags & FlowFlags.PostFinally) {
                     const postFinallyFlowNode = curFlowNode as FlowPostFinally;
+                    if (!closedFinallyGateSet) {
+                        closedFinallyGateSet = new Set<number>();
+                    }
                     const wasGateClosed = closedFinallyGateSet.has(postFinallyFlowNode.preFinallyGate.id);
 
                     try {
                         closedFinallyGateSet.add(postFinallyFlowNode.preFinallyGate.id);
-                        return cacheReachabilityResult(
-                            getFlowNodeReachabilityRecursive(postFinallyFlowNode.antecedent, recursionCount)
-                        );
+                        return getFlowNodeReachabilityRecursive(postFinallyFlowNode.antecedent, recursionCount);
                     } finally {
                         if (!wasGateClosed) {
                             closedFinallyGateSet.delete(postFinallyFlowNode.preFinallyGate.id);
@@ -1764,18 +1783,14 @@ export function getCodeFlowEngine(
 
                 // We shouldn't get here.
                 fail('Unexpected flow node flags');
-                return cacheReachabilityResult(Reachability.Reachable);
+                return Reachability.Reachable;
             }
         }
 
-        // Protect against infinite recursion.
-        if (isReachableRecursionSet.has(flowNode.id)) {
-            return Reachability.Reachable;
-        }
         isReachableRecursionSet.add(flowNode.id);
 
         try {
-            return getFlowNodeReachabilityRecursive(flowNode);
+            return cacheReachabilityResult(flowNode.id, getFlowNodeReachabilityRecursive(flowNode));
         } finally {
             isReachableRecursionSet.delete(flowNode.id);
         }

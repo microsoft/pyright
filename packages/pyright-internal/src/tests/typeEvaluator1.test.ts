@@ -61,6 +61,49 @@ test('Unreachable1', () => {
     TestUtils.validateResults(analysisResults3, 0, 5, 2, 1, 6);
 });
 
+test('UnreachableCacheConsistency', () => {
+    const code = `
+// @filename: pyrightconfig.json
+//// {
+////   "reportUnreachable": "error"
+//// }
+
+// @filename: test.py
+//// /*file*/from typing import NoReturn
+////
+//// def helper(x: int) -> int:
+////     return x + 1
+////
+//// def stop() -> NoReturn:
+////     raise RuntimeError()
+////
+//// def f(cond: bool, x: int) -> int:
+////     x = helper(x)
+////     x = helper(x)
+////     if cond:
+////         x = helper(x)
+////     x = helper(x)
+////     try:
+////         x = helper(x)
+////         if cond:
+////             stop()
+////             x = 1
+////         return x
+////     finally:
+////         x = helper(x)
+////     return x
+`;
+    const state = parseAndGetTestState(code).state;
+    state.analyze();
+    const fileUri = state.getMarkerByName('file').fileUri;
+    const diagnostics = state.program.getSourceFile(fileUri)?.getDiagnostics(state.configOptions) ?? [];
+    const unreachableErrors = diagnostics.filter((d) => d.getRule() === DiagnosticRule.reportUnreachable);
+    assert.deepStrictEqual(
+        unreachableErrors.map((d) => d.range.start.line + 1),
+        [19, 23]
+    );
+});
+
 test('Builtins1', () => {
     const analysisResults = TestUtils.typeAnalyzeSampleFiles(['builtins1.py']);
 
