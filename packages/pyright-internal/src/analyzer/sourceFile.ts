@@ -337,7 +337,7 @@ export class SourceFile {
     // config-level overrides. This should be called immediately after
     // construction so the file has the correct rules before parse/bind.
     setInitialDiagnosticRuleSet(ruleSet: DiagnosticRuleSet) {
-        this._diagnosticRuleSet = { ...ruleSet };
+        this._diagnosticRuleSet = ruleSet;
     }
 
     getIPythonMode(): IPythonMode {

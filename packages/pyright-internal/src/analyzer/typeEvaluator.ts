@@ -180,6 +180,8 @@ import {
     addContextualTypeCacheEntry,
     contextualTypeCacheEntryMatches,
     findContextualTypeCacheEntry,
+    NodeIdCache,
+    NodeIdMap,
     SpeculativeModeOptions,
     SpeculativeTypeTracker,
     useNodeCacheIsolation,
@@ -516,6 +518,7 @@ import {
     SuppressedNodeStackEntry,
     SymbolResolutionStackEntry,
     TypeCacheEntry,
+    TypeCacheValue,
     TypeFormTypeCacheEntry,
     ValidateArgTypeOptions,
 } from './typeEvaluator/internals';
@@ -542,6 +545,9 @@ export function createTypeEvaluator(
     wrapWithLogger: LogWrapper
 ): TypeEvaluator {
     const nodeInfo = AnalyzerNodeInfo.createAnalyzerNodeInfoAccessor(evaluatorOptions.nodeInfoReader);
+    // Special-form metadata references this evaluator's classes and must not
+    // be attached to a process-global Any singleton.
+    const anyTypeSpecialForm = AnyType.createSpecialForm();
     const maxCodeComplexity = evaluatorOptions.maxCodeComplexity;
     const operationController: EvaluationOperationController | undefined =
         evaluatorOptions.experimentalOverloadResult ?? evaluatorOptions.testOnlyExpression;
@@ -553,10 +559,12 @@ export function createTypeEvaluator(
 
     let functionRecursionMap = new Map<number, FunctionRecursionInfo[]>();
     let codeFlowAnalyzerCache = new Map<number, CodeFlowAnalyzerCacheEntry[]>();
-    let typeCache = new Map<number, TypeCacheEntry>();
+    let typeCache = new NodeIdCache<TypeCacheValue>();
     let contextualLambdaTypeCache: ContextualLambdaTypeCache | undefined;
     let typeFormTypeCache = new Map<number, TypeFormTypeCacheEntry[]>();
-    let effectiveTypeCache = new Map<number, Map<string, EffectiveTypeResult>>();
+    let effectiveTypeCache = new Map<number, Map<number, EffectiveTypeResult>>();
+    let effectiveTypeCacheDefault = new Map<number, EffectiveTypeResult>();
+    let effectiveTypeCacheLastDecl = new Map<number, EffectiveTypeResult>();
     let exceptionTargetSymbolCache = new Map<number, boolean>();
     let expectedTypeCache = new Map<number, ExpectedTypeCacheEntry>();
     let asymmetricAccessorAssignmentCache = new Set<number>();
@@ -565,7 +573,7 @@ export function createTypeEvaluator(
     let printExpressionSpaceCount = 0;
     let incompleteGenCount = 0;
     const returnTypeInferenceContextStack: ReturnTypeInferenceContext[] = [];
-    let returnTypeInferenceTypeCache: Map<number, TypeCacheEntry> | undefined;
+    let returnTypeInferenceTypeCache: Map<number, TypeCacheValue> | undefined;
     let returnTypeInferenceTypeFormTypeCache: Map<number, TypeFormTypeCacheEntry[]> | undefined;
     const signatureTrackerStack: SignatureTrackerStackEntry[] = [];
     let prefetched: Partial<PrefetchedTypes> | undefined;
@@ -634,12 +642,30 @@ export function createTypeEvaluator(
         operationController?.dispose?.();
         functionRecursionMap = new Map<number, FunctionRecursionInfo[]>();
         codeFlowAnalyzerCache = new Map<number, CodeFlowAnalyzerCacheEntry[]>();
-        typeCache = new Map<number, TypeCacheEntry>();
+        typeCache = new NodeIdCache<TypeCacheValue>();
         typeFormTypeCache = new Map<number, TypeFormTypeCacheEntry[]>();
-        effectiveTypeCache = new Map<number, Map<string, EffectiveTypeResult>>();
+        effectiveTypeCache = new Map<number, Map<number, EffectiveTypeResult>>();
+        effectiveTypeCacheDefault = new Map<number, EffectiveTypeResult>();
+        effectiveTypeCacheLastDecl = new Map<number, EffectiveTypeResult>();
         exceptionTargetSymbolCache = new Map<number, boolean>();
         expectedTypeCache = new Map<number, ExpectedTypeCacheEntry>();
         asymmetricAccessorAssignmentCache = new Set<number>();
+        deferredClassCompletions = [];
+        prefetched = undefined;
+        codeFlowEngine.clearCache();
+        speculativeTypeTracker.clearCache();
+    }
+
+    function isTypeResultCacheValue(cacheValue: TypeCacheValue): cacheValue is TypeResult {
+        return (cacheValue as TypeCacheEntry).typeResult === undefined;
+    }
+
+    function getTypeResultFromCacheValue(cacheValue: TypeCacheValue): TypeResult {
+        return isTypeResultCacheValue(cacheValue) ? cacheValue : cacheValue.typeResult;
+    }
+
+    function getFlagsFromCacheValue(cacheValue: TypeCacheValue): EvalFlags | undefined {
+        return isTypeResultCacheValue(cacheValue) ? EvalFlags.None : cacheValue.flags;
     }
 
     function readTypeCacheEntry(node: ParseNode) {
@@ -668,6 +694,10 @@ export function createTypeEvaluator(
     // Runtime-only consumers must use readTypeCacheEntry so this precedence is not
     // accidentally applied where an ordinary runtime type is required.
     function readContextualTypeCacheEntryForNode(node: ParseNode) {
+        if (typeFormTypeCache.size === 0 && !returnTypeInferenceTypeFormTypeCache?.size) {
+            return readTypeCacheEntry(node);
+        }
+
         const expectedType = expectedTypeCache.get(node.id)?.type;
         if (expectedType && expectedTypeWantsTypeForm(expectedType)) {
             return (
@@ -703,9 +733,13 @@ export function createTypeEvaluator(
         return isTypeCacheEntryValid(readTypeFormTypeCacheEntry(node, expectedType));
     }
 
-    function isTypeCacheEntryValid(cacheEntry: TypeCacheEntry | undefined) {
+    function isTypeCacheEntryValid(cacheEntry: TypeCacheValue | undefined) {
         if (!cacheEntry) {
             return false;
+        }
+
+        if (isTypeResultCacheValue(cacheEntry)) {
+            return true;
         }
 
         return !cacheEntry.typeResult.isIncomplete || cacheEntry.incompleteGenCount === incompleteGenCount;
@@ -713,13 +747,18 @@ export function createTypeEvaluator(
 
     function readTypeCache(node: ParseNode, flags: EvalFlags | undefined): Type | undefined {
         const cacheEntry = readTypeCacheEntry(node);
-        if (!cacheEntry || cacheEntry.typeResult.isIncomplete) {
+        if (!cacheEntry) {
+            return undefined;
+        }
+
+        const typeResult = getTypeResultFromCacheValue(cacheEntry);
+        if (typeResult.isIncomplete) {
             return undefined;
         }
 
         if (evaluatorOptions.verifyTypeCacheEvaluatorFlags || verifyTypeCacheEvaluatorFlags) {
             if (flags !== undefined) {
-                const expectedFlags = cacheEntry.flags;
+                const expectedFlags = getFlagsFromCacheValue(cacheEntry);
 
                 if (expectedFlags !== undefined && flags !== expectedFlags) {
                     const fileInfo = nodeInfo.getFileInfo(node);
@@ -739,7 +778,7 @@ export function createTypeEvaluator(
             }
         }
 
-        return cacheEntry.typeResult.type;
+        return typeResult.type;
     }
 
     function writeTypeCache(
@@ -777,15 +816,19 @@ export function createTypeEvaluator(
 
         // Should we use a temporary cache associated with a contextual
         // analysis of a function, contextualized based on call-site argument types?
-        const typeCacheToUse =
+        const typeCacheToUse: NodeIdMap<TypeCacheValue> =
             returnTypeInferenceTypeCache && isNodeInReturnTypeInferenceContext(node)
                 ? returnTypeInferenceTypeCache
                 : typeCache;
 
         const oldValue = typeCacheToUse.get(node.id);
-        updateIncompleteGenerationCount(typeResult, oldValue?.typeResult);
+        updateIncompleteGenerationCount(typeResult, oldValue ? getTypeResultFromCacheValue(oldValue) : undefined);
 
-        typeCacheToUse.set(node.id, { typeResult, flags, incompleteGenCount });
+        const cacheValue: TypeCacheValue =
+            !typeResult.isIncomplete && flags === EvalFlags.None && oldValue !== typeResult
+                ? typeResult
+                : { typeResult, flags, incompleteGenCount };
+        typeCacheToUse.set(node.id, cacheValue);
 
         // If the entry is located within a part of the parse tree that is currently being
         // "speculatively" evaluated, track it so we delete the cached entry when we leave
@@ -793,13 +836,41 @@ export function createTypeEvaluator(
         if (isSpeculativeModeInUse(node)) {
             speculativeTypeTracker.trackEntry(typeCacheToUse, node.id);
             if (allowSpeculativeCaching) {
+                const speculativeExpectedType =
+                    !operationRouter && doesNodeIgnoreInferenceContext(node)
+                        ? undefined
+                        : inferenceContext?.expectedType;
                 speculativeTypeTracker.addSpeculativeType(
                     node,
                     typeResult,
                     incompleteGenCount,
-                    inferenceContext?.expectedType
+                    speculativeExpectedType
                 );
             }
+        }
+    }
+
+    // Expression node types whose evaluation in getTypeOfExpressionCore does not
+    // depend on inferenceContext (aside from TypeForm handling, which bypasses the
+    // speculative cache). Keying their speculative cache entries with undefined
+    // expectedType lets overload trials reuse the evaluated argument type across
+    // overloads with different parameter types.
+    function doesNodeIgnoreInferenceContext(node: ParseNode): boolean {
+        switch (node.nodeType) {
+            case ParseNodeType.Name:
+            case ParseNodeType.MemberAccess:
+            case ParseNodeType.Index:
+            case ParseNodeType.Constant:
+            case ParseNodeType.Number:
+            case ParseNodeType.Ellipsis:
+            case ParseNodeType.Slice:
+            case ParseNodeType.Yield:
+            case ParseNodeType.YieldFrom:
+            case ParseNodeType.String:
+            case ParseNodeType.FormatString:
+                return true;
+            default:
+                return false;
         }
     }
 
@@ -818,8 +889,12 @@ export function createTypeEvaluator(
 
     function captureLambdaTypeCacheEntries(node: ParseNode, cache: ContextualLambdaTypeCache, typeResult?: TypeResult) {
         checkForCancellation();
-        const entry = typeResult ? { typeResult, flags: EvalFlags.None, incompleteGenCount } : readTypeCacheEntry(node);
-        if (entry && !entry.typeResult.isIncomplete) {
+        const entry: TypeCacheValue | undefined = typeResult
+            ? !typeResult.isIncomplete
+                ? typeResult
+                : { typeResult, flags: EvalFlags.None, incompleteGenCount }
+            : readTypeCacheEntry(node);
+        if (entry && !getTypeResultFromCacheValue(entry).isIncomplete) {
             captureLambdaTypeCacheEntry(node, cache, entry);
         }
 
@@ -836,8 +911,8 @@ export function createTypeEvaluator(
         }
     }
 
-    function captureLambdaTypeCacheEntry(node: ParseNode, cache: ContextualLambdaTypeCache, entry: TypeCacheEntry) {
-        const nodeEntries = cache.entries.get(node) ?? new Map<number, TypeCacheEntry>();
+    function captureLambdaTypeCacheEntry(node: ParseNode, cache: ContextualLambdaTypeCache, entry: TypeCacheValue) {
+        const nodeEntries = cache.entries.get(node) ?? new Map<number, TypeCacheValue>();
         // Generic inference can revisit a lambda within the same callable branch.
         nodeEntries.set(cache.branchIndex, entry);
         cache.entries.set(node, nodeEntries);
@@ -848,14 +923,16 @@ export function createTypeEvaluator(
             checkForCancellation();
             const nodeEntries = Array.from(branchEntries.values());
             const lastEntry = nodeEntries[nodeEntries.length - 1];
+            const lastTypeResult = getTypeResultFromCacheValue(lastEntry);
+            const currentEntry = readTypeCacheEntry(node);
             writeTypeCache(
                 node,
                 {
-                    ...lastEntry.typeResult,
-                    type: combineTypes(nodeEntries.map((entry) => entry.typeResult.type)),
-                    typeErrors: nodeEntries.some((entry) => entry.typeResult.typeErrors),
+                    ...lastTypeResult,
+                    type: combineTypes(nodeEntries.map((entry) => getTypeResultFromCacheValue(entry).type)),
+                    typeErrors: nodeEntries.some((entry) => getTypeResultFromCacheValue(entry).typeErrors),
                 },
-                readTypeCacheEntry(node)?.flags ?? lastEntry.flags
+                currentEntry ? getFlagsFromCacheValue(currentEntry) : getFlagsFromCacheValue(lastEntry)
             );
 
             const parentCache = contextualLambdaTypeCache;
@@ -1033,11 +1110,16 @@ export function createTypeEvaluator(
         // Prefer the ordinary runtime type when both caches contain an entry for this node.
         // Fall back to the contextual cache so TypeForm-only evaluations remain discoverable.
         const cacheEntry = readTypeCacheEntry(node) ?? readContextualTypeCacheEntryForNode(node);
-        if (!cacheEntry || cacheEntry.typeResult.isIncomplete) {
+        if (!cacheEntry) {
             return undefined;
         }
 
-        return cacheEntry.typeResult.type;
+        const typeResult = getTypeResultFromCacheValue(cacheEntry);
+        if (typeResult.isIncomplete) {
+            return undefined;
+        }
+
+        return typeResult.type;
     }
 
     // Determines the expected type of a specified node based on surrounding
@@ -1113,6 +1195,32 @@ export function createTypeEvaluator(
 
             prefetched.objectClass = getBuiltInType(node, 'object');
             prefetched.typeClass = getBuiltInType(node, 'type');
+
+            // Wire up the `Any` class to the special-form version of our internal AnyType
+            // as soon as `object` and `type` are available so builtin/typing stubs evaluated
+            // during prefetching see the initialized special form.
+            if (
+                prefetched.objectClass &&
+                isInstantiableClass(prefetched.objectClass) &&
+                prefetched.typeClass &&
+                isInstantiableClass(prefetched.typeClass)
+            ) {
+                const anyClass = ClassType.createInstantiable(
+                    'Any',
+                    'typing.Any',
+                    'typing',
+                    Uri.empty(),
+                    ClassTypeFlags.BuiltIn | ClassTypeFlags.SpecialFormClass | ClassTypeFlags.IllegalIsinstanceClass,
+                    /* typeSourceId */ -1,
+                    /* declaredMetaclass */ undefined,
+                    /* effectiveMetaclass */ prefetched.typeClass
+                );
+                anyClass.shared.baseClasses.push(prefetched.objectClass);
+                computeMroLinearization(anyClass);
+                TypeBase.setSpecialForm(anyTypeSpecialForm, anyClass);
+                TypeBase.setTypeForm(anyTypeSpecialForm, convertToInstance(anyTypeSpecialForm));
+            }
+
             prefetched.functionClass = getTypesType(node, 'FunctionType') ?? getBuiltInType(node, 'function');
             prefetched.methodClass = getTypesType(node, 'MethodType');
 
@@ -1151,33 +1259,6 @@ export function createTypeEvaluator(
             if (!prefetched.supportsKeysAndGetItemClass) {
                 // Fall back on 'Mapping' if 'SupportsKeysAndGetItem' is not available.
                 prefetched.supportsKeysAndGetItemClass = prefetched.mappingClass;
-            }
-
-            // Wire up the `Any` class to the special-form version of our internal AnyType.
-            if (
-                prefetched.objectClass &&
-                isInstantiableClass(prefetched.objectClass) &&
-                prefetched.typeClass &&
-                isInstantiableClass(prefetched.typeClass)
-            ) {
-                const anyClass = ClassType.createInstantiable(
-                    'Any',
-                    'typing.Any',
-                    'typing',
-                    Uri.empty(),
-                    ClassTypeFlags.BuiltIn | ClassTypeFlags.SpecialFormClass | ClassTypeFlags.IllegalIsinstanceClass,
-                    /* typeSourceId */ -1,
-                    /* declaredMetaclass */ undefined,
-                    /* effectiveMetaclass */ prefetched.typeClass
-                );
-                anyClass.shared.baseClasses.push(prefetched.objectClass);
-                computeMroLinearization(anyClass);
-                const anySpecialForm = AnyType.createSpecialForm();
-
-                if (isAny(anySpecialForm)) {
-                    TypeBase.setSpecialForm(anySpecialForm, anyClass);
-                    TypeBase.setTypeForm(anySpecialForm, convertToInstance(anySpecialForm));
-                }
             }
         }
     }
@@ -1232,25 +1313,27 @@ export function createTypeEvaluator(
             ? readTypeFormTypeCacheEntry(node, inferenceContext?.expectedType)
             : readTypeCacheEntry(node);
         if (cacheEntry) {
-            if (!cacheEntry.typeResult.isIncomplete || cacheEntry.incompleteGenCount === incompleteGenCount) {
+            if (isTypeCacheEntryValid(cacheEntry)) {
+                const cachedTypeResult = getTypeResultFromCacheValue(cacheEntry);
                 if (printExpressionTypes) {
                     console.log(
                         `${getPrintExpressionTypesSpaces()}${ParseTreeUtils.printExpression(node)} (${getLineNum(
                             node
-                        )}): Cached ${printType(cacheEntry.typeResult.type)} ${
-                            cacheEntry.typeResult.typeErrors ? ' Errors' : ''
-                        }`
+                        )}): Cached ${printType(cachedTypeResult.type)} ${cachedTypeResult.typeErrors ? ' Errors' : ''}`
                     );
                 }
 
-                return cacheEntry.typeResult;
+                return cachedTypeResult;
             }
         }
 
         // Is it cached in the speculative type cache?
         const specCacheEntry = useTypeFormCache
             ? undefined
-            : speculativeTypeTracker.getSpeculativeType(node, inferenceContext?.expectedType);
+            : speculativeTypeTracker.getSpeculativeType(
+                  node,
+                  !operationRouter && doesNodeIgnoreInferenceContext(node) ? undefined : inferenceContext?.expectedType
+              );
         if (specCacheEntry) {
             if (
                 !specCacheEntry.typeResult.isIncomplete ||
@@ -1335,14 +1418,13 @@ export function createTypeEvaluator(
             addExpectedTypeCacheEntry(node, inferenceContext.expectedType);
 
             if (!typeResult.isIncomplete && !typeResult.expectedTypeDiagAddendum) {
-                const diag = new DiagnosticAddendum();
-
                 // Make sure the resulting type is assignable to the expected type.
+                // Defer DiagnosticAddendum creation/formatting to the failure path.
                 if (
                     !assignType(
                         inferenceContext.expectedType,
                         typeResult.type,
-                        diag,
+                        /* diag */ undefined,
                         /* constraints */ undefined,
                         AssignTypeFlags.Default
                     )
@@ -1351,8 +1433,21 @@ export function createTypeEvaluator(
                     // type result because the (non-error) version may already
                     // be cached.
                     typeResult = { ...typeResult, typeErrors: true };
-                    typeResult.expectedTypeDiagAddendum = diag;
-                    diag.addTextRange(node);
+
+                    // Skip formatting diagnostic addenda during speculative evaluation
+                    // (e.g. overload matching), since speculative diagnostics are discarded.
+                    if (!isSpeculativeModeInUse(node)) {
+                        const diag = new DiagnosticAddendum();
+                        assignType(
+                            inferenceContext.expectedType,
+                            typeResult.type,
+                            diag,
+                            /* constraints */ undefined,
+                            AssignTypeFlags.Default
+                        );
+                        typeResult.expectedTypeDiagAddendum = diag;
+                        diag.addTextRange(node);
+                    }
                 }
             }
         }
@@ -5197,20 +5292,18 @@ export function createTypeEvaluator(
             accessMethodName = '__delete__';
         }
 
-        const subDiag = diag ? new DiagnosticAddendum() : undefined;
-
         const methodTypeResult = getTypeOfBoundMember(
             errorNode,
             concreteMemberType,
             accessMethodName,
             /* usage */ undefined,
-            subDiag,
+            /* diag */ undefined,
             MemberAccessFlags.SkipInstanceMembers | MemberAccessFlags.SkipAttributeAccessOverride
         );
 
         const deferredMethodType =
             usage.method === 'get'
-                ? getDescriptorGetMethodWithDeferredSelfSpecialization(concreteMemberType, subDiag)
+                ? getDescriptorGetMethodWithDeferredSelfSpecialization(concreteMemberType, /* diag */ undefined)
                 : undefined;
 
         if ((!methodTypeResult || methodTypeResult.typeErrors) && !deferredMethodType) {
@@ -5231,13 +5324,6 @@ export function createTypeEvaluator(
 
         const methodClassType = methodTypeResult?.classType ?? concreteMemberType;
         let methodType = deferredMethodType ?? methodTypeResult!.type;
-
-        if (!methodClassType) {
-            if (diag && subDiag) {
-                diag.addAddendum(subDiag);
-            }
-            return { type: UnknownType.create(), typeErrors: true };
-        }
 
         if (!isFunctionOrOverloaded(methodType)) {
             if (isAnyOrUnknown(methodType)) {
@@ -7058,7 +7144,7 @@ export function createTypeEvaluator(
         const specializedInitSelfTypes: Type[] = [];
         let matchedOverloads: MatchedOverloadInfo[] = [];
         let isTypeIncomplete = false;
-        const overloadsUsedForCall: FunctionType[] = [];
+        let overloadsUsedForCall: FunctionType[] = [];
         let isDefinitiveMatchFound = false;
         let hasInitSelfMaterializationAmbiguity = false;
         let hasEffectiveInitSelfType = false;
@@ -7127,7 +7213,13 @@ export function createTypeEvaluator(
                                 : callResult.argResults ?? []
                         );
                     }
-                    overloadsUsedForCall.push(overload);
+                    if (overloadsUsedForCall.length === 0) {
+                        overloadsUsedForCall = [overload];
+                    } else if (overloadsUsedForCall.length === 1) {
+                        overloadsUsedForCall = [overloadsUsedForCall[0], overload];
+                    } else {
+                        overloadsUsedForCall.push(overload);
+                    }
 
                     matchedOverload = overload;
                     const matchedOverloadInfo: MatchedOverloadInfo = {
@@ -8449,7 +8541,7 @@ export function createTypeEvaluator(
         let argumentErrors = false;
         let isTypeIncomplete = false;
         let specializedInitSelfType: Type | undefined;
-        const overloadsUsedForCall: FunctionType[] = [];
+        let overloadsUsedForCall: FunctionType[] = [];
 
         if (recursionCount > maxTypeRecursionCount) {
             return { returnType: UnknownType.create(), argumentErrors: true, overloadsUsedForCall };
@@ -8515,8 +8607,17 @@ export function createTypeEvaluator(
                                 isTypeIncomplete = true;
                             }
 
-                            if (callResult.overloadsUsedForCall) {
-                                appendArray(overloadsUsedForCall, callResult.overloadsUsedForCall);
+                            if (callResult.overloadsUsedForCall && callResult.overloadsUsedForCall.length > 0) {
+                                if (overloadsUsedForCall.length === 0) {
+                                    overloadsUsedForCall =
+                                        callResult.overloadsUsedForCall.length === 1
+                                            ? [callResult.overloadsUsedForCall[0]]
+                                            : callResult.overloadsUsedForCall.length === 2
+                                            ? [callResult.overloadsUsedForCall[0], callResult.overloadsUsedForCall[1]]
+                                            : [...callResult.overloadsUsedForCall];
+                                } else {
+                                    appendArray(overloadsUsedForCall, callResult.overloadsUsedForCall);
+                                }
                             }
 
                             specializedInitSelfType = callResult.specializedInitSelfType;
@@ -9397,6 +9498,8 @@ export function createTypeEvaluator(
     // function. This matching is done based on positions and keywords. Type evaluation and
     // validation is left to the caller.
     // This logic is based on PEP 3102: https://www.python.org/dev/peps/pep-3102/
+    const disallowExtraKwargsForTdOptions = { disallowExtraKwargsForTd: true };
+
     function matchArgsToParams(
         errorNode: ExpressionNode,
         argList: Arg[],
@@ -9406,8 +9509,8 @@ export function createTypeEvaluator(
         const overload = typeResult.type;
         const unexpandedArgList =
             isIntFlagBitwiseFunction(overload) && !overload.priv.strippedFirstParamType ? argList : undefined;
-        const paramDetails = getParamListDetails(overload, { disallowExtraKwargsForTd: true });
-        const paramSpec = FunctionType.getParamSpecFromArgsKwargs(overload);
+        const paramDetails = getParamListDetails(overload, disallowExtraKwargsForTdOptions);
+        const paramSpec = paramDetails.paramSpec;
 
         let argIndex = 0;
         let unpackedArgOfUnknownLength = false;
@@ -9437,12 +9540,20 @@ export function createTypeEvaluator(
         let hasParamSpecArgsKwargs = false;
 
         // Determine how many positional args are being passed before
-        // we see a keyword arg.
-        let positionalArgCount = argList.findIndex(
-            (arg) => arg.argCategory === ArgCategory.UnpackedDictionary || arg.name !== undefined
-        );
-        if (positionalArgCount < 0) {
-            positionalArgCount = argList.length;
+        // we see a keyword arg, and whether any unpacked list arg is present.
+        let positionalArgCount = argList.length;
+        let foundUnpackedListArg = false;
+        for (let i = 0; i < argList.length; i++) {
+            const arg = argList[i];
+            if (arg.argCategory === ArgCategory.UnpackedList) {
+                foundUnpackedListArg = true;
+            }
+            if (
+                positionalArgCount === argList.length &&
+                (arg.argCategory === ArgCategory.UnpackedDictionary || arg.name !== undefined)
+            ) {
+                positionalArgCount = i;
+            }
         }
 
         if (varArgListParamIndex !== undefined && varArgDictParamIndex !== undefined) {
@@ -9486,16 +9597,20 @@ export function createTypeEvaluator(
         // the keyword arguments may target one or more parameters that are positional.
         // In this case, we will limit the number of positional parameters so the
         // *args doesn't consume them all.
-        if (argList.some((arg) => arg.argCategory === ArgCategory.UnpackedList)) {
-            argList.forEach((arg) => {
+        if (foundUnpackedListArg) {
+            for (let i = 0; i < argList.length; i++) {
+                const arg = argList[i];
                 if (arg.name) {
-                    const keywordParamIndex = paramDetails.params.findIndex((paramInfo) => {
+                    const argName = arg.name.d.value;
+                    let keywordParamIndex = -1;
+                    for (let j = 0; j < paramDetails.params.length; j++) {
+                        const paramInfo = paramDetails.params[j];
                         assert(paramInfo, 'paramInfo entry is undefined fork kwargs check');
-                        return (
-                            paramInfo.param.name === arg.name!.d.value &&
-                            paramInfo.param.category === ParamCategory.Simple
-                        );
-                    });
+                        if (paramInfo.param.name === argName && paramInfo.param.category === ParamCategory.Simple) {
+                            keywordParamIndex = j;
+                            break;
+                        }
+                    }
 
                     // Is this a parameter that can be interpreted as either a keyword or a positional?
                     // If so, we'll treat it as a keyword parameter in this case because it's being
@@ -9506,7 +9621,7 @@ export function createTypeEvaluator(
                         }
                     }
                 }
-            });
+            }
         }
 
         // If we didn't see any special cases, then all parameters are positional.
@@ -9522,8 +9637,6 @@ export function createTypeEvaluator(
                 activeParam = param;
             }
         }
-
-        const foundUnpackedListArg = argList.find((arg) => arg.argCategory === ArgCategory.UnpackedList) !== undefined;
 
         // Map the positional args to parameters.
         let paramIndex = 0;
@@ -10702,7 +10815,13 @@ export function createTypeEvaluator(
         // We'll do two phases. The first one establishes constraints for type
         // variables. The second perform type validation using the solved
         // types. We can skip the first pass if there are no type vars to solve.
-        const typeVarCount = matchResults.argParams.filter((arg) => arg.requiresTypeVarMatching).length;
+        let typeVarCount = 0;
+        for (let i = 0; i < matchResults.argParams.length; i++) {
+            if (matchResults.argParams[i].requiresTypeVarMatching) {
+                typeVarCount++;
+            }
+        }
+
         if (typeVarCount > 0) {
             // Do up to two passes.
             let passCount = Math.min(typeVarCount, 2);
@@ -10746,7 +10865,8 @@ export function createTypeEvaluator(
         let condition: TypeCondition[] = [];
         const argResults: ArgResult[] = [];
 
-        matchResults.argParams.forEach((argParam, argParamIndex) => {
+        for (let argParamIndex = 0; argParamIndex < matchResults.argParams.length; argParamIndex++) {
+            const argParam = matchResults.argParams[argParamIndex];
             const argResult = validateArgType(
                 argParam,
                 constraints,
@@ -10811,7 +10931,7 @@ export function createTypeEvaluator(
                     }
                 }
             }
-        });
+        }
 
         let paramSpecConstraints: (ConstraintTracker | undefined)[] = [];
 
@@ -11390,8 +11510,6 @@ export function createTypeEvaluator(
 
         const condition = argType.props?.condition;
 
-        let diag = options?.skipReportError ? undefined : new DiagnosticAddendum();
-
         if (isParamSpec(argParam.paramType)) {
             // Handle the case where we're assigning a *args or **kwargs argument
             // to a *P.args or **P.kwargs parameter.
@@ -11416,7 +11534,7 @@ export function createTypeEvaluator(
             assignTypeFlags |= AssignTypeFlags.ArgAssignmentFirstPass;
         }
 
-        if (!assignType(argParam.paramType, argType, diag?.createAddendum(), constraints, assignTypeFlags)) {
+        if (!assignType(argParam.paramType, argType, /* diag */ undefined, constraints, assignTypeFlags)) {
             if (!options?.skipReportError) {
                 // Mismatching parameter types are common in untyped code; don't bother spending time
                 // printing types if the diagnostic is disabled.
@@ -11426,6 +11544,23 @@ export function createTypeEvaluator(
                     !canSkipDiagnosticForNode(argParam.errorNode) &&
                     !isTypeIncomplete
                 ) {
+                    let diag: DiagnosticAddendum;
+                    if (expectedTypeDiag) {
+                        // If we have an expected type diagnostic addendum, use that
+                        // instead of the local diagnostic addendum because it will
+                        // be more informative.
+                        diag = expectedTypeDiag;
+                    } else {
+                        diag = new DiagnosticAddendum();
+                        assignType(
+                            argParam.paramType,
+                            argType,
+                            diag.createAddendum(),
+                            constraints.clone(),
+                            assignTypeFlags
+                        );
+                    }
+
                     const argTypeText = printType(argType);
                     const paramTypeText = printType(argParam.paramType);
 
@@ -11460,18 +11595,11 @@ export function createTypeEvaluator(
                         }
                     }
 
-                    // If we have an expected type diagnostic addendum, use that
-                    // instead of the local diagnostic addendum because it will
-                    // be more informative.
-                    if (expectedTypeDiag) {
-                        diag = expectedTypeDiag;
-                    }
-
                     addDiagnostic(
                         DiagnosticRule.reportArgumentType,
-                        message + diag?.getString(),
+                        message + diag.getString(),
                         argParam.errorNode,
-                        diag?.getEffectiveTextRange() ?? argParam.errorNode
+                        diag.getEffectiveTextRange() ?? argParam.errorNode
                     );
                 }
             }
@@ -11928,6 +12056,10 @@ export function createTypeEvaluator(
                         return;
                     }
 
+                    if (!isClassInstance(subtype) && !isTypeVar(subtype)) {
+                        return;
+                    }
+
                     const subtypeResult = useSpeculativeMode(node, () => {
                         return getTypeOfDictionaryWithContext(node, flags, makeInferenceContext(subtype));
                     });
@@ -11943,6 +12075,10 @@ export function createTypeEvaluator(
                 },
                 /* sortSubtypes */ true
             );
+
+            if (matchingSubtypeResult && isSpeculativeModeInUse(node)) {
+                return matchingSubtypeResult;
+            }
 
             expectedType = matchingSubtype;
         }
@@ -12039,6 +12175,10 @@ export function createTypeEvaluator(
                 },
                 /* sortSubtypes */ true
             );
+
+            if (matchingSubtypeResult && !matchingSubtypeResult.typeErrors && isSpeculativeModeInUse(node)) {
+                return matchingSubtypeResult;
+            }
 
             expectedType = matchingSubtype;
         }
@@ -12669,7 +12809,7 @@ export function createTypeEvaluator(
         const assignedName = nameNode.d.value;
 
         if (assignedName === 'Any') {
-            return AnyType.createSpecialForm();
+            return anyTypeSpecialForm;
         }
 
         const specialTypes: Map<string, AliasMapEntry> = new Map([
@@ -14002,7 +14142,7 @@ export function createTypeEvaluator(
 
             // If Any is defined using a class statement, treat it as a special form.
             if (node.d.name.d.value === 'Any' && fileInfo.isTypingStubFile) {
-                decoratedType = AnyType.createSpecialForm();
+                decoratedType = anyTypeSpecialForm;
             }
 
             // Update the undecorated class type.
@@ -16356,31 +16496,32 @@ export function createTypeEvaluator(
     function evaluateTypeForSubnodeWithCache(
         subnode: ParseNode,
         callback: () => void,
-        readCacheEntry: (node: ParseNode) => TypeCacheEntry | undefined
+        readCacheEntry: (node: ParseNode) => TypeCacheValue | undefined
     ): TypeResult | undefined {
         // If the type cache is already populated with a complete type,
         // don't bother doing additional work.
         let cacheEntry = readCacheEntry(subnode);
-        if (cacheEntry && !cacheEntry.typeResult.isIncomplete) {
-            const typeResult = cacheEntry.typeResult;
+        if (cacheEntry) {
+            const typeResult = getTypeResultFromCacheValue(cacheEntry);
+            if (!typeResult.isIncomplete) {
+                // Handle the special case where a function or class is partially evaluated.
+                // Indicate that these are not complete types.
+                if (isFunction(typeResult.type) && FunctionType.isPartiallyEvaluated(typeResult.type)) {
+                    return { ...typeResult, isIncomplete: true };
+                }
 
-            // Handle the special case where a function or class is partially evaluated.
-            // Indicate that these are not complete types.
-            if (isFunction(typeResult.type) && FunctionType.isPartiallyEvaluated(typeResult.type)) {
-                return { ...typeResult, isIncomplete: true };
+                if (isClass(typeResult.type) && ClassType.isPartiallyEvaluated(typeResult.type)) {
+                    return { ...typeResult, isIncomplete: true };
+                }
+
+                return typeResult;
             }
-
-            if (isClass(typeResult.type) && ClassType.isPartiallyEvaluated(typeResult.type)) {
-                return { ...typeResult, isIncomplete: true };
-            }
-
-            return typeResult;
         }
 
         callback();
         cacheEntry = readCacheEntry(subnode);
         if (cacheEntry) {
-            return cacheEntry.typeResult;
+            return getTypeResultFromCacheValue(cacheEntry);
         }
 
         return undefined;
@@ -17353,12 +17494,20 @@ export function createTypeEvaluator(
 
     function inferTypeOfSymbolForUsage(symbol: Symbol, usageNode?: NameNode, useLastDecl = false): EffectiveTypeResult {
         // Look in the inferred type cache to see if we've computed this already.
-        let cacheEntries = effectiveTypeCache.get(symbol.id);
+        // Fast path: when usageNode is undefined (the common case), store directly in flat maps
+        // keyed by symbol.id instead of allocating an inner Map<number, EffectiveTypeResult>.
         const usageNodeId = usageNode ? usageNode.id : undefined;
-        const effectiveTypeCacheKey = `${usageNodeId === undefined ? '.' : usageNodeId.toString()}${
-            useLastDecl ? '*' : ''
-        }`;
-        const cacheEntry = cacheEntries?.get(effectiveTypeCacheKey);
+        let cacheEntries: Map<number, EffectiveTypeResult> | undefined;
+        let effectiveTypeCacheKey: number | undefined;
+        let cacheEntry: EffectiveTypeResult | undefined;
+
+        if (usageNodeId === undefined) {
+            cacheEntry = (useLastDecl ? effectiveTypeCacheLastDecl : effectiveTypeCacheDefault).get(symbol.id);
+        } else {
+            cacheEntries = effectiveTypeCache.get(symbol.id);
+            effectiveTypeCacheKey = useLastDecl ? -(usageNodeId + 3) : usageNodeId;
+            cacheEntry = cacheEntries?.get(effectiveTypeCacheKey);
+        }
 
         if (cacheEntry && !cacheEntry.isIncomplete) {
             return cacheEntry;
@@ -17509,9 +17658,14 @@ export function createTypeEvaluator(
             declsToConsider.splice(0);
         }
 
-        const result = getTypeOfSymbolForDecls(symbol, declsToConsider, effectiveTypeCacheKey);
-        result.includesVariableDecl = includesVariableDecl;
-        result.includesIllegalTypeAliasDecl = includesIllegalTypeAliasDecl;
+        const result = getTypeOfSymbolForDecls(
+            symbol,
+            declsToConsider,
+            effectiveTypeCacheKey,
+            useLastDecl,
+            includesVariableDecl,
+            includesIllegalTypeAliasDecl
+        );
 
         // Add the result to the effective type cache if it doesn't include speculative results.
         if (!result.includesSpeculativeResult) {
@@ -17522,8 +17676,13 @@ export function createTypeEvaluator(
 
         function addToEffectiveTypeCache(result: EffectiveTypeResult) {
             // Add the entry to the cache so we don't need to compute it next time.
+            if (effectiveTypeCacheKey === undefined) {
+                (useLastDecl ? effectiveTypeCacheLastDecl : effectiveTypeCacheDefault).set(symbol.id, result);
+                return;
+            }
+
             if (!cacheEntries) {
-                cacheEntries = new Map<string, EffectiveTypeResult>();
+                cacheEntries = new Map<number, EffectiveTypeResult>();
                 effectiveTypeCache.set(symbol.id, cacheEntries);
             }
 
@@ -17532,7 +17691,14 @@ export function createTypeEvaluator(
     }
 
     // Returns the type of a symbol based on a subset of its declarations.
-    function getTypeOfSymbolForDecls(symbol: Symbol, decls: Declaration[], typeCacheKey: string): EffectiveTypeResult {
+    function getTypeOfSymbolForDecls(
+        symbol: Symbol,
+        decls: Declaration[],
+        typeCacheKey: number | undefined,
+        useLastDecl: boolean,
+        includesVariableDecl: boolean,
+        includesIllegalTypeAliasDecl: boolean
+    ): EffectiveTypeResult {
         const typesToCombine: Type[] = [];
         let isIncomplete = false;
         let sawPendingEvaluation = false;
@@ -17608,8 +17774,11 @@ export function createTypeEvaluator(
         });
 
         // How many times have we already attempted to evaluate this declaration already?
-        const cacheEntries = effectiveTypeCache.get(symbol.id);
-        const evaluationAttempts = (cacheEntries?.get(typeCacheKey)?.evaluationAttempts ?? 0) + 1;
+        const prevEntry =
+            typeCacheKey === undefined
+                ? (useLastDecl ? effectiveTypeCacheLastDecl : effectiveTypeCacheDefault).get(symbol.id)
+                : effectiveTypeCache.get(symbol.id)?.get(typeCacheKey);
+        const evaluationAttempts = (prevEntry?.evaluationAttempts ?? 0) + 1;
 
         let type: Type;
 
@@ -17630,7 +17799,14 @@ export function createTypeEvaluator(
             }
         }
 
-        return { type, isIncomplete, includesSpeculativeResult, evaluationAttempts };
+        return {
+            type,
+            isIncomplete,
+            includesVariableDecl,
+            includesIllegalTypeAliasDecl,
+            includesSpeculativeResult,
+            evaluationAttempts,
+        };
     }
 
     // If a declaration has an explicit type (e.g. a variable with an annotation),
@@ -18325,7 +18501,7 @@ export function createTypeEvaluator(
                         if (destTypeParam) {
                             const childDiag = diag.createAddendum();
 
-                            childDiag.addMessage(
+                            childDiag.addMessage(() =>
                                 errorSource().format({
                                     name: TypeVarType.getReadableName(destTypeParam),
                                     ...printSrcDestTypes(srcTypeArg, destTypeArg),
@@ -18405,9 +18581,9 @@ export function createTypeEvaluator(
         // A subscripted runtime built-in such as list[int] is represented as its
         // precise class type, but it is also a types.GenericAlias object at runtime.
         if (
+            isInstantiableClass(srcType) &&
             isClassInstance(destType) &&
             ClassType.isBuiltIn(destType, 'GenericAlias') &&
-            isInstantiableClass(srcType) &&
             !ClassType.isSpecialBuiltIn(srcType) &&
             !srcType.priv.aliasName &&
             srcType.shared.moduleName === 'builtins' &&
@@ -18669,7 +18845,9 @@ export function createTypeEvaluator(
                 }
 
                 if (!isUnion(destType)) {
-                    diag?.addMessage(LocAddendum.typeAssignmentMismatch().format(printSrcDestTypes(srcType, destType)));
+                    diag?.addMessage(() =>
+                        LocAddendum.typeAssignmentMismatch().format(printSrcDestTypes(srcType, destType))
+                    );
                     return false;
                 }
             }
@@ -18698,7 +18876,9 @@ export function createTypeEvaluator(
                     return true;
                 }
 
-                diag?.addMessage(LocAddendum.typeAssignmentMismatch().format(printSrcDestTypes(srcType, destType)));
+                diag?.addMessage(() =>
+                    LocAddendum.typeAssignmentMismatch().format(printSrcDestTypes(srcType, destType))
+                );
                 return false;
             }
 
@@ -18721,6 +18901,8 @@ export function createTypeEvaluator(
                 return assignFromUnionType(destType, srcType, diag, constraints, flags, recursionCount);
             }
 
+            // Always run the first pass with diag = undefined so a match against a later union
+            // arm does not pay to format DiagnosticAddendum entries for earlier non-matching arms.
             const clonedConstraints = constraints?.clone();
             if (assignToUnionType(destType, srcType, /* diag */ undefined, clonedConstraints, flags, recursionCount)) {
                 if (constraints && clonedConstraints) {
@@ -18728,14 +18910,28 @@ export function createTypeEvaluator(
                 }
                 return true;
             }
+
+            // If srcType is not a TypeVar, makeTopLevelTypeVarsConcrete(srcType) cannot
+            // expand it into a union. Avoid calling assignToUnionType a second time when
+            // no diagnostic output is needed.
+            if (!isTypeVar(srcType)) {
+                if (!diag) {
+                    return false;
+                }
+                return assignToUnionType(destType, srcType, diag, constraints, flags, recursionCount);
+            }
         }
 
-        const expandedSrcType = makeTopLevelTypeVarsConcrete(srcType);
+        const expandedSrcType =
+            isTypeVar(srcType) || isUnion(srcType) ? makeTopLevelTypeVarsConcrete(srcType) : srcType;
         if (isUnion(expandedSrcType)) {
             return assignFromUnionType(destType, expandedSrcType, diag, constraints, flags, recursionCount);
         }
 
         if (isUnion(destType)) {
+            if (!diag && (flags & AssignTypeFlags.Invariant) === 0) {
+                return false;
+            }
             return assignToUnionType(destType, srcType, diag, constraints, flags, recursionCount);
         }
 
@@ -18768,7 +18964,9 @@ export function createTypeEvaluator(
                     return true;
                 }
 
-                diag?.addMessage(LocAddendum.typeAssignmentMismatch().format(printSrcDestTypes(srcType, destType)));
+                diag?.addMessage(() =>
+                    LocAddendum.typeAssignmentMismatch().format(printSrcDestTypes(srcType, destType))
+                );
                 return false;
             }
         }
@@ -18784,7 +18982,7 @@ export function createTypeEvaluator(
                         isInstantiableClass(srcType) &&
                         !srcType.priv.includeSubclasses
                     ) {
-                        diag?.addMessage(
+                        diag?.addMessage(() =>
                             LocAddendum.protocolSourceIsNotConcrete().format({
                                 sourceType: printType(convertToInstance(srcType)),
                                 destType: printType(destType),
@@ -18819,7 +19017,9 @@ export function createTypeEvaluator(
                     return true;
                 }
 
-                diag?.addMessage(LocAddendum.typeAssignmentMismatch().format(printSrcDestTypes(srcType, destType)));
+                diag?.addMessage(() =>
+                    LocAddendum.typeAssignmentMismatch().format(printSrcDestTypes(srcType, destType))
+                );
                 return false;
             }
         }
@@ -19212,7 +19412,7 @@ export function createTypeEvaluator(
             return false;
         }
 
-        diag?.addMessage(LocAddendum.typeAssignmentMismatch().format(printSrcDestTypes(srcType, destType)));
+        diag?.addMessage(() => LocAddendum.typeAssignmentMismatch().format(printSrcDestTypes(srcType, destType)));
 
         return false;
     }
@@ -20065,19 +20265,21 @@ export function createTypeEvaluator(
             !value.typeErrors &&
             !(isFunction(value.type) && FunctionType.isPartiallyEvaluated(value.type)) &&
             !(isClass(value.type) && ClassType.isPartiallyEvaluated(value.type));
+        const liveExpressionEntry = typeCache.get(expression.id);
         if (
             !ids ||
             returnTypeInferenceTypeCache ||
             isSpeculativeModeInUse(undefined) ||
-            typeCache.get(expression.id)?.typeResult !== result ||
-            typeCache.get(expression.id)?.flags !== EvalFlags.None ||
+            !liveExpressionEntry ||
+            getTypeResultFromCacheValue(liveExpressionEntry) !== result ||
+            getFlagsFromCacheValue(liveExpressionEntry) !== EvalFlags.None ||
             !isComplete(result)
         ) {
             return false;
         }
         for (const id of ids) {
             const entry = typeCache.get(id);
-            if ((entry && !isComplete(entry.typeResult)) || typeFormTypeCache.has(id)) {
+            if ((entry && !isComplete(getTypeResultFromCacheValue(entry))) || typeFormTypeCache.has(id)) {
                 return false;
             }
         }
@@ -20099,7 +20301,7 @@ export function createTypeEvaluator(
             !(isFunction(result.type) && FunctionType.isPartiallyEvaluated(result.type)) &&
             !(isClass(result.type) && ClassType.isPartiallyEvaluated(result.type));
         const queryEntry = readContextualTypeCacheEntryForNode(node);
-        if (!queryEntry || !isComplete(queryEntry.typeResult)) {
+        if (!queryEntry || !isComplete(getTypeResultFromCacheValue(queryEntry))) {
             return undefined;
         }
         const entries = [...ids].map((id) => ({
@@ -20111,7 +20313,7 @@ export function createTypeEvaluator(
         const areComplete = () =>
             entries.every(
                 (entry) =>
-                    (!entry.runtime || isComplete(entry.runtime.typeResult)) &&
+                    (!entry.runtime || isComplete(getTypeResultFromCacheValue(entry.runtime))) &&
                     (!entry.typeForm || entry.typeForm.every((e) => isComplete(e.typeResult)))
             );
         if (!areComplete()) {

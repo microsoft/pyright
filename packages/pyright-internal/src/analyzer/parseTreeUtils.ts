@@ -1059,32 +1059,32 @@ export function getEvaluationScopeNode(
                     break;
                 }
 
-                // Decorators are always evaluated outside of the function scope.
-                if (curNode.d.decorators.some((decorator) => decorator === prevNode)) {
-                    break;
-                }
-
-                // The name of the function is evaluated within the containing scope.
-                if (prevNode === curNode.d.name) {
-                    break;
-                }
-
-                if (curNode.d.params.some((param) => param === prevNode)) {
-                    // Default argument expressions are evaluated outside of the function scope.
-                    if (isParamDefaultNode) {
-                        break;
-                    }
-
-                    if (isParamNameNode) {
-                        if (AnalyzerNodeInfo.getScope(curNode, nodeInfo) !== undefined) {
-                            return { node: curNode };
-                        }
-                    }
-                }
-
                 if (prevNode === curNode.d.suite) {
                     if (AnalyzerNodeInfo.getScope(curNode, nodeInfo) !== undefined) {
                         return { node: curNode, useChainedModuleLevelScopes: true };
+                    }
+                } else {
+                    // Decorators are always evaluated outside of the function scope.
+                    if (curNode.d.decorators.length > 0 && curNode.d.decorators.includes(prevNode as DecoratorNode)) {
+                        break;
+                    }
+
+                    // The name of the function is evaluated within the containing scope.
+                    if (prevNode === curNode.d.name) {
+                        break;
+                    }
+
+                    if (curNode.d.params.includes(prevNode as ParameterNode)) {
+                        // Default argument expressions are evaluated outside of the function scope.
+                        if (isParamDefaultNode) {
+                            break;
+                        }
+
+                        if (isParamNameNode) {
+                            if (AnalyzerNodeInfo.getScope(curNode, nodeInfo) !== undefined) {
+                                return { node: curNode };
+                            }
+                        }
                     }
                 }
 
@@ -1101,15 +1101,15 @@ export function getEvaluationScopeNode(
             }
 
             case ParseNodeType.Lambda: {
-                if (curNode.d.params.some((param) => param === prevNode)) {
+                if (!prevNode || prevNode === curNode.d.expr) {
+                    if (AnalyzerNodeInfo.getScope(curNode, nodeInfo) !== undefined) {
+                        return { node: curNode, useChainedModuleLevelScopes: true };
+                    }
+                } else if (curNode.d.params.includes(prevNode as ParameterNode)) {
                     if (isParamNameNode) {
                         if (AnalyzerNodeInfo.getScope(curNode, nodeInfo) !== undefined) {
                             return { node: curNode };
                         }
-                    }
-                } else if (!prevNode || prevNode === curNode.d.expr) {
-                    if (AnalyzerNodeInfo.getScope(curNode, nodeInfo) !== undefined) {
-                        return { node: curNode, useChainedModuleLevelScopes: true };
                     }
                 }
                 break;
@@ -1120,15 +1120,16 @@ export function getEvaluationScopeNode(
                     break;
                 }
 
-                // Decorators are always evaluated outside of the class scope.
-                if (curNode.d.decorators.some((decorator) => decorator === prevNode)) {
-                    break;
-                }
-
                 if (prevNode === curNode.d.suite) {
                     if (AnalyzerNodeInfo.getScope(curNode, nodeInfo) !== undefined) {
                         return { node: curNode };
                     }
+                } else if (
+                    // Decorators are always evaluated outside of the class scope.
+                    curNode.d.decorators.length > 0 &&
+                    curNode.d.decorators.includes(prevNode as DecoratorNode)
+                ) {
+                    break;
                 }
 
                 // Class header expressions (bases, keyword args, type params) are
@@ -1238,22 +1239,89 @@ export function getExecutionScopeNode(
     node: ParseNode,
     nodeInfo: AnalyzerNodeInfo.AnalyzerNodeInfoReader
 ): ExecutionScopeNode {
-    let evaluationScope = getEvaluationScopeNode(node, nodeInfo).node;
+    let prevNode: ParseNode | undefined;
+    let curNode: ParseNode | undefined = node;
+    let isParamNameNode = false;
+    let isParamDefaultNode = false;
 
-    // Classes are not considered execution scope because they are executed
-    // within the context of their containing module or function. Likewise,
-    // list comprehensions are executed within their container. Type parameter
-    // scopes are special because they act as proxies for their containing
-    // function or class scope.
-    while (
-        evaluationScope.nodeType === ParseNodeType.TypeParameterList ||
-        evaluationScope.nodeType === ParseNodeType.Class ||
-        evaluationScope.nodeType === ParseNodeType.Comprehension
-    ) {
-        evaluationScope = getEvaluationScopeNode(evaluationScope.parent!, nodeInfo).node;
+    // Classes, comprehensions, and type parameter lists are not execution scopes
+    // because they execute within their containing module, function, or lambda.
+    // Walking directly to the enclosing Module, Function, or Lambda avoids
+    // repeated getEvaluationScopeNode calls and EvaluationScopeInfo allocations.
+    while (curNode) {
+        if (curNode.nodeType === ParseNodeType.Parameter) {
+            if (prevNode !== undefined && prevNode === curNode.d.name) {
+                isParamNameNode = true;
+            } else if (prevNode !== undefined && prevNode === curNode.d.defaultValue) {
+                isParamDefaultNode = true;
+            }
+        }
+
+        switch (curNode.nodeType) {
+            case ParseNodeType.Function: {
+                if (prevNode) {
+                    if (prevNode === curNode.d.suite) {
+                        if (AnalyzerNodeInfo.getScope(curNode, nodeInfo) !== undefined) {
+                            return curNode;
+                        }
+                    } else if (
+                        isParamNameNode &&
+                        !isParamDefaultNode &&
+                        prevNode !== curNode.d.name &&
+                        !(
+                            curNode.d.decorators.length > 0 && curNode.d.decorators.includes(prevNode as DecoratorNode)
+                        ) &&
+                        curNode.d.params.includes(prevNode as ParameterNode)
+                    ) {
+                        if (AnalyzerNodeInfo.getScope(curNode, nodeInfo) !== undefined) {
+                            return curNode;
+                        }
+                    }
+                }
+                isParamNameNode = false;
+                isParamDefaultNode = false;
+                break;
+            }
+
+            case ParseNodeType.Lambda: {
+                if (!prevNode || prevNode === curNode.d.expr) {
+                    if (AnalyzerNodeInfo.getScope(curNode, nodeInfo) !== undefined) {
+                        return curNode;
+                    }
+                } else if (isParamNameNode && curNode.d.params.includes(prevNode as ParameterNode)) {
+                    if (AnalyzerNodeInfo.getScope(curNode, nodeInfo) !== undefined) {
+                        return curNode;
+                    }
+                }
+                isParamNameNode = false;
+                isParamDefaultNode = false;
+                break;
+            }
+
+            case ParseNodeType.Class:
+            case ParseNodeType.Comprehension:
+            case ParseNodeType.TypeParameterList: {
+                // Mirror getEvaluationScopeNode restarting from evaluationScope.parent!
+                // with fresh parameter flags.
+                isParamNameNode = false;
+                isParamDefaultNode = false;
+                break;
+            }
+
+            case ParseNodeType.Module: {
+                if (AnalyzerNodeInfo.getScope(curNode, nodeInfo) !== undefined) {
+                    return curNode;
+                }
+                break;
+            }
+        }
+
+        prevNode = curNode;
+        curNode = curNode.parent;
     }
 
-    return evaluationScope;
+    fail('Did not find execution scope');
+    return undefined!;
 }
 
 // Given a node within a type annotation expression, returns the type annotation

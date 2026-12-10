@@ -243,7 +243,7 @@ export class ExperimentalOverloadResultController implements EvaluationOperation
 
     constructor(
         private _options: ExperimentalOverloadResultOptions,
-        private _evaluator: () => TypeEvaluator,
+        private _evaluator: (() => TypeEvaluator) | undefined,
         reader: AnalyzerNodeInfoReader
     ) {
         this._limits = { ...defaultLimits, ..._options.limits };
@@ -372,7 +372,7 @@ export class ExperimentalOverloadResultController implements EvaluationOperation
         }
         this._discovering = true;
         try {
-            if (!findAutomaticOverloadSeeds([node], this._evaluator()).length) {
+            if (!findAutomaticOverloadSeeds([node], this._getEvaluator()).length) {
                 return;
             }
             const selection = this._select!(node, this._limits.candidates, this._limits.proofUnits);
@@ -427,6 +427,14 @@ export class ExperimentalOverloadResultController implements EvaluationOperation
         }
         this._generations.clear();
         this._pendingActivation.clear();
+        this._active = undefined;
+        this._canActivate = undefined;
+        this._flushActivation = undefined;
+        this._cacheIsolation = undefined;
+        this._select = undefined;
+        this._captureQueryCache = undefined;
+        this._checkerHandoff = undefined;
+        this._evaluator = undefined;
         this._disposed = true;
     };
 
@@ -612,6 +620,11 @@ export class ExperimentalOverloadResultController implements EvaluationOperation
         };
     }
 
+    private _getEvaluator(): TypeEvaluator {
+        assert(this._evaluator, 'Retired overload-result controller');
+        return this._evaluator();
+    }
+
     private _emit(event: OverloadResultEvent) {
         this._options.observe?.(event);
     }
@@ -658,7 +671,7 @@ export class ExperimentalOverloadResultController implements EvaluationOperation
             let cutoff = false;
             try {
                 nodes = collectOverloadResultNodes(root, this._limits.nodes);
-                seeds = findAutomaticOverloadSeeds(nodes, this._evaluator()).map((node) => ({
+                seeds = findAutomaticOverloadSeeds(nodes, this._getEvaluator()).map((node) => ({
                     node,
                     uncertainty: TypeCategory.Any,
                     automatic: true,
@@ -689,7 +702,7 @@ export class ExperimentalOverloadResultController implements EvaluationOperation
             this._emptyModules.add(root);
             return undefined;
         }
-        const admission = admitLocalOverloadResults(root, seeds, this._evaluator(), this._info, this._limits);
+        const admission = admitLocalOverloadResults(root, seeds, this._getEvaluator(), this._info, this._limits);
         if (this._options.automatic) {
             this._automaticWork.graphAdmitted += [...admission.records.values()].filter(
                 (r) => r.seed && r.admitted
@@ -823,7 +836,7 @@ export class ExperimentalOverloadResultController implements EvaluationOperation
         continuation?: (result: TypeResult, diagnostics: readonly Diagnostic[]) => void,
         liveCheckerCache = false
     ): OrdinaryOutcome {
-        const evaluator = this._evaluator();
+        const evaluator = this._getEvaluator();
         const parent = this._active;
         const previousSink = generation.file.diagnosticSink;
         const sink = new TextRangeDiagnosticSink(generation.file.lines);
@@ -995,7 +1008,7 @@ export class ExperimentalOverloadResultController implements EvaluationOperation
                                 inputs,
                                 undefined,
                                 () => {
-                                    candidates = record.seed!.candidates(this._evaluator());
+                                    candidates = record.seed!.candidates(this._getEvaluator());
                                 },
                                 false,
                                 reservation
@@ -1004,7 +1017,7 @@ export class ExperimentalOverloadResultController implements EvaluationOperation
                                 candidates = [];
                             }
                         } else {
-                            candidates = record.seed.candidates(this._evaluator());
+                            candidates = record.seed.candidates(this._getEvaluator());
                         }
                     } else if (alternative && isOverloadResult(alternative)) {
                         candidates = alternative.priv.candidates;

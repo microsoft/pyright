@@ -29,12 +29,47 @@ export class ParameterizedString<T extends {}> {
     constructor(private _formatString: string) {}
 
     format(params: T): string {
-        let str = this._formatString;
-        Object.keys(params).forEach((key) => {
-            const value = (params as any)[key].toString();
-            str = str.replace(new RegExp(`{${key}}`, 'g'), () => value);
-        });
-        return str;
+        const str = this._formatString;
+        let open = str.indexOf('{');
+        if (open < 0) {
+            return str;
+        }
+
+        const paramMap = params as Record<string, { toString(): string }>;
+        let formattedCache: Map<string, string> | undefined;
+        let result = '';
+        let pos = 0;
+
+        while (open >= 0) {
+            const close = str.indexOf('}', open + 1);
+            if (close < 0) {
+                break;
+            }
+
+            const key = str.slice(open + 1, close);
+            if (Object.prototype.hasOwnProperty.call(paramMap, key)) {
+                const rawValue = paramMap[key];
+                let formattedValue: string;
+                if (typeof rawValue === 'string') {
+                    formattedValue = rawValue;
+                } else {
+                    const cached = formattedCache?.get(key);
+                    if (cached !== undefined) {
+                        formattedValue = cached;
+                    } else {
+                        formattedValue = rawValue.toString();
+                        (formattedCache ??= new Map()).set(key, formattedValue);
+                    }
+                }
+                result += str.slice(pos, open) + formattedValue;
+                pos = close + 1;
+                open = str.indexOf('{', pos);
+            } else {
+                open = str.indexOf('{', open + 1);
+            }
+        }
+
+        return pos === 0 ? str : result + str.slice(pos);
     }
 
     getFormatString() {
@@ -70,10 +105,17 @@ type CommentedStringValue = {
 export type StringLookupMap = { [key: string]: string | CommentedStringValue | StringLookupMap };
 let localizedStrings: StringLookupMap | undefined = undefined;
 let defaultStrings: StringLookupMap = {};
+const rawStringCache = new Map<string, string>();
 
 function getRawStringDefault(key: string): string {
     if (localizedStrings === undefined) {
         localizedStrings = initialize();
+        rawStringCache.clear();
+    }
+
+    const cached = rawStringCache.get(key);
+    if (cached !== undefined) {
+        return cached;
     }
 
     const keyParts = key.split('.');
@@ -85,6 +127,7 @@ function getRawStringDefault(key: string): string {
             : getRawStringFromMap(localizedStrings, keyParts) || getRawStringFromMap(defaultStrings, keyParts);
 
     if (str) {
+        rawStringCache.set(key, str);
         return str;
     }
 
@@ -127,11 +170,15 @@ let forceEnglishDiagnostics = false;
 export function setLocaleOverride(locale: string) {
     // Force a reload of the localized strings.
     localizedStrings = undefined;
+    rawStringCache.clear();
     localeOverride = locale.toLowerCase();
 }
 
 export function setForceEnglishDiagnostics(force: boolean) {
-    forceEnglishDiagnostics = force;
+    if (forceEnglishDiagnostics !== force) {
+        forceEnglishDiagnostics = force;
+        rawStringCache.clear();
+    }
 }
 
 export function getDiagnosticLocale(): string {

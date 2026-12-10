@@ -176,20 +176,25 @@ export function createFlowAnalysis(context: Context) {
         let entries = context.codeFlowAnalyzerCache.get(node.id);
 
         if (entries) {
-            const cachedEntry = entries.find((entry) => {
+            for (let i = 0; i < entries.length; i++) {
+                const entry = entries[i];
                 if (!typeAtStart || !entry.typeAtStart) {
-                    return !typeAtStart && !entry.typeAtStart;
+                    if (!typeAtStart && !entry.typeAtStart) {
+                        return entry.codeFlowAnalyzer;
+                    }
+                    continue;
                 }
 
                 if (!typeAtStart.isIncomplete !== !entry.typeAtStart.isIncomplete) {
-                    return false;
+                    continue;
                 }
 
-                return isTypeSame(typeAtStart.type, entry.typeAtStart.type);
-            });
-
-            if (cachedEntry) {
-                return cachedEntry.codeFlowAnalyzer;
+                if (
+                    typeAtStart.type === entry.typeAtStart.type ||
+                    isTypeSame(typeAtStart.type, entry.typeAtStart.type)
+                ) {
+                    return entry.codeFlowAnalyzer;
+                }
             }
         }
 
@@ -249,7 +254,7 @@ export function createFlowAnalysis(context: Context) {
             return FlowNodeTypeResult.create(/* type */ undefined, /* isIncomplete */ false);
         }
 
-        return analyzer.getTypeFromCodeFlow(flowNode!, reference, options);
+        return analyzer.getTypeFromCodeFlow(flowNode!, reference, options, referenceKey);
     }
 
     function narrowConstrainedTypeVar(node: ParseNode, typeVar: TypeVarType): Type | undefined {

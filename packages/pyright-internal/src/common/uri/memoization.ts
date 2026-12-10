@@ -24,11 +24,10 @@ export function cacheProperty() {
             // Call the function once to get the result.
             const result = originalMethod!.apply(this, args);
 
-            // Then we replace the original function with one that just returns the result.
+            // Replace the prototype getter with an own data property so V8
+            // keeps the object in fast mode and avoids allocating a closure.
             Object.defineProperty(this, functionName, {
-                get() {
-                    return result;
-                },
+                value: result,
             });
             return result;
         };

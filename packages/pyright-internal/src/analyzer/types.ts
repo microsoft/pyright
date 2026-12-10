@@ -139,6 +139,8 @@ export interface TypeSameOptions {
     honorExactStringFlow?: boolean;
 }
 
+const defaultTypeSameOptions: TypeSameOptions = Object.freeze({});
+
 export interface TypeAliasSharedInfo {
     name: string;
     fullName: string;
@@ -274,16 +276,64 @@ export namespace TypeBase {
         TypeBase.addProps(type).condition = condition;
     }
 
+    function clonePriv(type: TypeBase<any>): any {
+        const priv = type.priv;
+        if (!priv) {
+            return priv;
+        }
+
+        if (type.category === TypeCategory.Class) {
+            const p = priv as ClassDetailsPriv;
+            return {
+                typeArgs: p.typeArgs,
+                isEmptyContainer: p.isEmptyContainer,
+                tupleTypeArgs: p.tupleTypeArgs,
+                isUnpacked: p.isUnpacked,
+                isTypeArgExplicit: p.isTypeArgExplicit,
+                includeSubclasses: p.includeSubclasses,
+                isExactStringFlow: p.isExactStringFlow,
+                includePromotions: p.includePromotions,
+                literalValue: p.literalValue,
+                aliasName: p.aliasName,
+                typedDictNarrowedEntries: p.typedDictNarrowedEntries,
+                isTypedDictPartial: p.isTypedDictPartial,
+                isAsymmetricDescriptor: p.isAsymmetricDescriptor,
+                isAsymmetricAttributeAccessor: p.isAsymmetricAttributeAccessor,
+                fgetInfo: p.fgetInfo,
+                fsetInfo: p.fsetInfo,
+                fdelInfo: p.fdelInfo,
+                deprecatedInstanceMessage: p.deprecatedInstanceMessage,
+                partialCallType: p.partialCallType,
+            } satisfies Record<keyof ClassDetailsPriv, unknown>;
+        }
+
+        if (type.category === TypeCategory.Function) {
+            const p = priv as FunctionDetailsPriv;
+            return {
+                constructorTypeVarScopeId: p.constructorTypeVarScopeId,
+                specializedTypes: p.specializedTypes,
+                callSiteReturnTypeCache: p.callSiteReturnTypeCache,
+                strippedFirstParamType: p.strippedFirstParamType,
+                boundToType: p.boundToType,
+                preBoundFlags: p.preBoundFlags,
+                overloaded: p.overloaded,
+                isCallableWithTypeArgs: p.isCallableWithTypeArgs,
+            } satisfies Record<keyof FunctionDetailsPriv, unknown>;
+        }
+
+        return { ...priv };
+    }
+
     export function cloneType<T extends TypeBase<any>>(type: T): T {
-        const clone = { ...type };
-        if (type.props) {
-            clone.props = { ...type.props };
-        }
-        if (type.priv) {
-            clone.priv = { ...type.priv };
-        }
-        clone.cached = undefined;
-        return clone;
+        const clone: TypeBase<any> = {
+            category: type.category,
+            flags: type.flags,
+            props: type.props ? { ...type.props } : undefined,
+            cached: undefined,
+            shared: (type as any).shared,
+            priv: clonePriv(type),
+        };
+        return clone as T;
     }
 
     export function cloneAsSpecialForm<T extends TypeBase<any>>(type: T, specialForm: ClassType | undefined): T {
@@ -782,6 +832,9 @@ export interface ClassDetailsShared {
     // is used.
     deprecatedMessage?: string | undefined;
 
+    // Cached protocol compatibility map key (`${fullName}.${typeSourceId}`).
+    protocolCompatibilityKey?: string;
+
     // A cache of protocol classes (indexed by the class full name)
     // that have been determined to be compatible or incompatible
     // with this class. We use "object" here to avoid a circular dependency.
@@ -983,6 +1036,9 @@ export namespace ClassType {
 
         if (includeSubclasses) {
             newInstance.priv.includeSubclasses = true;
+            if (type.priv.includeSubclasses && !type.props) {
+                newInstance.cached = { typeBaseInstantiableType: type };
+            }
         }
 
         const inferred = newInstance.props?.inferredTupleLiteral;
@@ -1008,6 +1064,9 @@ export namespace ClassType {
         const newInstance = TypeBase.cloneTypeAsInstantiable(type, includeSubclasses);
         if (includeSubclasses) {
             newInstance.priv.includeSubclasses = true;
+            if (type.priv.includeSubclasses && !type.props) {
+                newInstance.cached = { typeBaseInstanceType: type };
+            }
         }
 
         const inferred = newInstance.props?.inferredTupleLiteral;
@@ -1320,13 +1379,23 @@ export namespace ClassType {
         }
 
         if (className !== undefined) {
-            const classArray = Array.isArray(className) ? className : [className];
-            return classArray.some(
-                (name) =>
-                    name === classType.shared.name ||
-                    name === classType.shared.fullName ||
-                    name === classType.priv.aliasName
-            );
+            const sharedName = classType.shared.name;
+            if (typeof className === 'string') {
+                return (
+                    className === sharedName ||
+                    className === classType.shared.fullName ||
+                    className === classType.priv.aliasName
+                );
+            }
+            const sharedFullName = classType.shared.fullName;
+            const aliasName = classType.priv.aliasName;
+            for (let i = 0; i < className.length; i++) {
+                const name = className[i];
+                if (name === sharedName || name === sharedFullName || name === aliasName) {
+                    return true;
+                }
+            }
+            return false;
         }
 
         return true;
@@ -1584,11 +1653,11 @@ export namespace ClassType {
         // Compare most of the details fields. We intentionally skip the isAbstractClass
         // flag because it gets set dynamically.
         if (
-            class1Details.fullName !== class2Details.fullName ||
-            class1Details.flags !== class2Details.flags ||
             class1Details.typeSourceId !== class2Details.typeSourceId ||
+            class1Details.flags !== class2Details.flags ||
             class1Details.baseClasses.length !== class2Details.baseClasses.length ||
-            class1Details.typeParams.length !== class2Details.typeParams.length
+            class1Details.typeParams.length !== class2Details.typeParams.length ||
+            class1Details.fullName !== class2Details.fullName
         ) {
             return false;
         }
@@ -1712,7 +1781,42 @@ export namespace ClassType {
             return true;
         }
 
-        for (const baseClass of subclassType.shared.baseClasses) {
+        const baseClasses = subclassType.shared.baseClasses;
+        if (baseClasses.length === 0) {
+            return false;
+        }
+
+        // Fast negative filter using the precomputed deduplicated MRO to avoid
+        // repeated diamond DFS over baseClasses when subclassType does not derive
+        // from parentClassType.
+        const mro = subclassType.shared.mro;
+        if (
+            mro.length > 1 &&
+            !isBuiltIn(parentClassType, 'object') &&
+            !isBuiltIn(parentClassType, 'type') &&
+            !isBuiltIn(parentClassType, 'property') &&
+            !isBuiltIn(parentClassType, 'Generic')
+        ) {
+            const parentShared = parentClassType.shared;
+            const parentFullName = parentShared.fullName;
+            let mayMatch = false;
+            for (let i = 1; i < mro.length; i++) {
+                const mroClass = mro[i];
+                if (!isClass(mroClass)) {
+                    mayMatch = true;
+                    break;
+                }
+                if (mroClass.shared === parentShared || mroClass.shared.fullName === parentFullName) {
+                    mayMatch = true;
+                    break;
+                }
+            }
+            if (!mayMatch) {
+                return false;
+            }
+        }
+
+        for (const baseClass of baseClasses) {
             if (isInstantiableClass(baseClass)) {
                 if (isDerivedFrom(baseClass, parentClassType, inheritanceChain)) {
                     if (inheritanceChain) {
@@ -2499,8 +2603,18 @@ export namespace FunctionType {
         }
 
         if (name !== undefined) {
-            const functionArray = Array.isArray(name) ? name : [name];
-            return functionArray.some((name) => name === type.shared.name || name === type.shared.fullName);
+            const sharedName = type.shared.name;
+            const sharedFullName = type.shared.fullName;
+            if (typeof name === 'string') {
+                return name === sharedName || name === sharedFullName;
+            }
+            for (let i = 0; i < name.length; i++) {
+                const n = name[i];
+                if (n === sharedName || n === sharedFullName) {
+                    return true;
+                }
+            }
+            return false;
         }
 
         return true;
@@ -2537,10 +2651,28 @@ export namespace FunctionType {
     }
 
     export function addParam(type: FunctionType, param: FunctionParam) {
-        type.shared.parameters.push(param);
+        const params = type.shared.parameters;
+        if (params.length === 0) {
+            type.shared.parameters = [param];
+        } else if (params.length === 1) {
+            type.shared.parameters = [params[0], param];
+        } else if (params.length === 2) {
+            type.shared.parameters = [params[0], params[1], param];
+        } else {
+            params.push(param);
+        }
 
         if (type.priv.specializedTypes) {
-            type.priv.specializedTypes.parameterTypes.push(param._type);
+            const paramTypes = type.priv.specializedTypes.parameterTypes;
+            if (paramTypes.length === 0) {
+                type.priv.specializedTypes.parameterTypes = [param._type];
+            } else if (paramTypes.length === 1) {
+                type.priv.specializedTypes.parameterTypes = [paramTypes[0], param._type];
+            } else if (paramTypes.length === 2) {
+                type.priv.specializedTypes.parameterTypes = [paramTypes[0], paramTypes[1], param._type];
+            } else {
+                paramTypes.push(param._type);
+            }
         }
     }
 
@@ -2675,15 +2807,6 @@ export interface AnyType extends TypeBase<TypeCategory.Any> {
 }
 
 export namespace AnyType {
-    const _anyInstanceSpecialForm: AnyType = {
-        category: TypeCategory.Any,
-        flags: TypeFlags.Instance | TypeFlags.Instantiable,
-        props: undefined,
-        cached: undefined,
-        shared: undefined,
-        priv: { isEllipsis: false },
-    };
-
     const _anyInstance: AnyType = {
         category: TypeCategory.Any,
         flags: TypeFlags.Instance | TypeFlags.Instantiable,
@@ -2706,8 +2829,15 @@ export namespace AnyType {
         return isEllipsis ? _ellipsisInstance : _anyInstance;
     }
 
-    export function createSpecialForm() {
-        return _anyInstanceSpecialForm;
+    export function createSpecialForm(): AnyType {
+        return {
+            category: TypeCategory.Any,
+            flags: TypeFlags.Instance | TypeFlags.Instantiable,
+            props: undefined,
+            cached: undefined,
+            shared: undefined,
+            priv: { isEllipsis: false },
+        };
     }
 }
 
@@ -2897,7 +3027,16 @@ export namespace UnionType {
         }
 
         unionType.flags &= newType.flags;
-        unionType.priv.subtypes.push(newType);
+        const subtypes = unionType.priv.subtypes;
+        if (subtypes.length === 0) {
+            unionType.priv.subtypes = [newType];
+        } else if (subtypes.length === 1) {
+            unionType.priv.subtypes = [subtypes[0], newType];
+        } else if (subtypes.length === 2) {
+            unionType.priv.subtypes = [subtypes[0], subtypes[1], newType];
+        } else {
+            subtypes.push(newType);
+        }
 
         if (isTypeVar(newType) && newType.shared.recursiveAlias?.name) {
             // Note that at least one recursive type alias was included in
@@ -2912,7 +3051,7 @@ export namespace UnionType {
     export function containsType(
         unionType: UnionType,
         subtype: Type,
-        options: TypeSameOptions = {},
+        options: TypeSameOptions = defaultTypeSameOptions,
         exclusionSet?: Set<number>,
         recursionCount = 0
     ): boolean {
@@ -3552,7 +3691,12 @@ export function getTypeAliasInfo(type: Type) {
 // Determines whether two types are the same. If ignorePseudoGeneric is true,
 // type arguments for "pseudo-generic" classes (non-generic classes whose init
 // methods are not annotated and are therefore treated as generic) are ignored.
-export function isTypeSame(type1: Type, type2: Type, options: TypeSameOptions = {}, recursionCount = 0): boolean {
+export function isTypeSame(
+    type1: Type,
+    type2: Type,
+    options: TypeSameOptions = defaultTypeSameOptions,
+    recursionCount = 0
+): boolean {
     if (type1 === type2) {
         return true;
     }
@@ -3583,7 +3727,7 @@ export function isTypeSame(type1: Type, type2: Type, options: TypeSameOptions = 
 
     const recursiveOptions = options.ignoreTypeFlags ? { ...options, ignoreTypeFlags: false } : options;
 
-    if (options.honorTypeForm) {
+    if (options.honorTypeForm && (type1.props !== undefined || type2.props !== undefined)) {
         const typeForm1 = type1.props?.typeForm;
         const typeForm2 = type2.props?.typeForm;
 
@@ -3609,7 +3753,11 @@ export function isTypeSame(type1: Type, type2: Type, options: TypeSameOptions = 
                 return false;
             }
 
-            if (!options.ignoreConditions && !TypeCondition.isSame(type1.props?.condition, type2.props?.condition)) {
+            if (
+                !options.ignoreConditions &&
+                (type1.props?.condition !== undefined || type2.props?.condition !== undefined) &&
+                !TypeCondition.isSame(type1.props?.condition, type2.props?.condition)
+            ) {
                 return false;
             }
 
@@ -3663,7 +3811,10 @@ export function isTypeSame(type1: Type, type2: Type, options: TypeSameOptions = 
                 }
             }
 
-            if (!ClassType.isLiteralValueSame(type1, classType2)) {
+            if (
+                type1.priv.literalValue !== classType2.priv.literalValue &&
+                !ClassType.isLiteralValueSame(type1, classType2)
+            ) {
                 return false;
             }
 
@@ -3690,6 +3841,7 @@ export function isTypeSame(type1: Type, type2: Type, options: TypeSameOptions = 
 
             if (
                 !options.ignoreTypedDictNarrowEntries &&
+                type1.priv.typedDictNarrowedEntries !== classType2.priv.typedDictNarrowedEntries &&
                 !ClassType.isTypedDictNarrowedEntriesSame(type1, classType2, recursiveOptions, recursionCount)
             ) {
                 return false;
@@ -4255,6 +4407,19 @@ export function combineTypes(subtypes: Type[], options?: CombineTypesOptions): T
     return retainInferredTupleLiterals(_combineTypes(subtypes, options), baseType);
 }
 
+// Test-only override to compare indexed vs unindexed union combination.
+let useNominalUnionIndex = true;
+
+export function withNominalUnionIndex<T>(callback: () => T, enabled = true): T {
+    const previous = useNominalUnionIndex;
+    useNominalUnionIndex = enabled;
+    try {
+        return callback();
+    } finally {
+        useNominalUnionIndex = previous;
+    }
+}
+
 function _combineTypes(subtypes: Type[], options?: CombineTypesOptions): Type {
     let neverTypes: NeverType[];
 
@@ -4343,17 +4508,159 @@ function _combineTypes(subtypes: Type[], options?: CombineTypesOptions): Type {
         newUnionType.priv.typeAliasSources = typeAliasSources;
     }
 
-    let hitMaxSubtypeCount = false;
+    const first = expandedTypes[0];
+    // Specialized TypedDicts use exact deduplication rather than presence-subset merging.
+    const typedDictPresenceIndex =
+        expandedTypes.length >= 32 &&
+        isClassInstance(first) &&
+        ClassType.isTypedDictClass(first) &&
+        !ClassType.isBuiltIn(first) &&
+        !ClassType.isPseudoGenericClass(first) &&
+        expandedTypes.every(
+            (type) =>
+                isClassInstance(type) &&
+                type.shared === first.shared &&
+                type.priv.typeArgs !== undefined &&
+                type.priv.literalValue === undefined &&
+                !type.priv.isEmptyContainer &&
+                !type.priv.isExactStringFlow &&
+                !type.props?.inferredTupleLiteral
+        ) &&
+        expandedTypes.some((type) => isClassInstance(type) && !!type.priv.typedDictNarrowedEntries?.size)
+            ? new Map<string, ClassType[]>()
+            : undefined;
 
-    expandedTypes.forEach((subtype, index) => {
-        if (index === 0) {
-            UnionType.addType(newUnionType, subtype as UnionableType);
-        } else {
-            if (options?.maxSubtypeCount === undefined || newUnionType.priv.subtypes.length < options.maxSubtypeCount) {
-                _addTypeIfUnique(newUnionType, subtype as UnionableType, !options?.skipElideRedundantLiterals);
+    const elideRedundantLiterals = !options?.skipElideRedundantLiterals;
+
+    // When enabled for wide unions, partition existing subtype indices by
+    // class fullName (all classes), built-in classes (with tuple bucketing),
+    // and non-classes. _addTypeIfUnique skips distinct non-builtin class pairs
+    // and never merges across different TypeCategory values, so each candidate
+    // set is exact.
+    if (!typedDictPresenceIndex && useNominalUnionIndex && expandedTypes.length >= 48) {
+        const classByName = new Map<string, number | number[]>();
+        const nonBuiltInClassNames = new Set<string>();
+        const builtInClassIndices: number[] = [];
+        const nonClassIndices: number[] = [];
+        const tupleByKey = new Map<string, number | number[]>();
+        const emptyIndices: readonly number[] = [];
+        let canUseTupleBucket = true;
+
+        const recordSubtype = (subtype: Type, position: number) => {
+            if (isClass(subtype)) {
+                const name = subtype.shared.fullName;
+                const existing = classByName.get(name);
+                if (existing === undefined) {
+                    classByName.set(name, position);
+                } else if (typeof existing === 'number') {
+                    classByName.set(name, [existing, position]);
+                } else {
+                    existing.push(position);
+                }
+
+                if (ClassType.isBuiltIn(subtype)) {
+                    builtInClassIndices.push(position);
+                    if (ClassType.isBuiltIn(subtype, 'tuple')) {
+                        if (subtype.priv.tupleTypeArgs && !subtype.priv.isEmptyContainer && !subtype.props?.typeForm) {
+                            const key = _getTupleBucketKey(subtype);
+                            const existingTuple = tupleByKey.get(key);
+                            if (existingTuple === undefined) {
+                                tupleByKey.set(key, position);
+                            } else if (typeof existingTuple === 'number') {
+                                tupleByKey.set(key, [existingTuple, position]);
+                            } else {
+                                existingTuple.push(position);
+                            }
+                        } else {
+                            canUseTupleBucket = false;
+                        }
+                    }
+                } else {
+                    nonBuiltInClassNames.add(name);
+                    if (name === 'builtins.tuple') {
+                        canUseTupleBucket = false;
+                    }
+                }
+            } else {
+                nonClassIndices.push(position);
+            }
+        };
+
+        let hitMaxSubtypeCount = false;
+
+        for (let index = 0; index < expandedTypes.length; index++) {
+            const subtype = expandedTypes[index];
+            const oldLength = newUnionType.priv.subtypes.length;
+            if (index === 0) {
+                UnionType.addType(newUnionType, subtype as UnionableType);
+            } else if (options?.maxSubtypeCount === undefined || oldLength < options.maxSubtypeCount) {
+                let candidates: number | readonly number[] | undefined;
+                if (isClass(subtype)) {
+                    if (ClassType.isBuiltIn(subtype)) {
+                        if (
+                            canUseTupleBucket &&
+                            ClassType.isBuiltIn(subtype, 'tuple') &&
+                            subtype.priv.tupleTypeArgs &&
+                            !subtype.priv.isEmptyContainer &&
+                            !subtype.props?.typeForm &&
+                            !nonBuiltInClassNames.has(subtype.shared.fullName)
+                        ) {
+                            candidates = tupleByKey.get(_getTupleBucketKey(subtype)) ?? emptyIndices;
+                        } else {
+                            candidates = nonBuiltInClassNames.has(subtype.shared.fullName)
+                                ? undefined
+                                : builtInClassIndices;
+                        }
+                    } else {
+                        candidates = classByName.get(subtype.shared.fullName) ?? emptyIndices;
+                    }
+                } else {
+                    candidates = nonClassIndices;
+                }
+
+                _addTypeIfUnique(
+                    newUnionType,
+                    subtype as UnionableType,
+                    !options?.skipElideRedundantLiterals,
+                    candidates
+                );
             } else {
                 hitMaxSubtypeCount = true;
             }
+
+            if (newUnionType.priv.subtypes.length > oldLength) {
+                recordSubtype(subtype, oldLength);
+            }
+        }
+
+        if (hitMaxSubtypeCount) {
+            return AnyType.create();
+        }
+
+        if (newUnionType.priv.subtypes.length === 1) {
+            return newUnionType.priv.subtypes[0];
+        }
+
+        return newUnionType;
+    }
+
+    let hitMaxSubtypeCount = false;
+
+    expandedTypes.forEach((subtype, index) => {
+        if (
+            index === 0 ||
+            options?.maxSubtypeCount === undefined ||
+            newUnionType.priv.subtypes.length < options.maxSubtypeCount
+        ) {
+            if (typedDictPresenceIndex && isClassInstance(subtype)) {
+                _addSpecializedTypedDictIfUnique(newUnionType, subtype, typedDictPresenceIndex, elideRedundantLiterals);
+            } else if (index === 0) {
+                UnionType.addType(newUnionType, subtype as UnionableType);
+            } else {
+                _addTypeIfUnique(newUnionType, subtype as UnionableType, elideRedundantLiterals);
+            }
+        } else {
+            hitMaxSubtypeCount = true;
         }
     });
 
@@ -4367,6 +4674,66 @@ function _combineTypes(subtypes: Type[], options?: CombineTypesOptions): Type {
     }
 
     return newUnionType;
+}
+
+function _addSpecializedTypedDictIfUnique(
+    unionType: UnionType,
+    subtype: ClassType,
+    presenceIndex: Map<string, ClassType[]>,
+    elideRedundantLiterals: boolean
+) {
+    const entries = subtype.priv.typedDictNarrowedEntries;
+    // Equal variants have identical key-presence facts regardless of insertion order.
+    const key = entries
+        ? JSON.stringify([...entries.keys()].sort().map((name) => [name, entries.get(name)!.isProvided]))
+        : '';
+    const candidates = presenceIndex.get(key);
+    if (candidates) {
+        // The general elision check ignores type forms even for non-literals.
+        if (
+            candidates.some(
+                (candidate) =>
+                    isTypeSame(candidate, subtype, { honorTypeForm: true }) ||
+                    (elideRedundantLiterals && isSameWithoutLiteralValue(candidate, subtype))
+            )
+        ) {
+            return;
+        }
+        candidates.push(subtype);
+    } else {
+        presenceIndex.set(key, [subtype]);
+    }
+
+    UnionType.addType(unionType, subtype);
+}
+
+function _getTupleBucketKey(type: ClassType): string {
+    const tupleArgs = type.priv.tupleTypeArgs!;
+    let key = `${type.flags & TypeFlags.TypeCompatibilityMask}|${tupleArgs.length}`;
+    for (let i = 0; i < tupleArgs.length; i++) {
+        const arg = tupleArgs[i];
+        const argType = arg.type;
+        key += `|${arg.isUnbounded ? 1 : 0}:${argType.category}`;
+        if (isClass(argType)) {
+            const lv = argType.priv.literalValue;
+            if (lv === undefined) {
+                key += ':u';
+            } else if (typeof lv === 'string') {
+                key += `:s${lv.length}:${lv}`;
+            } else if (typeof lv === 'number') {
+                key += `:n:${lv}`;
+            } else if (typeof lv === 'boolean') {
+                key += `:b:${lv}`;
+            } else if (typeof lv === 'bigint') {
+                key += `:g:${lv}`;
+            } else if (lv instanceof EnumLiteral) {
+                key += `:e:${lv.getName()}`;
+            } else {
+                key += `:t:${lv.classFullName}`;
+            }
+        }
+    }
+    return key;
 }
 
 // Determines whether the dest type is the same as the source type with
@@ -4393,7 +4760,12 @@ export function isSameWithoutLiteralValue(destType: Type, srcType: Type): boolea
     return false;
 }
 
-function _addTypeIfUnique(unionType: UnionType, typeToAdd: UnionableType, elideRedundantLiterals: boolean) {
+function _addTypeIfUnique(
+    unionType: UnionType,
+    typeToAdd: UnionableType,
+    elideRedundantLiterals: boolean,
+    candidateIndices?: number | readonly number[]
+) {
     // Handle the addition of a string literal in a special manner to
     // avoid n^2 behavior in unions that contain hundreds of string
     // literal types. Skip this for constrained types.
@@ -4439,7 +4811,19 @@ function _addTypeIfUnique(unionType: UnionType, typeToAdd: UnionableType, elideR
 
     const isPseudoGeneric = isClass(typeToAdd) && ClassType.isPseudoGenericClass(typeToAdd);
 
-    for (let i = 0; i < unionType.priv.subtypes.length; i++) {
+    const candidateCount =
+        candidateIndices === undefined
+            ? unionType.priv.subtypes.length
+            : typeof candidateIndices === 'number'
+            ? 1
+            : candidateIndices.length;
+    for (let candidate = 0; candidate < candidateCount; candidate++) {
+        const i =
+            candidateIndices === undefined
+                ? candidate
+                : typeof candidateIndices === 'number'
+                ? candidateIndices
+                : candidateIndices[candidate];
         const type = unionType.priv.subtypes[i];
 
         // Distinct nominal classes cannot merge. Built-ins can match through aliases when combining bool literals.
@@ -4487,10 +4871,15 @@ function _addTypeIfUnique(unionType: UnionType, typeToAdd: UnionableType, elideR
         if (isClassInstance(type) && isClassInstance(typeToAdd)) {
             // If the typeToAdd is a literal value and there's already
             // a non-literal type that matches, don't add the literal value.
-            if (elideRedundantLiterals && isSameWithoutLiteralValue(type, typeToAdd)) {
-                if (type.priv.literalValue === undefined) {
-                    return;
-                }
+            if (
+                elideRedundantLiterals &&
+                type.priv.literalValue === undefined &&
+                (typeToAdd.priv.literalValue !== undefined ||
+                    type.props?.typeForm !== undefined ||
+                    typeToAdd.props?.typeForm !== undefined) &&
+                isSameWithoutLiteralValue(type, typeToAdd)
+            ) {
+                return;
             }
 
             // If we're adding Literal[False] or Literal[True] to its

@@ -154,9 +154,12 @@ export function createTypeVarHandling(context: Context) {
         }
 
         const newFunction = FunctionType.clone(functionType);
-        newFunction.shared.parameters.splice(kwargsIndex);
+        newFunction.shared.parameters = newFunction.shared.parameters.slice(0, kwargsIndex);
         if (newFunction.priv.specializedTypes) {
-            newFunction.priv.specializedTypes.parameterTypes.splice(kwargsIndex);
+            newFunction.priv.specializedTypes.parameterTypes = newFunction.priv.specializedTypes.parameterTypes.slice(
+                0,
+                kwargsIndex
+            );
         }
 
         const kwSeparatorIndex = functionType.shared.parameters.findIndex(
@@ -257,6 +260,10 @@ export function createTypeVarHandling(context: Context) {
         makeParamSpecsConcrete = false,
         conditionFilter?: TypeCondition[]
     ): Type {
+        if (!isUnion(type) && !isTypeVar(type) && !(makeParamSpecsConcrete && isFunction(type))) {
+            return type;
+        }
+
         type = transformPossibleRecursiveTypeAlias(type);
 
         return mapSubtypes(type, (subtype) => {
