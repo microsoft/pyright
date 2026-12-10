@@ -1263,6 +1263,26 @@ export function createExpressionEvaluation(context: Context) {
                 const tupleType = getSpecializedTupleType(baseType);
 
                 if (tupleType && tupleType.priv.tupleTypeArgs) {
+                    const tupleTypeArgs = tupleType.priv.tupleTypeArgs;
+
+                    if (indexValue < 0) {
+                        const unboundedIndex = tupleTypeArgs.findIndex((arg) => arg.isUnbounded);
+
+                        if (unboundedIndex >= 0) {
+                            const fixedSuffixLength = tupleTypeArgs.length - unboundedIndex - 1;
+                            const distanceIntoUnbounded = -indexValue - fixedSuffixLength;
+
+                            if (distanceIntoUnbounded > 0) {
+                                const prefixStart = Math.max(0, unboundedIndex - distanceIntoUnbounded);
+                                const possibleTypes = tupleTypeArgs
+                                    .slice(prefixStart, unboundedIndex)
+                                    .map((arg) => arg.type);
+
+                                possibleTypes.push(tupleTypeArgs[unboundedIndex].type);
+                                return { type: combineTypes(possibleTypes) };
+                            }
+                        }
+                    }
                     if (isTupleIndexUnambiguous(tupleType, indexValue)) {
                         if (indexValue >= 0 && indexValue < tupleType.priv.tupleTypeArgs.length) {
                             return { type: tupleType.priv.tupleTypeArgs[indexValue].type };
