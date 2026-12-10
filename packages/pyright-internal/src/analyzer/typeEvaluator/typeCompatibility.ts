@@ -16,6 +16,7 @@ import { getIntFlagReturnTypeForCallable } from '../enums';
 import { getParamListDetails, ParamKind, ParamListDetails, VirtualParamDetails } from '../parameterUtils';
 import { assignClassToProtocol } from '../protocols';
 import { assignTupleTypeArgs, makeTupleObject } from '../tuples';
+import { matchExactUnionSubtypes, minIndexedUnionWidth } from '../unionExactMatch';
 import { assignTypedDictToTypedDict, getTypedDictDictEquivalent, getTypedDictMappingEquivalent } from '../typedDicts';
 import {
     AssignTypeFlags,
@@ -78,6 +79,19 @@ import {
     specializeForBaseClass,
     specializeWithDefaultTypeArgs,
 } from '../typeUtils';
+
+// Test-only override to compare indexed vs unindexed exact union matching.
+let useExactUnionIndex = true;
+
+export function withExactUnionIndex<T>(callback: () => T, enabled = true): T {
+    const previous = useExactUnionIndex;
+    useExactUnionIndex = enabled;
+    try {
+        return callback();
+    } finally {
+        useExactUnionIndex = previous;
+    }
+}
 
 interface Context {
     readonly assignNamedParam: (
@@ -572,22 +586,33 @@ export function createTypeCompatibility(context: Context) {
 
             // First attempt to match all of the non-generic types in the dest
             // to non-generic types in the source.
-            sortTypes(destType.priv.subtypes).forEach((destSubtype) => {
-                if (requiresSpecialization(destSubtype)) {
-                    remainingDestSubtypes.push(destSubtype);
-                } else {
-                    const srcTypeIndex = remainingSrcSubtypes.findIndex((srcSubtype) =>
-                        isTypeSame(srcSubtype, destSubtype, {}, recursionCount)
-                    );
-
-                    if (srcTypeIndex >= 0) {
-                        remainingSrcSubtypes.splice(srcTypeIndex, 1);
-                        matchedSomeSubtypes = true;
-                    } else {
+            const sortedDestSubtypes = sortTypes(destType.priv.subtypes);
+            if (
+                useExactUnionIndex &&
+                remainingSrcSubtypes.length >= minIndexedUnionWidth &&
+                sortedDestSubtypes.length >= minIndexedUnionWidth
+            ) {
+                const result = matchExactUnionSubtypes(remainingSrcSubtypes, sortedDestSubtypes, recursionCount, true);
+                matchedSomeSubtypes = result.matched;
+                appendArray(remainingDestSubtypes, result.remainingDest);
+            } else {
+                sortedDestSubtypes.forEach((destSubtype) => {
+                    if (requiresSpecialization(destSubtype)) {
                         remainingDestSubtypes.push(destSubtype);
+                    } else {
+                        const srcTypeIndex = remainingSrcSubtypes.findIndex((srcSubtype) =>
+                            isTypeSame(srcSubtype, destSubtype, {}, recursionCount)
+                        );
+
+                        if (srcTypeIndex >= 0) {
+                            remainingSrcSubtypes.splice(srcTypeIndex, 1);
+                            matchedSomeSubtypes = true;
+                        } else {
+                            remainingDestSubtypes.push(destSubtype);
+                        }
                     }
-                }
-            });
+                });
+            }
 
             // For all remaining source subtypes, attempt to find a dest subtype
             // whose primary type matches.
