@@ -20,6 +20,7 @@ import { ConstraintSolution } from './constraintSolution';
 import { addConstraintsForExpectedType } from './constraintSolver';
 import { ConstraintTracker } from './constraintTracker';
 import { applyConstructorTransform, hasConstructorTransform } from './constructorTransform';
+import { getEnclosingFunction } from './parseTreeUtils';
 import { Arg, AssignTypeFlags, CallResult, TypeEvaluator, TypeResult } from './typeEvaluatorTypes';
 import {
     ClassType,
@@ -263,8 +264,13 @@ function validateNewAndInitMethods(
     // a complete result.
     let reportedNewMethodErrors = false;
 
+    const enclosingFunc = newMethodTypeResult ? getEnclosingFunction(errorNode) : undefined;
+    const isInUnannotatedFunction =
+        !!enclosingFunc && !enclosingFunc.d.returnAnnotation && !enclosingFunc.d.funcAnnotationComment;
+
     const hasCustomInit =
         !!newMethodTypeResult &&
+        !isInUnannotatedFunction &&
         !!lookUpClassMember(
             type,
             '__init__',
@@ -274,15 +280,27 @@ function validateNewAndInitMethods(
     // If __new__ is a trivial placeholder `(cls, *args: Any/Unknown/object, **kwargs: ...) -> Self`
     // and the class defines its own __init__, validating __new__ cannot reject any arguments
     // and its return type is discarded below in favor of __init__.
+    // Skip this optimization inside functions without a declared return type, where
+    // speculative argument evaluation isolates recursive return-type inference from typeCache.
     const skipDefaultNew =
-        !!newMethodTypeResult && hasCustomInit && isTrivialDefaultNewMethod(newMethodTypeResult.type);
+        !!newMethodTypeResult &&
+        !isInUnannotatedFunction &&
+        hasCustomInit &&
+        isTrivialDefaultNewMethod(newMethodTypeResult.type);
 
     // If the class does not override object.__init__ and __new__ cannot return a
     // strict subclass of `type`, __init__ will never be evaluated, so we can
     // validate __new__ non-speculatively in a single pass instead of evaluating
     // all argument expressions twice.
+    // Keep the speculative pass when already in speculative mode (to preserve
+    // dependentType tracking and avoid saving zero passes) or inside a function
+    // without a declared return type (to isolate recursive return-type inference).
     const canSkipSpeculativeNew =
-        !!newMethodTypeResult && !hasCustomInit && !canNewMethodReturnStrictSubclass(newMethodTypeResult.type, type);
+        !!newMethodTypeResult &&
+        !isInUnannotatedFunction &&
+        !evaluator.isSpeculativeModeInUse(errorNode) &&
+        !hasCustomInit &&
+        !canNewMethodReturnStrictSubclass(newMethodTypeResult.type, type);
 
     // Validate __new__ if it is present.
     if (newMethodTypeResult && !skipDefaultNew) {
