@@ -1477,23 +1477,71 @@ export function isUnboundedTupleClass(type: ClassType) {
 
 // Indicates whether the specified index is within range and its type is unambiguous
 // in that it doesn't involve any element ranges that are of indeterminate length.
-export function isTupleIndexUnambiguous(type: ClassType, index: number) {
-    if (!type.priv.tupleTypeArgs) {
-        return false;
-    }
-
-    const unboundedIndex = type.priv.tupleTypeArgs.findIndex(
+export function isTupleIndexUnambiguous(tupleTypeArgs: TupleTypeArg[], index: number) {
+    const unboundedIndex = tupleTypeArgs.findIndex(
         (t) => t.isUnbounded || isUnpackedTypeVarTuple(t.type) || isUnpackedTypeVar(t.type)
     );
 
     if (index < 0) {
         const lowerIndexLimit = unboundedIndex < 0 ? 0 : unboundedIndex;
-        index += type.priv.tupleTypeArgs.length;
+        index += tupleTypeArgs.length;
         return index >= lowerIndexLimit;
     }
 
-    const upperIndexLimit = unboundedIndex < 0 ? type.priv.tupleTypeArgs.length : unboundedIndex;
+    const upperIndexLimit = unboundedIndex < 0 ? tupleTypeArgs.length : unboundedIndex;
     return index < upperIndexLimit;
+}
+
+// Unpacks a tuple with an unbounded entry into itemCount items, where the item
+// at unpackIndex uses the iterable unpacking operator. Returns the type each
+// item receives from the tuple's entries, or undefined if the tuple has no
+// unbounded entry.
+export function getUnboundedTupleUnpackItemTypes(
+    tupleTypeArgs: TupleTypeArg[],
+    itemCount: number,
+    unpackIndex: number
+): Type[] | undefined {
+    const unboundedIndex = tupleTypeArgs.findIndex((t) => t.isUnbounded);
+    if (unboundedIndex < 0) {
+        return undefined;
+    }
+
+    // The unbounded entry holds at least the elements the items need beyond the
+    // other entries, and any number more. So an item that receives an element
+    // of the unbounded entry can also receive an entry on its far side.
+    const minUnboundedCount = Math.max(0, itemCount - tupleTypeArgs.length);
+    const combineTupleTypeArgs = (start: number, end: number) =>
+        combineTypes(tupleTypeArgs.slice(Math.max(0, start), end).map((t) => t.type));
+    const itemTypes: Type[] = [];
+
+    for (let itemIndex = 0; itemIndex < itemCount; itemIndex++) {
+        if (itemIndex < unpackIndex) {
+            if (itemIndex < unboundedIndex) {
+                itemTypes.push(tupleTypeArgs[itemIndex].type);
+            } else {
+                const reachCount = Math.max(0, itemIndex - unboundedIndex - minUnboundedCount + 1);
+                itemTypes.push(combineTupleTypeArgs(unboundedIndex, unboundedIndex + reachCount + 1));
+            }
+        } else if (itemIndex === unpackIndex) {
+            const afterUnpackCount = itemCount - unpackIndex - 1;
+            itemTypes.push(
+                combineTupleTypeArgs(
+                    Math.min(unpackIndex, unboundedIndex),
+                    Math.max(unboundedIndex + 1, tupleTypeArgs.length - afterUnpackCount)
+                )
+            );
+        } else {
+            const tupleIndex = tupleTypeArgs.length - (itemCount - itemIndex);
+            if (tupleIndex > unboundedIndex) {
+                itemTypes.push(tupleTypeArgs[tupleIndex].type);
+            } else {
+                const reachCount = Math.max(0, unboundedIndex - tupleIndex - minUnboundedCount + 1);
+                itemTypes.push(combineTupleTypeArgs(unboundedIndex - reachCount, unboundedIndex + 1));
+            }
+        }
+    }
+
+    return itemTypes;
 }
 
 // Partially specializes a type within the context of a specified
@@ -2857,6 +2905,29 @@ export function combineTupleTypeArgs(typeArgs: TupleTypeArg[]): Type {
     return combineTypes(typesToCombine);
 }
 
+// Replaces each unpacked TypeVar whose upper bound is a tuple with the
+// entries of that bound.
+export function expandUnpackedTypeVarsInTupleArgs(typeArgs: TupleTypeArg[]): TupleTypeArg[] {
+    const expandedTypeArgs: TupleTypeArg[] = [];
+
+    typeArgs.forEach((t) => {
+        if (
+            isUnpackedTypeVar(t.type) &&
+            t.type.shared.boundType &&
+            isClassInstance(t.type.shared.boundType) &&
+            isTupleClass(t.type.shared.boundType) &&
+            t.type.shared.boundType.priv.tupleTypeArgs
+        ) {
+            expandedTypeArgs.push(...t.type.shared.boundType.priv.tupleTypeArgs);
+            return;
+        }
+
+        expandedTypeArgs.push(t);
+    });
+
+    return expandedTypeArgs;
+}
+
 // Tuples require special handling for specialization. This method computes
 // the "effective" type argument, which is a union of the variadic type
 // arguments.
@@ -2887,6 +2958,24 @@ function _expandUnpackedTypeVarTupleUnion(type: Type) {
     }
 
     return type;
+}
+
+function _getUnionTupleTypeArgs(type: Type): TupleTypeArg[][] | undefined {
+    if (!isUnion(type)) {
+        return undefined;
+    }
+
+    const tupleTypeArgs: TupleTypeArg[][] = [];
+
+    for (const subtype of type.priv.subtypes) {
+        if (!isClassInstance(subtype) || !isTupleClass(subtype) || !subtype.priv.tupleTypeArgs) {
+            return undefined;
+        }
+
+        tupleTypeArgs.push(subtype.priv.tupleTypeArgs);
+    }
+
+    return tupleTypeArgs;
 }
 
 // If this is an unpacked type, returns the type as no longer unpacked.
@@ -3986,6 +4075,10 @@ export class TypeVarTransformer {
             if (classType.priv.tupleTypeArgs) {
                 newTupleTypeArgs = [];
 
+                // When the type assigned to an unpacked TypeVar is a union of
+                // tuples, expand the tuple into a union of tuples.
+                let unionEntry: { index: number; tupleTypeArgs: TupleTypeArg[][] } | undefined;
+
                 classType.priv.tupleTypeArgs.forEach((oldTypeArgType) => {
                     const newTypeArgType = this.apply(oldTypeArgType.type, recursionCount);
 
@@ -3993,7 +4086,14 @@ export class TypeVarTransformer {
                         specializationNeeded = true;
                     }
 
-                    if (
+                    const unionTupleTypeArgs = isUnpackedTypeVar(oldTypeArgType.type)
+                        ? _getUnionTupleTypeArgs(newTypeArgType)
+                        : undefined;
+
+                    if (unionTupleTypeArgs) {
+                        unionEntry = { index: newTupleTypeArgs!.length, tupleTypeArgs: unionTupleTypeArgs };
+                        newTupleTypeArgs!.push({ type: newTypeArgType, isUnbounded: false });
+                    } else if (
                         isUnpackedTypeVarTuple(oldTypeArgType.type) &&
                         isClassInstance(newTypeArgType) &&
                         isTupleClass(newTypeArgType) &&
@@ -4020,6 +4120,28 @@ export class TypeVarTransformer {
                         }
                     }
                 });
+
+                if (unionEntry) {
+                    const { index, tupleTypeArgs } = unionEntry;
+
+                    return combineTypes(
+                        tupleTypeArgs.map((entries) => {
+                            const expandedTupleTypeArgs = [
+                                ...newTupleTypeArgs!.slice(0, index),
+                                ...entries,
+                                ...newTupleTypeArgs!.slice(index + 1),
+                            ];
+
+                            return ClassType.specialize(
+                                classType,
+                                [combineTupleTypeArgs(expandedTupleTypeArgs)],
+                                isTypeArgExplicit,
+                                /* includeSubclasses */ undefined,
+                                expandedTupleTypeArgs
+                            );
+                        })
+                    );
+                }
             } else if (typeParams.length > 0) {
                 newTupleTypeArgs = this.transformTupleTypeVar(typeParams[0], recursionCount);
                 if (newTupleTypeArgs) {

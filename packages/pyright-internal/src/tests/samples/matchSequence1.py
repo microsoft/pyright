@@ -709,3 +709,27 @@ def test_unpacked_variadic_regression(
             reveal_type(y, expected_text="str")
             reveal_type(z, expected_text="int")
 
+
+def test_unbounded_entry_star_pattern(
+    subj1: tuple[Unpack[tuple[str, ...]], int],
+    subj2: tuple[int, Unpack[tuple[str, ...]], bytes],
+):
+    match subj1:
+        case [first, *rest]:
+            reveal_type(first, expected_text="str | int")
+            reveal_type(rest, expected_text="list[str | int]")
+
+    match subj2:
+        case [a, *rest, b, c]:
+            reveal_type(a, expected_text="int")
+            reveal_type(rest, expected_text="list[str]")
+            reveal_type(b, expected_text="str")
+            reveal_type(c, expected_text="bytes")
+
+    match subj2:
+        case [a, b, c, *rest]:
+            reveal_type(a, expected_text="int")
+            reveal_type(b, expected_text="str")
+            reveal_type(c, expected_text="str | bytes")
+            reveal_type(rest, expected_text="list[str | bytes]")
+
