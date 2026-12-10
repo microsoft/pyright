@@ -189,7 +189,7 @@ export function compareDiagnostics(d1: Diagnostic, d2: Diagnostic) {
 // Helps to build additional information that can be appended to a diagnostic
 // message. It supports hierarchical information and flexible formatting.
 export class DiagnosticAddendum {
-    private _messages: string[] = [];
+    private _messages: (string | (() => string))[] = [];
     private _childAddenda: DiagnosticAddendum[] = [];
 
     // The nest level is accurate only for the common case where all
@@ -202,7 +202,7 @@ export class DiagnosticAddendum {
     // diagnostic.
     private _range: TextRange | undefined;
 
-    addMessage(message: string) {
+    addMessage(message: string | (() => string)) {
         this._messages.push(message);
     }
 
@@ -252,8 +252,8 @@ export class DiagnosticAddendum {
         return this._childAddenda;
     }
 
-    getMessages() {
-        return this._messages;
+    getMessages(): string[] {
+        return this._resolveMessages();
     }
 
     getNestLevel() {
@@ -335,6 +335,18 @@ export class DiagnosticAddendum {
         // Prepend indentation for readability. Skip if there are no
         // messages at this level.
         const extraSpace = this._messages.length > 0 ? '  ' : '';
-        return this._messages.concat(childLines).map((line) => extraSpace + line);
+        return this._resolveMessages()
+            .concat(childLines)
+            .map((line) => extraSpace + line);
+    }
+
+    private _resolveMessages(): string[] {
+        for (let i = 0; i < this._messages.length; i++) {
+            const msg = this._messages[i];
+            if (typeof msg === 'function') {
+                this._messages[i] = msg();
+            }
+        }
+        return this._messages as string[];
     }
 }
