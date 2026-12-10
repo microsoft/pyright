@@ -4345,17 +4345,79 @@ function _combineTypes(subtypes: Type[], options?: CombineTypesOptions): Type {
 
     let hitMaxSubtypeCount = false;
 
-    expandedTypes.forEach((subtype, index) => {
-        if (index === 0) {
-            UnionType.addType(newUnionType, subtype as UnionableType);
-        } else {
-            if (options?.maxSubtypeCount === undefined || newUnionType.priv.subtypes.length < options.maxSubtypeCount) {
-                _addTypeIfUnique(newUnionType, subtype as UnionableType, !options?.skipElideRedundantLiterals);
+    if (expandedTypes.length >= 48) {
+        const tupleByKey = new Map<string, number | number[]>();
+        const emptyIndices: readonly number[] = [];
+        let canUseTupleBucket = true;
+
+        const recordTuple = (subtype: Type, position: number) => {
+            if (!isClass(subtype)) {
+                return;
+            }
+            if (ClassType.isBuiltIn(subtype, 'tuple')) {
+                if (subtype.priv.tupleTypeArgs && !subtype.priv.isEmptyContainer && !subtype.props?.typeForm) {
+                    const key = _getTupleBucketKey(subtype);
+                    const existing = tupleByKey.get(key);
+                    if (existing === undefined) {
+                        tupleByKey.set(key, position);
+                    } else if (typeof existing === 'number') {
+                        tupleByKey.set(key, [existing, position]);
+                    } else {
+                        existing.push(position);
+                    }
+                } else {
+                    canUseTupleBucket = false;
+                }
+            } else if (subtype.shared.fullName === 'builtins.tuple') {
+                canUseTupleBucket = false;
+            }
+        };
+
+        for (let index = 0; index < expandedTypes.length; index++) {
+            const subtype = expandedTypes[index] as UnionableType;
+            if (index === 0) {
+                UnionType.addType(newUnionType, subtype);
+                recordTuple(subtype, 0);
+            } else if (
+                options?.maxSubtypeCount === undefined ||
+                newUnionType.priv.subtypes.length < options.maxSubtypeCount
+            ) {
+                const prevLength = newUnionType.priv.subtypes.length;
+                let candidates: number | readonly number[] | undefined;
+                if (
+                    canUseTupleBucket &&
+                    isClass(subtype) &&
+                    ClassType.isBuiltIn(subtype, 'tuple') &&
+                    subtype.priv.tupleTypeArgs &&
+                    !subtype.priv.isEmptyContainer &&
+                    !subtype.props?.typeForm
+                ) {
+                    candidates = tupleByKey.get(_getTupleBucketKey(subtype)) ?? emptyIndices;
+                }
+                _addTypeIfUnique(newUnionType, subtype, !options?.skipElideRedundantLiterals, candidates);
+                if (newUnionType.priv.subtypes.length > prevLength) {
+                    recordTuple(subtype, prevLength);
+                }
             } else {
                 hitMaxSubtypeCount = true;
             }
         }
-    });
+    } else {
+        expandedTypes.forEach((subtype, index) => {
+            if (index === 0) {
+                UnionType.addType(newUnionType, subtype as UnionableType);
+            } else {
+                if (
+                    options?.maxSubtypeCount === undefined ||
+                    newUnionType.priv.subtypes.length < options.maxSubtypeCount
+                ) {
+                    _addTypeIfUnique(newUnionType, subtype as UnionableType, !options?.skipElideRedundantLiterals);
+                } else {
+                    hitMaxSubtypeCount = true;
+                }
+            }
+        });
+    }
 
     if (hitMaxSubtypeCount) {
         return AnyType.create();
@@ -4367,6 +4429,35 @@ function _combineTypes(subtypes: Type[], options?: CombineTypesOptions): Type {
     }
 
     return newUnionType;
+}
+
+function _getTupleBucketKey(type: ClassType): string {
+    const tupleArgs = type.priv.tupleTypeArgs!;
+    let key = `${type.flags & TypeFlags.TypeCompatibilityMask}|${tupleArgs.length}`;
+    for (let i = 0; i < tupleArgs.length; i++) {
+        const arg = tupleArgs[i];
+        const argType = arg.type;
+        key += `|${arg.isUnbounded ? 1 : 0}:${argType.category}`;
+        if (isClass(argType)) {
+            const lv = argType.priv.literalValue;
+            if (lv === undefined) {
+                key += ':u';
+            } else if (typeof lv === 'string') {
+                key += `:s${lv.length}:${lv}`;
+            } else if (typeof lv === 'number') {
+                key += `:n:${lv}`;
+            } else if (typeof lv === 'boolean') {
+                key += `:b:${lv}`;
+            } else if (typeof lv === 'bigint') {
+                key += `:g:${lv}`;
+            } else if (lv instanceof EnumLiteral) {
+                key += `:e:${lv.getName()}`;
+            } else {
+                key += `:t:${lv.classFullName}`;
+            }
+        }
+    }
+    return key;
 }
 
 // Determines whether the dest type is the same as the source type with
@@ -4393,7 +4484,12 @@ export function isSameWithoutLiteralValue(destType: Type, srcType: Type): boolea
     return false;
 }
 
-function _addTypeIfUnique(unionType: UnionType, typeToAdd: UnionableType, elideRedundantLiterals: boolean) {
+function _addTypeIfUnique(
+    unionType: UnionType,
+    typeToAdd: UnionableType,
+    elideRedundantLiterals: boolean,
+    candidateIndices?: number | readonly number[]
+) {
     // Handle the addition of a string literal in a special manner to
     // avoid n^2 behavior in unions that contain hundreds of string
     // literal types. Skip this for constrained types.
@@ -4439,7 +4535,19 @@ function _addTypeIfUnique(unionType: UnionType, typeToAdd: UnionableType, elideR
 
     const isPseudoGeneric = isClass(typeToAdd) && ClassType.isPseudoGenericClass(typeToAdd);
 
-    for (let i = 0; i < unionType.priv.subtypes.length; i++) {
+    const candidateCount =
+        candidateIndices === undefined
+            ? unionType.priv.subtypes.length
+            : typeof candidateIndices === 'number'
+            ? 1
+            : candidateIndices.length;
+    for (let candidate = 0; candidate < candidateCount; candidate++) {
+        const i =
+            candidateIndices === undefined
+                ? candidate
+                : typeof candidateIndices === 'number'
+                ? candidateIndices
+                : candidateIndices[candidate];
         const type = unionType.priv.subtypes[i];
 
         // Distinct nominal classes cannot merge. Built-ins can match through aliases when combining bool literals.
@@ -4487,10 +4595,15 @@ function _addTypeIfUnique(unionType: UnionType, typeToAdd: UnionableType, elideR
         if (isClassInstance(type) && isClassInstance(typeToAdd)) {
             // If the typeToAdd is a literal value and there's already
             // a non-literal type that matches, don't add the literal value.
-            if (elideRedundantLiterals && isSameWithoutLiteralValue(type, typeToAdd)) {
-                if (type.priv.literalValue === undefined) {
-                    return;
-                }
+            if (
+                elideRedundantLiterals &&
+                type.priv.literalValue === undefined &&
+                (typeToAdd.priv.literalValue !== undefined ||
+                    type.props?.typeForm !== undefined ||
+                    typeToAdd.props?.typeForm !== undefined) &&
+                isSameWithoutLiteralValue(type, typeToAdd)
+            ) {
+                return;
             }
 
             // If we're adding Literal[False] or Literal[True] to its
