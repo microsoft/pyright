@@ -576,6 +576,12 @@ function validateInitMethod(
     );
 
     const returnType = mapSubtypes(callResult.specializedInitSelfType ?? type, (selfType) => {
+        // An ambiguous overload match that depends on missing type information
+        // produces an Unknown constructed type.
+        if (isUnknown(selfType) && !type.priv.isTypeArgExplicit) {
+            return selfType;
+        }
+
         const adjustedClassType =
             isClassInstance(selfType) && ClassType.isSameGenericClass(selfType, type)
                 ? ClassType.cloneAsInstantiable(selfType)

@@ -481,7 +481,9 @@ export interface CallResult {
     // Were any errors discovered when evaluating argument types?
     argumentErrors?: boolean;
 
-    // Did one or more arguments evaluated to Any or Unknown?
+    // Did one or more arguments evaluate to Any or Unknown? This reflects only
+    // top-level Any or Unknown argument types. Overload evaluation separately
+    // detects an Unknown nested in an invariant position.
     anyOrUnknownArg?: UnknownType | AnyType;
 
     // Was one or more of the arguments an unpacked iterable or
