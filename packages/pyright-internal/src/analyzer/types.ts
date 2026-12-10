@@ -4533,15 +4533,18 @@ function _combineTypes(subtypes: Type[], options?: CombineTypesOptions): Type {
     const elideRedundantLiterals = !options?.skipElideRedundantLiterals;
 
     // When enabled for wide unions, partition existing subtype indices by
-    // class fullName (all classes), built-in classes, and non-classes.
-    // _addTypeIfUnique skips distinct non-builtin class pairs and never merges
-    // across different TypeCategory values, so each candidate set is exact.
+    // class fullName (all classes), built-in classes (with tuple bucketing),
+    // and non-classes. _addTypeIfUnique skips distinct non-builtin class pairs
+    // and never merges across different TypeCategory values, so each candidate
+    // set is exact.
     if (!typedDictPresenceIndex && useNominalUnionIndex && expandedTypes.length >= 48) {
         const classByName = new Map<string, number | number[]>();
         const nonBuiltInClassNames = new Set<string>();
         const builtInClassIndices: number[] = [];
         const nonClassIndices: number[] = [];
+        const tupleByKey = new Map<string, number | number[]>();
         const emptyIndices: readonly number[] = [];
+        let canUseTupleBucket = true;
 
         const recordSubtype = (subtype: Type, position: number) => {
             if (isClass(subtype)) {
@@ -4557,8 +4560,26 @@ function _combineTypes(subtypes: Type[], options?: CombineTypesOptions): Type {
 
                 if (ClassType.isBuiltIn(subtype)) {
                     builtInClassIndices.push(position);
+                    if (ClassType.isBuiltIn(subtype, 'tuple')) {
+                        if (subtype.priv.tupleTypeArgs && !subtype.priv.isEmptyContainer && !subtype.props?.typeForm) {
+                            const key = _getTupleBucketKey(subtype);
+                            const existingTuple = tupleByKey.get(key);
+                            if (existingTuple === undefined) {
+                                tupleByKey.set(key, position);
+                            } else if (typeof existingTuple === 'number') {
+                                tupleByKey.set(key, [existingTuple, position]);
+                            } else {
+                                existingTuple.push(position);
+                            }
+                        } else {
+                            canUseTupleBucket = false;
+                        }
+                    }
                 } else {
                     nonBuiltInClassNames.add(name);
+                    if (name === 'builtins.tuple') {
+                        canUseTupleBucket = false;
+                    }
                 }
             } else {
                 nonClassIndices.push(position);
@@ -4576,9 +4597,20 @@ function _combineTypes(subtypes: Type[], options?: CombineTypesOptions): Type {
                 let candidates: number | readonly number[] | undefined;
                 if (isClass(subtype)) {
                     if (ClassType.isBuiltIn(subtype)) {
-                        candidates = nonBuiltInClassNames.has(subtype.shared.fullName)
-                            ? undefined
-                            : builtInClassIndices;
+                        if (
+                            canUseTupleBucket &&
+                            ClassType.isBuiltIn(subtype, 'tuple') &&
+                            subtype.priv.tupleTypeArgs &&
+                            !subtype.priv.isEmptyContainer &&
+                            !subtype.props?.typeForm &&
+                            !nonBuiltInClassNames.has(subtype.shared.fullName)
+                        ) {
+                            candidates = tupleByKey.get(_getTupleBucketKey(subtype)) ?? emptyIndices;
+                        } else {
+                            candidates = nonBuiltInClassNames.has(subtype.shared.fullName)
+                                ? undefined
+                                : builtInClassIndices;
+                        }
                     } else {
                         candidates = classByName.get(subtype.shared.fullName) ?? emptyIndices;
                     }
@@ -4673,6 +4705,35 @@ function _addSpecializedTypedDictIfUnique(
     }
 
     UnionType.addType(unionType, subtype);
+}
+
+function _getTupleBucketKey(type: ClassType): string {
+    const tupleArgs = type.priv.tupleTypeArgs!;
+    let key = `${type.flags & TypeFlags.TypeCompatibilityMask}|${tupleArgs.length}`;
+    for (let i = 0; i < tupleArgs.length; i++) {
+        const arg = tupleArgs[i];
+        const argType = arg.type;
+        key += `|${arg.isUnbounded ? 1 : 0}:${argType.category}`;
+        if (isClass(argType)) {
+            const lv = argType.priv.literalValue;
+            if (lv === undefined) {
+                key += ':u';
+            } else if (typeof lv === 'string') {
+                key += `:s${lv.length}:${lv}`;
+            } else if (typeof lv === 'number') {
+                key += `:n:${lv}`;
+            } else if (typeof lv === 'boolean') {
+                key += `:b:${lv}`;
+            } else if (typeof lv === 'bigint') {
+                key += `:g:${lv}`;
+            } else if (lv instanceof EnumLiteral) {
+                key += `:e:${lv.getName()}`;
+            } else {
+                key += `:t:${lv.classFullName}`;
+            }
+        }
+    }
+    return key;
 }
 
 // Determines whether the dest type is the same as the source type with
@@ -4810,10 +4871,15 @@ function _addTypeIfUnique(
         if (isClassInstance(type) && isClassInstance(typeToAdd)) {
             // If the typeToAdd is a literal value and there's already
             // a non-literal type that matches, don't add the literal value.
-            if (elideRedundantLiterals && isSameWithoutLiteralValue(type, typeToAdd)) {
-                if (type.priv.literalValue === undefined) {
-                    return;
-                }
+            if (
+                elideRedundantLiterals &&
+                type.priv.literalValue === undefined &&
+                (typeToAdd.priv.literalValue !== undefined ||
+                    type.props?.typeForm !== undefined ||
+                    typeToAdd.props?.typeForm !== undefined) &&
+                isSameWithoutLiteralValue(type, typeToAdd)
+            ) {
+                return;
             }
 
             // If we're adding Literal[False] or Literal[True] to its

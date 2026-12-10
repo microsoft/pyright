@@ -235,3 +235,74 @@ test('InferredTupleLiteralProductBudget', () => {
     assert.strictEqual(exceedsInferredTupleLiteralProduct(retained, combineTypes([base, opaque])), true);
     assert.strictEqual(exceedsInferredTupleLiteralProduct(base, opaque), false);
 });
+
+test('CombineLargeTupleUnion', () => {
+    const tupleCls = ClassType.createInstantiable(
+        'tuple',
+        'builtins.tuple',
+        'builtins',
+        Uri.empty(),
+        ClassTypeFlags.BuiltIn,
+        0,
+        /* declaredMetaclass */ undefined,
+        /* effectiveMetaclass */ undefined
+    );
+    const strInst = ClassType.cloneAsInstance(
+        ClassType.createInstantiable(
+            'str',
+            'builtins.str',
+            'builtins',
+            Uri.empty(),
+            ClassTypeFlags.BuiltIn,
+            0,
+            /* declaredMetaclass */ undefined,
+            /* effectiveMetaclass */ undefined
+        )
+    );
+    const intInst = ClassType.cloneAsInstance(
+        ClassType.createInstantiable(
+            'int',
+            'builtins.int',
+            'builtins',
+            Uri.empty(),
+            ClassTypeFlags.BuiltIn,
+            0,
+            /* declaredMetaclass */ undefined,
+            /* effectiveMetaclass */ undefined
+        )
+    );
+
+    const makeTuple = (s: string, n: number) =>
+        ClassType.cloneAsInstance(
+            ClassType.specialize(tupleCls, undefined, undefined, undefined, [
+                { type: ClassType.cloneWithLiteral(strInst, s), isUnbounded: false },
+                { type: ClassType.cloneWithLiteral(intInst, n), isUnbounded: false },
+            ])
+        );
+
+    const tuples = Array.from({ length: 60 }, (_, i) => makeTuple(`k${i}`, i));
+    const nonLiteralTuple = ClassType.cloneAsInstance(
+        ClassType.specialize(tupleCls, undefined, undefined, undefined, [
+            { type: strInst, isUnbounded: false },
+            { type: intInst, isUnbounded: false },
+        ])
+    );
+
+    // Deduplicates matching tuples while keeping distinct literal/non-literal tuples.
+    const combined = combineTypes([...tuples, makeTuple('k0', 0), makeTuple('k59', 59), nonLiteralTuple]);
+    assert.ok(isUnion(combined));
+    assert.strictEqual(combined.priv.subtypes.length, 61);
+
+    // An empty tuple container still collapses against an existing non-empty tuple.
+    const emptyTuple = ClassType.cloneAsInstance(ClassType.specialize(tupleCls, undefined, undefined, undefined, []));
+    emptyTuple.priv.isEmptyContainer = true;
+    const withEmpty = combineTypes([...tuples, emptyTuple]);
+    assert.ok(isUnion(withEmpty));
+    assert.strictEqual(withEmpty.priv.subtypes.length, 60);
+
+    // Tuple carrying typeForm metadata still falls back cleanly.
+    const tagged = TypeBase.cloneWithTypeForm(tuples[0], nonLiteralTuple);
+    const withTagged = combineTypes([...tuples, tagged]);
+    assert.ok(isUnion(withTagged));
+    assert.strictEqual(withTagged.priv.subtypes.length, 60);
+});
