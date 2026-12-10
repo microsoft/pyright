@@ -105,10 +105,17 @@ type CommentedStringValue = {
 export type StringLookupMap = { [key: string]: string | CommentedStringValue | StringLookupMap };
 let localizedStrings: StringLookupMap | undefined = undefined;
 let defaultStrings: StringLookupMap = {};
+const rawStringCache = new Map<string, string>();
 
 function getRawStringDefault(key: string): string {
     if (localizedStrings === undefined) {
         localizedStrings = initialize();
+        rawStringCache.clear();
+    }
+
+    const cached = rawStringCache.get(key);
+    if (cached !== undefined) {
+        return cached;
     }
 
     const keyParts = key.split('.');
@@ -120,6 +127,7 @@ function getRawStringDefault(key: string): string {
             : getRawStringFromMap(localizedStrings, keyParts) || getRawStringFromMap(defaultStrings, keyParts);
 
     if (str) {
+        rawStringCache.set(key, str);
         return str;
     }
 
@@ -162,11 +170,15 @@ let forceEnglishDiagnostics = false;
 export function setLocaleOverride(locale: string) {
     // Force a reload of the localized strings.
     localizedStrings = undefined;
+    rawStringCache.clear();
     localeOverride = locale.toLowerCase();
 }
 
 export function setForceEnglishDiagnostics(force: boolean) {
-    forceEnglishDiagnostics = force;
+    if (forceEnglishDiagnostics !== force) {
+        forceEnglishDiagnostics = force;
+        rawStringCache.clear();
+    }
 }
 
 export function getDiagnosticLocale(): string {

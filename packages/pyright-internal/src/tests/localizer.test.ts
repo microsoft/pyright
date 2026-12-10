@@ -9,7 +9,14 @@
 
 import * as assert from 'assert';
 
-import { LocMessage, Localizer, ParameterizedString, setGetRawString } from '../localization/localize';
+import {
+    LocMessage,
+    Localizer,
+    ParameterizedString,
+    setForceEnglishDiagnostics,
+    setGetRawString,
+    setLocaleOverride,
+} from '../localization/localize';
 
 const namespaces = [Localizer.Diagnostic, Localizer.DiagnosticAddendum, Localizer.CodeAction];
 
@@ -103,5 +110,23 @@ test('Override a specific string', () => {
         assert.equal(nonMovedValue, 'Method "foo" cannot be called because it is abstract and unimplemented');
     } finally {
         setGetRawString(originalRawString);
+    }
+});
+
+test('Raw string cache invalidates on locale and forceEnglishDiagnostics changes', () => {
+    const enStr = Localizer.Diagnostic.abstractMethodInvocation().getFormatString();
+    try {
+        setLocaleOverride('de');
+        const deStr = Localizer.Diagnostic.abstractMethodInvocation().getFormatString();
+        assert.notStrictEqual(deStr, enStr);
+
+        setForceEnglishDiagnostics(true);
+        assert.strictEqual(Localizer.Diagnostic.abstractMethodInvocation().getFormatString(), enStr);
+
+        setForceEnglishDiagnostics(false);
+        assert.strictEqual(Localizer.Diagnostic.abstractMethodInvocation().getFormatString(), deStr);
+    } finally {
+        setForceEnglishDiagnostics(false);
+        setLocaleOverride('en-us');
     }
 });
