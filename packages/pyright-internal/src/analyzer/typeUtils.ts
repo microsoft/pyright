@@ -1550,6 +1550,12 @@ export function partiallySpecializeType(
     return result;
 }
 
+const emptyApplyTypeVarOptions: ApplyTypeVarOptions = {};
+
+function canSkipTypeVarTransform(type: Type): boolean {
+    return type.props === undefined && (type.cached?.requiresSpecialization === false || !requiresSpecialization(type));
+}
+
 export function addSolutionForSelfType(
     solution: ConstraintSolution,
     contextClassType: ClassType,
@@ -1560,15 +1566,23 @@ export function addSolutionForSelfType(
 
     // We can't call stripLiteralValue here because that method requires the type evaluator.
     // Instead, we'll do a simplified version of it here.
-    const selfWithoutLiteral = mapSubtypes(selfInstance, (subtype) => {
-        if (isClass(subtype)) {
-            if (subtype.priv.literalValue !== undefined) {
+    let selfWithoutLiteral: Type;
+    if (isClass(selfInstance)) {
+        selfWithoutLiteral =
+            selfInstance.priv.literalValue !== undefined
+                ? ClassType.cloneWithLiteral(selfInstance, /* value */ undefined)
+                : selfInstance;
+    } else if (isUnion(selfInstance)) {
+        selfWithoutLiteral = mapSubtypes(selfInstance, (subtype) => {
+            if (isClass(subtype) && subtype.priv.literalValue !== undefined) {
                 return ClassType.cloneWithLiteral(subtype, /* value */ undefined);
             }
-        }
 
-        return subtype;
-    });
+            return subtype;
+        });
+    } else {
+        selfWithoutLiteral = selfInstance;
+    }
 
     solution.setType(synthesizedSelfTypeVar, selfWithoutLiteral);
 }
@@ -1580,6 +1594,10 @@ export function ensureSignaturesAreUnique<T extends Type>(
     signatureTracker: UniqueSignatureTracker,
     expressionOffset: number
 ): T {
+    if (canSkipTypeVarTransform(type)) {
+        return type;
+    }
+
     const transformer = new UniqueFunctionSignatureTransformer(signatureTracker, expressionOffset);
     return transformer.apply(type, 0) as T;
 }
@@ -1598,7 +1616,7 @@ export function makeFunctionTypeVarsBound(type: FunctionType | OverloadedType): 
 
 export function makeTypeVarsBound<T extends TypeBase<any>>(type: T, scopeIds: TypeVarScopeId[] | undefined): T;
 export function makeTypeVarsBound(type: Type, scopeIds: TypeVarScopeId[] | undefined): Type {
-    if (scopeIds && scopeIds.length === 0) {
+    if ((scopeIds && scopeIds.length === 0) || canSkipTypeVarTransform(type)) {
         return type;
     }
 
@@ -1608,7 +1626,7 @@ export function makeTypeVarsBound(type: Type, scopeIds: TypeVarScopeId[] | undef
 
 export function makeTypeVarsFree<T extends TypeBase<any>>(type: T, scopeIds: TypeVarScopeId[]): T;
 export function makeTypeVarsFree(type: Type, scopeIds: TypeVarScopeId[]): Type {
-    if (scopeIds.length === 0) {
+    if (scopeIds.length === 0 || canSkipTypeVarTransform(type)) {
         return type;
     }
 
@@ -1618,9 +1636,13 @@ export function makeTypeVarsFree(type: Type, scopeIds: TypeVarScopeId[]): Type {
 
 // Specializes a (potentially generic) type by substituting
 // type variables from a type var map.
-export function applySolvedTypeVars(type: Type, solution: ConstraintSolution, options: ApplyTypeVarOptions = {}): Type {
+export function applySolvedTypeVars(
+    type: Type,
+    solution: ConstraintSolution,
+    options: ApplyTypeVarOptions = emptyApplyTypeVarOptions
+): Type {
     // Use a shortcut if constraints is empty and no transform is necessary.
-    if (solution.isEmpty() && !options.replaceUnsolved) {
+    if ((solution.isEmpty() && !options.replaceUnsolved) || canSkipTypeVarTransform(type)) {
         return type;
     }
 
@@ -3027,17 +3049,22 @@ function _requiresSpecialization(type: Type, options?: RequiresSpecializationOpt
             }
 
             if (type.priv.tupleTypeArgs) {
-                if (
-                    type.priv.tupleTypeArgs.some((typeArg) =>
-                        requiresSpecialization(typeArg.type, options, recursionCount)
-                    )
-                ) {
-                    return true;
+                const tupleTypeArgs = type.priv.tupleTypeArgs;
+                for (let i = 0; i < tupleTypeArgs.length; i++) {
+                    if (requiresSpecialization(tupleTypeArgs[i].type, options, recursionCount)) {
+                        return true;
+                    }
                 }
             }
 
             if (type.priv.typeArgs) {
-                return type.priv.typeArgs.some((typeArg) => requiresSpecialization(typeArg, options, recursionCount));
+                const typeArgs = type.priv.typeArgs;
+                for (let i = 0; i < typeArgs.length; i++) {
+                    if (requiresSpecialization(typeArgs[i], options, recursionCount)) {
+                        return true;
+                    }
+                }
+                return false;
             }
 
             return ClassType.getTypeParams(type).length > 0;
@@ -3069,8 +3096,10 @@ function _requiresSpecialization(type: Type, options?: RequiresSpecializationOpt
 
         case TypeCategory.Overloaded: {
             const overloads = OverloadedType.getOverloads(type);
-            if (overloads.some((overload) => requiresSpecialization(overload, options, recursionCount))) {
-                return true;
+            for (let i = 0; i < overloads.length; i++) {
+                if (requiresSpecialization(overloads[i], options, recursionCount)) {
+                    return true;
+                }
             }
 
             const impl = OverloadedType.getImplementation(type);
@@ -3082,7 +3111,13 @@ function _requiresSpecialization(type: Type, options?: RequiresSpecializationOpt
         }
 
         case TypeCategory.Union: {
-            return type.priv.subtypes.some((subtype) => requiresSpecialization(subtype, options, recursionCount));
+            const subtypes = type.priv.subtypes;
+            for (let i = 0; i < subtypes.length; i++) {
+                if (requiresSpecialization(subtypes[i], options, recursionCount)) {
+                    return true;
+                }
+            }
+            return false;
         }
 
         case TypeCategory.TypeVar: {
@@ -3714,12 +3749,16 @@ export class TypeVarTransformer {
         }
         recursionCount++;
 
-        type = this.transformGenericTypeAlias(type, recursionCount);
+        if (type.props !== undefined) {
+            if (type.props.typeAliasInfo !== undefined) {
+                type = this.transformGenericTypeAlias(type, recursionCount);
+            }
 
-        // If the type is conditioned on a type variable, see if the condition
-        // still applies.
-        if (type.props?.condition) {
-            type = this.transformConditionalType(type, recursionCount);
+            // If the type is conditioned on a type variable, see if the condition
+            // still applies.
+            if (type.props?.condition) {
+                type = this.transformConditionalType(type, recursionCount);
+            }
         }
 
         // Shortcut the operation if possible.
@@ -3798,7 +3837,11 @@ export class TypeVarTransformer {
                     replacementType = _expandUnpackedTypeVarTupleUnion(replacementType);
                 }
 
-                if (type.priv.scopeId) {
+                if (
+                    replacementType !== type &&
+                    type.priv.scopeId &&
+                    (replacementType.props !== undefined || !this.canSkipTransform(replacementType))
+                ) {
                     this._pendingTypeVarTransformations.add(type.priv.scopeId);
                     replacementType = this.apply(replacementType, recursionCount);
                     this._pendingTypeVarTransformations.delete(type.priv.scopeId);
@@ -3866,21 +3909,29 @@ export class TypeVarTransformer {
 
             // Specialize each of the functions in the overload.
             const overloads = OverloadedType.getOverloads(type);
-            const newOverloads: FunctionType[] = [];
+            let newOverloads: FunctionType[] | undefined;
 
-            overloads.forEach((entry) => {
-                const replacementType = this.transformTypeVarsInFunctionType(entry, recursionCount);
-
-                if (isFunction(replacementType)) {
-                    newOverloads.push(replacementType);
-                } else {
-                    appendArray(newOverloads, OverloadedType.getOverloads(replacementType));
-                }
+            for (let i = 0; i < overloads.length; i++) {
+                const entry = overloads[i];
+                const replacementType = this.canSkipTransform(entry)
+                    ? entry
+                    : this.transformTypeVarsInFunctionType(entry, recursionCount);
 
                 if (replacementType !== entry) {
+                    if (!newOverloads) {
+                        newOverloads = overloads.slice(0, i);
+                    }
                     requiresUpdate = true;
                 }
-            });
+
+                if (newOverloads) {
+                    if (isFunction(replacementType)) {
+                        newOverloads.push(replacementType);
+                    } else {
+                        appendArray(newOverloads, OverloadedType.getOverloads(replacementType));
+                    }
+                }
+            }
 
             const impl = OverloadedType.getImplementation(type);
             let newImpl: Type | undefined = impl;
@@ -3896,7 +3947,7 @@ export class TypeVarTransformer {
             this._pendingFunctionTransformations.pop();
 
             // Construct a new overload with the specialized function types.
-            return requiresUpdate ? OverloadedType.create(newOverloads, newImpl) : type;
+            return requiresUpdate ? OverloadedType.create(newOverloads ?? overloads, newImpl) : type;
         }
 
         return type;
@@ -3918,6 +3969,10 @@ export class TypeVarTransformer {
         return postTransform;
     }
 
+    hasMultipleConstraintSets(): boolean {
+        return false;
+    }
+
     doForEachConstraintSet(callback: () => FunctionType): FunctionType | OverloadedType {
         // By default, simply return the result of the callback. Subclasses
         // can override this method as they see fit.
@@ -3935,16 +3990,22 @@ export class TypeVarTransformer {
             return type;
         }
 
-        let requiresUpdate = false;
-        const newTypeArgs = aliasInfo.typeArgs.map((typeArg) => {
+        const typeArgs = aliasInfo.typeArgs;
+        let newTypeArgs: Type[] | undefined;
+        for (let i = 0; i < typeArgs.length; i++) {
+            const typeArg = typeArgs[i];
             const updatedType = this.apply(typeArg, recursionCount);
-            if (type !== updatedType) {
-                requiresUpdate = true;
+            if (typeArg !== updatedType) {
+                if (!newTypeArgs) {
+                    newTypeArgs = typeArgs.slice(0, i);
+                }
             }
-            return updatedType;
-        });
+            if (newTypeArgs) {
+                newTypeArgs.push(updatedType);
+            }
+        }
 
-        return requiresUpdate ? TypeBase.cloneForTypeAlias(type, { ...aliasInfo, typeArgs: newTypeArgs }) : type;
+        return newTypeArgs ? TypeBase.cloneForTypeAlias(type, { ...aliasInfo, typeArgs: newTypeArgs }) : type;
     }
 
     transformConditionalType(type: Type, recursionCount: number): Type {
@@ -4057,9 +4118,13 @@ export class TypeVarTransformer {
                 isTypeArgExplicit = false;
             }
 
-            newTypeArgs = typeArgs.map((oldTypeArgType) => {
+            for (let i = 0; i < typeArgs.length; i++) {
+                const oldTypeArgType = typeArgs[i];
                 let newTypeArgType = this.apply(oldTypeArgType, recursionCount);
                 if (newTypeArgType !== oldTypeArgType) {
+                    if (!newTypeArgs) {
+                        newTypeArgs = typeArgs.slice(0, i);
+                    }
                     specializationNeeded = true;
 
                     // If this was a TypeVarTuple that was part of a union
@@ -4068,8 +4133,14 @@ export class TypeVarTransformer {
                         newTypeArgType = _expandUnpackedTypeVarTupleUnion(newTypeArgType);
                     }
                 }
-                return newTypeArgType;
-            });
+                if (newTypeArgs) {
+                    newTypeArgs.push(newTypeArgType);
+                }
+            }
+
+            if (specializationNeeded && !newTypeArgs) {
+                newTypeArgs = typeArgs;
+            }
         }
 
         // If specialization wasn't needed, don't allocate a new class.
@@ -4087,203 +4158,208 @@ export class TypeVarTransformer {
     }
 
     transformTypeVarsInFunctionType(sourceType: FunctionType, recursionCount: number): FunctionType | OverloadedType {
-        return this.doForEachConstraintSet(() => {
-            let functionType = sourceType;
+        if (!this.hasMultipleConstraintSets()) {
+            return this._transformTypeVarsInFunctionTypeSingle(sourceType, recursionCount);
+        }
 
-            const declaredReturnType = FunctionType.getEffectiveReturnType(functionType);
-            let specializedReturnType = declaredReturnType ? this.apply(declaredReturnType, recursionCount) : undefined;
-            let typesRequiredSpecialization = declaredReturnType !== specializedReturnType;
+        return this.doForEachConstraintSet(() =>
+            this._transformTypeVarsInFunctionTypeSingle(sourceType, recursionCount)
+        );
+    }
 
-            const paramSpec = FunctionType.getParamSpecFromArgsKwargs(functionType);
+    private _transformTypeVarsInFunctionTypeSingle(sourceType: FunctionType, recursionCount: number): FunctionType {
+        let functionType = sourceType;
 
-            if (paramSpec) {
-                const paramSpecType = this.transformTypeVar(paramSpec, recursionCount);
-                if (paramSpecType) {
-                    const paramSpecValue = convertTypeToParamSpecValue(paramSpecType);
-                    const transformedParamSpec = FunctionType.getParamSpecFromArgsKwargs(paramSpecValue);
+        const declaredReturnType = FunctionType.getEffectiveReturnType(functionType);
+        let specializedReturnType = declaredReturnType ? this.apply(declaredReturnType, recursionCount) : undefined;
+        let typesRequiredSpecialization = declaredReturnType !== specializedReturnType;
 
-                    if (
-                        paramSpecValue.shared.parameters.length > 0 ||
-                        !transformedParamSpec ||
-                        !isTypeSame(paramSpec, transformedParamSpec)
-                    ) {
-                        functionType = FunctionType.applyParamSpecValue(functionType, paramSpecValue);
-                    }
-                }
-            }
+        const paramSpec = FunctionType.getParamSpecFromArgsKwargs(functionType);
 
-            let variadicParamIndex: number | undefined;
-            let variadicTypesToUnpack: TupleTypeArg[] | undefined;
-            let specializedParamTypes: Type[] | undefined;
-            let specializedDefaultArgs: (Type | undefined)[] | undefined;
-            let hasDefaultArgs = false;
-
-            for (let i = 0; i < functionType.shared.parameters.length; i++) {
-                const paramType = FunctionType.getParamType(functionType, i);
-                const specializedType = this.apply(paramType, recursionCount);
-                if (paramType !== specializedType) {
-                    specializedParamTypes ??= functionType.shared.parameters.map((_, index) =>
-                        FunctionType.getParamType(functionType, index)
-                    );
-                    specializedParamTypes[i] = specializedType;
-                    typesRequiredSpecialization = true;
-                }
-
-                // Do we need to specialize the default argument type for this parameter?
-                const defaultArgType = FunctionType.getParamDefaultType(functionType, i);
-                if (defaultArgType) {
-                    hasDefaultArgs = true;
-                    const specializedArgType = this.apply(defaultArgType, recursionCount);
-                    if (specializedArgType !== defaultArgType) {
-                        specializedDefaultArgs ??= functionType.shared.parameters.map((_, index) =>
-                            FunctionType.getParamDefaultType(functionType, index)
-                        );
-                        specializedDefaultArgs[i] = specializedArgType;
-                        typesRequiredSpecialization = true;
-                    }
-                }
+        if (paramSpec) {
+            const paramSpecType = this.transformTypeVar(paramSpec, recursionCount);
+            if (paramSpecType) {
+                const paramSpecValue = convertTypeToParamSpecValue(paramSpecType);
+                const transformedParamSpec = FunctionType.getParamSpecFromArgsKwargs(paramSpecValue);
 
                 if (
-                    variadicParamIndex === undefined &&
-                    isTypeVarTuple(paramType) &&
-                    functionType.shared.parameters[i].category === ParamCategory.ArgsList
+                    paramSpecValue.shared.parameters.length > 0 ||
+                    !transformedParamSpec ||
+                    !isTypeSame(paramSpec, transformedParamSpec)
                 ) {
-                    variadicParamIndex = i;
-
-                    if (
-                        isClassInstance(specializedType) &&
-                        isTupleClass(specializedType) &&
-                        specializedType.priv.isUnpacked
-                    ) {
-                        variadicTypesToUnpack = specializedType.priv.tupleTypeArgs;
-                    }
+                    functionType = FunctionType.applyParamSpecValue(functionType, paramSpecValue);
                 }
             }
+        }
 
-            let specializedInferredReturnType: Type | undefined;
-            if (functionType.shared.inferredReturnType) {
-                specializedInferredReturnType = this.apply(
-                    functionType.shared.inferredReturnType?.type,
-                    recursionCount
+        let variadicParamIndex: number | undefined;
+        let variadicTypesToUnpack: TupleTypeArg[] | undefined;
+        let specializedParamTypes: Type[] | undefined;
+        let specializedDefaultArgs: (Type | undefined)[] | undefined;
+        let hasDefaultArgs = false;
+
+        for (let i = 0; i < functionType.shared.parameters.length; i++) {
+            const paramType = FunctionType.getParamType(functionType, i);
+            const specializedType = this.apply(paramType, recursionCount);
+            if (paramType !== specializedType) {
+                specializedParamTypes ??= functionType.shared.parameters.map((_, index) =>
+                    FunctionType.getParamType(functionType, index)
                 );
-                if (specializedInferredReturnType !== functionType.shared.inferredReturnType?.type) {
-                    specializedReturnType = specializedInferredReturnType;
+                specializedParamTypes[i] = specializedType;
+                typesRequiredSpecialization = true;
+            }
+
+            // Do we need to specialize the default argument type for this parameter?
+            const defaultArgType = FunctionType.getParamDefaultType(functionType, i);
+            if (defaultArgType) {
+                hasDefaultArgs = true;
+                const specializedArgType = this.apply(defaultArgType, recursionCount);
+                if (specializedArgType !== defaultArgType) {
+                    specializedDefaultArgs ??= functionType.shared.parameters.map((_, index) =>
+                        FunctionType.getParamDefaultType(functionType, index)
+                    );
+                    specializedDefaultArgs[i] = specializedArgType;
                     typesRequiredSpecialization = true;
                 }
             }
 
-            // Do we need to update the boundToType?
-            if (functionType.priv.boundToType) {
-                const newBoundToType = this.apply(functionType.priv.boundToType, recursionCount);
-                if (newBoundToType !== functionType.priv.boundToType && isClass(newBoundToType)) {
-                    functionType = FunctionType.clone(functionType, /* stripFirstParam */ false, newBoundToType);
+            if (
+                variadicParamIndex === undefined &&
+                isTypeVarTuple(paramType) &&
+                functionType.shared.parameters[i].category === ParamCategory.ArgsList
+            ) {
+                variadicParamIndex = i;
+
+                if (
+                    isClassInstance(specializedType) &&
+                    isTupleClass(specializedType) &&
+                    specializedType.priv.isUnpacked
+                ) {
+                    variadicTypesToUnpack = specializedType.priv.tupleTypeArgs;
                 }
             }
+        }
 
-            // Do we need to update the strippedFirstParamType?
-            if (functionType.priv.strippedFirstParamType && !isAnyOrUnknown(functionType.priv.strippedFirstParamType)) {
-                const newStrippedType = this.apply(functionType.priv.strippedFirstParamType, recursionCount);
-                if (newStrippedType !== functionType.priv.strippedFirstParamType) {
-                    functionType = TypeBase.cloneType(functionType);
-                    functionType.priv.strippedFirstParamType = newStrippedType;
-                }
+        let specializedInferredReturnType: Type | undefined;
+        if (functionType.shared.inferredReturnType) {
+            specializedInferredReturnType = this.apply(functionType.shared.inferredReturnType?.type, recursionCount);
+            if (specializedInferredReturnType !== functionType.shared.inferredReturnType?.type) {
+                specializedReturnType = specializedInferredReturnType;
+                typesRequiredSpecialization = true;
             }
+        }
 
-            if (!typesRequiredSpecialization) {
-                return functionType;
+        // Do we need to update the boundToType?
+        if (functionType.priv.boundToType) {
+            const newBoundToType = this.apply(functionType.priv.boundToType, recursionCount);
+            if (newBoundToType !== functionType.priv.boundToType && isClass(newBoundToType)) {
+                functionType = FunctionType.clone(functionType, /* stripFirstParam */ false, newBoundToType);
             }
+        }
 
-            const specializedParams: SpecializedFunctionTypes = {
-                parameterTypes:
-                    specializedParamTypes ??
-                    functionType.shared.parameters.map((_, index) => FunctionType.getParamType(functionType, index)),
-                parameterDefaultTypes: hasDefaultArgs
-                    ? specializedDefaultArgs ??
-                      functionType.shared.parameters.map((_, index) =>
-                          FunctionType.getParamDefaultType(functionType, index)
-                      )
-                    : undefined,
-                returnType: specializedReturnType,
-            };
-
-            // If there was no unpacked variadic type variable, we're done.
-            if (!variadicTypesToUnpack) {
-                return FunctionType.specialize(functionType, specializedParams);
+        // Do we need to update the strippedFirstParamType?
+        if (functionType.priv.strippedFirstParamType && !isAnyOrUnknown(functionType.priv.strippedFirstParamType)) {
+            const newStrippedType = this.apply(functionType.priv.strippedFirstParamType, recursionCount);
+            if (newStrippedType !== functionType.priv.strippedFirstParamType) {
+                functionType = TypeBase.cloneType(functionType);
+                functionType.priv.strippedFirstParamType = newStrippedType;
             }
+        }
 
-            // Unpack the tuple and synthesize a new function in the process.
-            const newFunctionType = TypeBase.isInstantiable(functionType)
-                ? FunctionType.createInstantiable(functionType.shared.flags | FunctionTypeFlags.SynthesizedMethod)
-                : FunctionType.createSynthesizedInstance('', functionType.shared.flags);
-            let insertKeywordOnlySeparator = false;
-            let swallowPositionOnlySeparator = false;
+        if (!typesRequiredSpecialization) {
+            return functionType;
+        }
 
-            specializedParams.parameterTypes.forEach((paramType, index) => {
-                if (index === variadicParamIndex) {
-                    let sawUnboundedEntry = false;
+        const specializedParams: SpecializedFunctionTypes = {
+            parameterTypes:
+                specializedParamTypes ??
+                functionType.shared.parameters.map((_, index) => FunctionType.getParamType(functionType, index)),
+            parameterDefaultTypes: hasDefaultArgs
+                ? specializedDefaultArgs ??
+                  functionType.shared.parameters.map((_, index) =>
+                      FunctionType.getParamDefaultType(functionType, index)
+                  )
+                : undefined,
+            returnType: specializedReturnType,
+        };
 
-                    // Unpack the tuple into individual parameters.
-                    variadicTypesToUnpack!.forEach((unpackedType) => {
-                        FunctionType.addParam(
-                            newFunctionType,
-                            FunctionParam.create(
-                                unpackedType.isUnbounded || isTypeVarTuple(unpackedType.type)
-                                    ? ParamCategory.ArgsList
-                                    : ParamCategory.Simple,
-                                unpackedType.type,
-                                FunctionParamFlags.NameSynthesized | FunctionParamFlags.TypeDeclared,
-                                `__p${newFunctionType.shared.parameters.length}`
-                            )
-                        );
+        // If there was no unpacked variadic type variable, we're done.
+        if (!variadicTypesToUnpack) {
+            return FunctionType.specialize(functionType, specializedParams);
+        }
 
-                        if (unpackedType.isUnbounded) {
-                            sawUnboundedEntry = true;
-                        }
-                    });
+        // Unpack the tuple and synthesize a new function in the process.
+        const newFunctionType = TypeBase.isInstantiable(functionType)
+            ? FunctionType.createInstantiable(functionType.shared.flags | FunctionTypeFlags.SynthesizedMethod)
+            : FunctionType.createSynthesizedInstance('', functionType.shared.flags);
+        let insertKeywordOnlySeparator = false;
+        let swallowPositionOnlySeparator = false;
 
-                    if (sawUnboundedEntry) {
-                        swallowPositionOnlySeparator = true;
-                    } else {
-                        insertKeywordOnlySeparator = true;
+        specializedParams.parameterTypes.forEach((paramType, index) => {
+            if (index === variadicParamIndex) {
+                let sawUnboundedEntry = false;
+
+                // Unpack the tuple into individual parameters.
+                variadicTypesToUnpack!.forEach((unpackedType) => {
+                    FunctionType.addParam(
+                        newFunctionType,
+                        FunctionParam.create(
+                            unpackedType.isUnbounded || isTypeVarTuple(unpackedType.type)
+                                ? ParamCategory.ArgsList
+                                : ParamCategory.Simple,
+                            unpackedType.type,
+                            FunctionParamFlags.NameSynthesized | FunctionParamFlags.TypeDeclared,
+                            `__p${newFunctionType.shared.parameters.length}`
+                        )
+                    );
+
+                    if (unpackedType.isUnbounded) {
+                        sawUnboundedEntry = true;
                     }
+                });
+
+                if (sawUnboundedEntry) {
+                    swallowPositionOnlySeparator = true;
                 } else {
-                    const param = functionType.shared.parameters[index];
-
-                    if (isKeywordOnlySeparator(param)) {
-                        insertKeywordOnlySeparator = false;
-                    } else if (param.category === ParamCategory.KwargsDict) {
-                        insertKeywordOnlySeparator = false;
-                    }
-
-                    // Insert a keyword-only separator parameter if we previously
-                    // unpacked a TypeVarTuple.
-                    if (param.category === ParamCategory.Simple && param.name && insertKeywordOnlySeparator) {
-                        FunctionType.addKeywordOnlyParamSeparator(newFunctionType);
-                        insertKeywordOnlySeparator = false;
-                    }
-
-                    if (param.category !== ParamCategory.Simple || param.name || !swallowPositionOnlySeparator) {
-                        FunctionType.addParam(
-                            newFunctionType,
-                            FunctionParam.create(
-                                param.category,
-                                paramType,
-                                param.flags,
-                                param.name && FunctionParam.isNameSynthesized(param)
-                                    ? `__p${newFunctionType.shared.parameters.length}`
-                                    : param.name,
-                                FunctionType.getParamDefaultType(functionType, index),
-                                param.defaultExpr
-                            )
-                        );
-                    }
+                    insertKeywordOnlySeparator = true;
                 }
-            });
+            } else {
+                const param = functionType.shared.parameters[index];
 
-            newFunctionType.shared.declaredReturnType = specializedParams.returnType;
+                if (isKeywordOnlySeparator(param)) {
+                    insertKeywordOnlySeparator = false;
+                } else if (param.category === ParamCategory.KwargsDict) {
+                    insertKeywordOnlySeparator = false;
+                }
 
-            return newFunctionType;
+                // Insert a keyword-only separator parameter if we previously
+                // unpacked a TypeVarTuple.
+                if (param.category === ParamCategory.Simple && param.name && insertKeywordOnlySeparator) {
+                    FunctionType.addKeywordOnlyParamSeparator(newFunctionType);
+                    insertKeywordOnlySeparator = false;
+                }
+
+                if (param.category !== ParamCategory.Simple || param.name || !swallowPositionOnlySeparator) {
+                    FunctionType.addParam(
+                        newFunctionType,
+                        FunctionParam.create(
+                            param.category,
+                            paramType,
+                            param.flags,
+                            param.name && FunctionParam.isNameSynthesized(param)
+                                ? `__p${newFunctionType.shared.parameters.length}`
+                                : param.name,
+                            FunctionType.getParamDefaultType(functionType, index),
+                            param.defaultExpr
+                        )
+                    );
+                }
+            }
         });
+
+        newFunctionType.shared.declaredReturnType = specializedParams.returnType;
+
+        return newFunctionType;
     }
 
     private _isTypeVarScopePending(typeVarScopeId: TypeVarScopeId | undefined) {
@@ -4478,6 +4554,23 @@ class ApplySolvedTypeVarsTransformer extends TypeVarTransformer {
                 } else {
                     replacement = convertToInstantiable(replacement, /* includeSubclasses */ false);
                 }
+            } else if (!isUnion(replacement)) {
+                if (isClassInstance(replacement)) {
+                    if (!replacement.priv.includeSubclasses) {
+                        replacement = ClassType.cloneAsInstance(ClassType.cloneAsInstantiable(replacement));
+                    }
+
+                    if (
+                        isClassInstance(replacement) &&
+                        replacement.shared.typeParams &&
+                        !replacement.priv.typeArgs &&
+                        this._options.replaceUnsolved
+                    ) {
+                        replacement = this._options.replaceUnsolved.useUnknown
+                            ? specializeWithUnknownTypeArgs(replacement, this._options.replaceUnsolved.tupleClassType)
+                            : specializeWithDefaultTypeArgs(replacement);
+                    }
+                }
             } else {
                 // If the TypeVar is not instantiable (i.e. not a type[T]), then
                 // it represents an instance of a type. If the replacement includes
@@ -4653,6 +4746,10 @@ class ApplySolvedTypeVarsTransformer extends TypeVarTransformer {
             }
         }
         return type;
+    }
+
+    override hasMultipleConstraintSets(): boolean {
+        return this._activeConstraintSetIndex === undefined && this._solution.getSolutionSets().length > 1;
     }
 
     override doForEachConstraintSet(callback: () => FunctionType): FunctionType | OverloadedType {
