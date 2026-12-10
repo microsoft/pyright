@@ -7,7 +7,13 @@
 import assert from 'assert';
 
 import { AnalyzerFileInfo } from '../analyzer/analyzerFileInfo';
-import { AnalyzerNodeInfoContextImpl, AnalyzerNodeInfoStore } from '../analyzer/analyzerNodeInfo';
+import {
+    AnalyzerNodeInfoContextImpl,
+    AnalyzerNodeInfoStore,
+    getFlowNode,
+    setFlowNode,
+} from '../analyzer/analyzerNodeInfo';
+import { FlowFlags, FlowNode } from '../analyzer/codeFlowTypes';
 import { DiagnosticSink } from '../common/diagnosticSink';
 import { ModuleNode } from '../parser/parseNodes';
 import * as TestUtils from './testUtils';
@@ -117,6 +123,56 @@ test('retired stores remain isolated between contexts sharing a parse tree', () 
 
     assert.equal(firstContext.getFileInfo(root), firstFileInfo);
     assert.equal(secondContext.getFileInfo(root), secondFileInfo);
+});
+
+test('flowNode fast path stores FlowNode directly, promotes on getOrCreate, and respects context layers', () => {
+    const root = parseModule('value = 1');
+    const store = new AnalyzerNodeInfoStore();
+    const firstFlow: FlowNode = { flags: FlowFlags.Start, id: 1 };
+    const secondFlow: FlowNode = { flags: FlowFlags.Assignment, id: 2 };
+    const thirdFlow: FlowNode = { flags: FlowFlags.Call, id: 3 };
+
+    // Flow-only entry does not materialize an AnalyzerNodeInfo wrapper.
+    setFlowNode(root, firstFlow, store);
+    assert.equal(getFlowNode(root, store), firstFlow);
+    assert.equal(store.get(root), undefined);
+
+    // Updating a flow-only entry replaces it in place.
+    setFlowNode(root, secondFlow, store);
+    assert.equal(getFlowNode(root, store), secondFlow);
+    assert.equal(store.get(root), undefined);
+
+    // Promoting via getOrCreate preserves the flowNode and allows further updates.
+    store.getOrCreate(root).codeFlowComplexity = 4;
+    assert.equal(store.get(root)?.codeFlowComplexity, 4);
+    assert.equal(store.get(root)?.flowNode, secondFlow);
+    assert.equal(getFlowNode(root, store), secondFlow);
+
+    setFlowNode(root, thirdFlow, store);
+    assert.equal(getFlowNode(root, store), thirdFlow);
+    assert.equal(store.get(root)?.codeFlowComplexity, 4);
+
+    // Context layers (base, overlay, remove, discard) work through getFlowNode.
+    const context = new AnalyzerNodeInfoContextImpl();
+    const overlayStore = new AnalyzerNodeInfoStore();
+    setFlowNode(root, firstFlow, overlayStore);
+
+    context.registerStore(root, store);
+    assert.equal(getFlowNode(root, context), thirdFlow);
+
+    context.enterOverlay();
+    assert.equal(getFlowNode(root, context), thirdFlow);
+    assert.equal(getFlowNode(root, context.getCurrentLayerReader()), undefined);
+
+    context.registerStore(root, overlayStore);
+    assert.equal(getFlowNode(root, context), firstFlow);
+    assert.equal(getFlowNode(root, context.getCurrentLayerReader()), firstFlow);
+
+    context.remove(root);
+    assert.equal(getFlowNode(root, context), undefined);
+
+    context.discardOverlay();
+    assert.equal(getFlowNode(root, context), thirdFlow);
 });
 
 function parseModule(code: string): ModuleNode {
