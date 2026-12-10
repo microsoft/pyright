@@ -126,3 +126,35 @@ test('InferredTupleLiteralProductBudget', () => {
     assert.strictEqual(exceedsInferredTupleLiteralProduct(retained, combineTypes([base, opaque])), true);
     assert.strictEqual(exceedsInferredTupleLiteralProduct(base, opaque), false);
 });
+
+test('ClassTypeIsBuiltInStringAndArray', () => {
+    const strCls = ClassType.createInstantiable(
+        'str',
+        'builtins.str',
+        'builtins',
+        Uri.empty(),
+        ClassTypeFlags.BuiltIn,
+        0,
+        /* declaredMetaclass */ undefined,
+        /* effectiveMetaclass */ undefined
+    );
+    const nonBuiltIn = ClassType.createInstantiable(
+        'str',
+        'custom.str',
+        'custom',
+        Uri.empty(),
+        ClassTypeFlags.None,
+        0,
+        /* declaredMetaclass */ undefined,
+        /* effectiveMetaclass */ undefined
+    );
+
+    assert.strictEqual(ClassType.isBuiltIn(strCls), true);
+    assert.strictEqual(ClassType.isBuiltIn(strCls, 'str'), true);
+    assert.strictEqual(ClassType.isBuiltIn(strCls, 'builtins.str'), true);
+    assert.strictEqual(ClassType.isBuiltIn(strCls, 'int'), false);
+    assert.strictEqual(ClassType.isBuiltIn(strCls, ['int', 'str']), true);
+    assert.strictEqual(ClassType.isBuiltIn(strCls, ['int', 'bytes']), false);
+    assert.strictEqual(ClassType.isBuiltIn(nonBuiltIn), false);
+    assert.strictEqual(ClassType.isBuiltIn(nonBuiltIn, 'str'), false);
+});

@@ -25,16 +25,29 @@ import trStrings = require('./package.nls.tr.json');
 import zhCnStrings = require('./package.nls.zh-cn.json');
 import zhTwStrings = require('./package.nls.zh-tw.json');
 
+const formatPlaceholderRegex = /\{([^{}]+)\}/g;
+
 export class ParameterizedString<T extends {}> {
     constructor(private _formatString: string) {}
 
     format(params: T): string {
-        let str = this._formatString;
-        Object.keys(params).forEach((key) => {
-            const value = (params as any)[key].toString();
-            str = str.replace(new RegExp(`{${key}}`, 'g'), () => value);
+        let converted: Record<string, string> | undefined;
+        return this._formatString.replace(formatPlaceholderRegex, (match, key: string) => {
+            if (!Object.prototype.hasOwnProperty.call(params, key)) {
+                return match;
+            }
+            const raw = (params as any)[key];
+            if (typeof raw === 'string') {
+                return raw;
+            }
+            if (converted !== undefined && key in converted) {
+                return converted[key];
+            }
+            const value = raw.toString();
+            converted ??= Object.create(null);
+            converted![key] = value;
+            return value;
         });
-        return str;
     }
 
     getFormatString() {
@@ -70,10 +83,17 @@ type CommentedStringValue = {
 export type StringLookupMap = { [key: string]: string | CommentedStringValue | StringLookupMap };
 let localizedStrings: StringLookupMap | undefined = undefined;
 let defaultStrings: StringLookupMap = {};
+const rawStringCache = new Map<string, string>();
 
 function getRawStringDefault(key: string): string {
     if (localizedStrings === undefined) {
         localizedStrings = initialize();
+        rawStringCache.clear();
+    }
+
+    const cached = rawStringCache.get(key);
+    if (cached !== undefined) {
+        return cached;
     }
 
     const keyParts = key.split('.');
@@ -85,6 +105,7 @@ function getRawStringDefault(key: string): string {
             : getRawStringFromMap(localizedStrings, keyParts) || getRawStringFromMap(defaultStrings, keyParts);
 
     if (str) {
+        rawStringCache.set(key, str);
         return str;
     }
 
@@ -127,11 +148,15 @@ let forceEnglishDiagnostics = false;
 export function setLocaleOverride(locale: string) {
     // Force a reload of the localized strings.
     localizedStrings = undefined;
+    rawStringCache.clear();
     localeOverride = locale.toLowerCase();
 }
 
 export function setForceEnglishDiagnostics(force: boolean) {
-    forceEnglishDiagnostics = force;
+    if (forceEnglishDiagnostics !== force) {
+        forceEnglishDiagnostics = force;
+        rawStringCache.clear();
+    }
 }
 
 export function getDiagnosticLocale(): string {

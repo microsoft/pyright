@@ -1320,13 +1320,26 @@ export namespace ClassType {
         }
 
         if (className !== undefined) {
-            const classArray = Array.isArray(className) ? className : [className];
-            return classArray.some(
-                (name) =>
+            if (typeof className === 'string') {
+                return (
+                    className === classType.shared.name ||
+                    className === classType.shared.fullName ||
+                    className === classType.priv.aliasName
+                );
+            }
+
+            for (let i = 0; i < className.length; i++) {
+                const name = className[i];
+                if (
                     name === classType.shared.name ||
                     name === classType.shared.fullName ||
                     name === classType.priv.aliasName
-            );
+                ) {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         return true;
