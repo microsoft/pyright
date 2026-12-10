@@ -189,9 +189,14 @@ export interface TypeCacheEntry {
     flags: EvalFlags | undefined;
 }
 
+// Complete results evaluated with EvalFlags.None are stored directly as
+// TypeResult in typeCache to avoid allocating a TypeCacheEntry wrapper for
+// the common case.
+export type TypeCacheValue = TypeCacheEntry | TypeResult;
+
 export interface ContextualLambdaTypeCache {
     lambdaNodes: LambdaNode[];
-    entries: Map<ParseNode, Map<number, TypeCacheEntry>>;
+    entries: Map<ParseNode, Map<number, TypeCacheValue>>;
     branchIndex: number;
 }
 
