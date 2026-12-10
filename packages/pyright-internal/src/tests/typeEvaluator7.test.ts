@@ -1125,6 +1125,12 @@ test('Protocol56', () => {
     assert.strictEqual(defaultTypeError?.getRule(), DiagnosticRule.reportArgumentType);
 });
 
+test('Protocol57', () => {
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['protocol57.py']);
+
+    TestUtils.validateResults(analysisResults, 3);
+});
+
 test.each(
     (['source', 'destination'] as const).flatMap((side) =>
         ['Any', 'int'].flatMap((defaultType) =>

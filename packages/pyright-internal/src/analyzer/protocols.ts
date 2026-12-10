@@ -22,6 +22,7 @@ import { Symbol } from './symbol';
 import { getLastTypedDeclarationForSymbol, isEffectivelyClassVar } from './symbolUtils';
 import { AssignTypeFlags, TypeEvaluator } from './typeEvaluatorTypes';
 import {
+    AnyType,
     ClassType,
     combineTypes,
     FunctionParam,
@@ -83,6 +84,9 @@ interface ProtocolCompatibility {
     // Specialized source type or undefined if this entry applies
     // to all specializations
     srcType: ClassType | undefined;
+
+    // Whether srcType is instantiable (class object) vs. an instance
+    isSrcInstantiable: boolean;
 
     // Specialized dest type
     destType: ClassType;
@@ -561,7 +565,10 @@ function getProtocolCompatibility(
         }
 
         if (entry.srcType === undefined) {
-            if (ClassType.isSameGenericClass(entry.destType, destType)) {
+            if (
+                entry.isSrcInstantiable === TypeBase.isInstantiable(srcType) &&
+                ClassType.isSameGenericClass(entry.destType, destType)
+            ) {
                 return entry;
             }
 
@@ -606,22 +613,42 @@ function setProtocolCompatibility(
 
     // See if the srcType is always incompatible regardless of how it
     // and the destType are specialized.
+    const isSrcInstantiable = TypeBase.isInstantiable(srcType);
     let isAlwaysIncompatible = false;
 
     if (
         !isCompatible &&
         !isFastRejection &&
+        !ClassType.isTupleClass(srcType) &&
+        !ClassType.isTupleClass(destType) &&
+        !srcType.shared.typeParams.some((tp) => isParamSpec(tp) || isTypeVarTuple(tp)) &&
+        !destType.shared.typeParams.some((tp) => isParamSpec(tp) || isTypeVarTuple(tp)) &&
+        (srcType.shared.typeParams.length > 0 || !srcType.priv.typeArgs) &&
+        (destType.shared.typeParams.length > 0 || !destType.priv.typeArgs) &&
         !entries.some(
             (entry) =>
                 !entry.isFastRejection &&
                 entry.flags === flags &&
+                entry.isSrcInstantiable === isSrcInstantiable &&
                 ClassType.isSameGenericClass(entry.destType, destType)
         )
     ) {
-        // Type parameter defaults don't make a class nongeneric. Replace all
-        // specializations before testing for universal incompatibility.
-        const genericDestType = selfSpecializeClass(destType, { overrideTypeArgs: true });
-        const genericSrcType = selfSpecializeClass(srcType, { overrideTypeArgs: true });
+        // Replace all type arguments with Any so universal incompatibility is
+        // only cached when no specialization of srcType or destType can match.
+        const anyDestType =
+            destType.shared.typeParams.length > 0
+                ? ClassType.specialize(
+                      destType,
+                      destType.shared.typeParams.map(() => AnyType.create())
+                  )
+                : destType;
+        const anySrcType =
+            srcType.shared.typeParams.length > 0
+                ? ClassType.specialize(
+                      srcType,
+                      srcType.shared.typeParams.map(() => AnyType.create())
+                  )
+                : srcType;
         const checkState: ProtocolCompatibilityCheckState = {
             isOverloadedTypeBindingFailure: false,
             isFastRejection: false,
@@ -633,8 +660,8 @@ function setProtocolCompatibility(
         if (
             !assignToProtocolInternal(
                 evaluator,
-                genericDestType,
-                genericSrcType,
+                anyDestType,
+                anySrcType,
                 /* diag */ undefined,
                 /* constraints */ undefined,
                 flags,
@@ -665,6 +692,7 @@ function setProtocolCompatibility(
     const newEntry: ProtocolCompatibility = {
         destType,
         srcType: isAlwaysIncompatible ? undefined : srcType,
+        isSrcInstantiable,
         flags,
         preConstraints,
         postConstraints,

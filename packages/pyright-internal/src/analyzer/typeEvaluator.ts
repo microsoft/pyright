@@ -1352,20 +1352,16 @@ export function createTypeEvaluator(
                     // be cached.
                     typeResult = { ...typeResult, typeErrors: true };
 
-                    // Skip formatting diagnostic addenda during speculative evaluation
-                    // (e.g. overload matching), since speculative diagnostics are discarded.
-                    if (!isSpeculativeModeInUse(node)) {
-                        const diag = new DiagnosticAddendum();
-                        assignType(
-                            inferenceContext.expectedType,
-                            typeResult.type,
-                            diag,
-                            /* constraints */ undefined,
-                            AssignTypeFlags.Default
-                        );
-                        typeResult.expectedTypeDiagAddendum = diag;
-                        diag.addTextRange(node);
-                    }
+                    const diag = new DiagnosticAddendum();
+                    assignType(
+                        inferenceContext.expectedType,
+                        typeResult.type,
+                        diag,
+                        /* constraints */ undefined,
+                        AssignTypeFlags.Default
+                    );
+                    typeResult.expectedTypeDiagAddendum = diag;
+                    diag.addTextRange(node);
                 }
             }
         }
@@ -10726,6 +10722,8 @@ export function createTypeEvaluator(
             assignTypeFlags |= AssignTypeFlags.ArgAssignmentFirstPass;
         }
 
+        const wasConstraintsEmpty = constraints.isEmpty();
+
         if (!assignType(argParam.paramType, argType, /* diag */ undefined, constraints, assignTypeFlags)) {
             if (!options?.skipReportError) {
                 // Mismatching parameter types are common in untyped code; don't bother spending time
@@ -10748,7 +10746,7 @@ export function createTypeEvaluator(
                             argParam.paramType,
                             argType,
                             diag.createAddendum(),
-                            constraints.clone(),
+                            wasConstraintsEmpty ? new ConstraintTracker() : constraints.clone(),
                             assignTypeFlags
                         );
                     }
