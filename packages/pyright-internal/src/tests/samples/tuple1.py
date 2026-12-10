@@ -310,3 +310,10 @@ def func33(a: tuple[int, int, int, *tuple[Any, ...]]) -> tuple[int, ...]:
 def func34(a: tuple[int, int, *tuple[Any, ...]]) -> tuple[int]:
     # This should generate an error.
     return a
+
+def func_issue12157(
+    a: tuple[int, *tuple[str, ...]],
+    b: tuple[int, *tuple[str, ...], bytes],
+) -> None:
+    reveal_type(a[-1], expected_text="int | str")
+    reveal_type(b[-2], expected_text="int | str")
