@@ -15,12 +15,11 @@
 import { appendArray } from '../common/collectionUtils';
 import { DiagnosticAddendum } from '../common/diagnostic';
 import { DiagnosticRule } from '../common/diagnosticRules';
-import { ExpressionNode, ParamCategory } from '../parser/parseNodes';
+import { ExpressionNode, ParamCategory, ParseNode, ParseNodeType } from '../parser/parseNodes';
 import { ConstraintSolution } from './constraintSolution';
 import { addConstraintsForExpectedType } from './constraintSolver';
 import { ConstraintTracker } from './constraintTracker';
 import { applyConstructorTransform, hasConstructorTransform } from './constructorTransform';
-import { getEnclosingFunction } from './parseTreeUtils';
 import { Arg, AssignTypeFlags, CallResult, TypeEvaluator, TypeResult } from './typeEvaluatorTypes';
 import {
     ClassType,
@@ -264,13 +263,11 @@ function validateNewAndInitMethods(
     // a complete result.
     let reportedNewMethodErrors = false;
 
-    const enclosingFunc = newMethodTypeResult ? getEnclosingFunction(errorNode) : undefined;
-    const isInUnannotatedFunction =
-        !!enclosingFunc && !enclosingFunc.d.returnAnnotation && !enclosingFunc.d.funcAnnotationComment;
+    const canUseNewFastPaths =
+        !!newMethodTypeResult && isInReturnAnnotatedFunction(errorNode) && !evaluator.isSpeculativeModeInUse(errorNode);
 
     const hasCustomInit =
-        !!newMethodTypeResult &&
-        !isInUnannotatedFunction &&
+        canUseNewFastPaths &&
         !!lookUpClassMember(
             type,
             '__init__',
@@ -280,27 +277,17 @@ function validateNewAndInitMethods(
     // If __new__ is a trivial placeholder `(cls, *args: Any/Unknown/object, **kwargs: ...) -> Self`
     // and the class defines its own __init__, validating __new__ cannot reject any arguments
     // and its return type is discarded below in favor of __init__.
-    // Skip this optimization inside functions without a declared return type, where
-    // speculative argument evaluation isolates recursive return-type inference from typeCache.
-    const skipDefaultNew =
-        !!newMethodTypeResult &&
-        !isInUnannotatedFunction &&
-        hasCustomInit &&
-        isTrivialDefaultNewMethod(newMethodTypeResult.type);
+    // Restrict to return-annotated functions (excluding lambdas, class bodies, module scope,
+    // and speculative mode) so recursive return-type and module/class inference retain
+    // speculative argument isolation from typeCache.
+    const skipDefaultNew = canUseNewFastPaths && hasCustomInit && isTrivialDefaultNewMethod(newMethodTypeResult.type);
 
     // If the class does not override object.__init__ and __new__ cannot return a
     // strict subclass of `type`, __init__ will never be evaluated, so we can
     // validate __new__ non-speculatively in a single pass instead of evaluating
     // all argument expressions twice.
-    // Keep the speculative pass when already in speculative mode (to preserve
-    // dependentType tracking and avoid saving zero passes) or inside a function
-    // without a declared return type (to isolate recursive return-type inference).
     const canSkipSpeculativeNew =
-        !!newMethodTypeResult &&
-        !isInUnannotatedFunction &&
-        !evaluator.isSpeculativeModeInUse(errorNode) &&
-        !hasCustomInit &&
-        !canNewMethodReturnStrictSubclass(newMethodTypeResult.type, type);
+        canUseNewFastPaths && !hasCustomInit && !canNewMethodReturnStrictSubclass(newMethodTypeResult.type, type);
 
     // Validate __new__ if it is present.
     if (newMethodTypeResult && !skipDefaultNew) {
@@ -1236,6 +1223,29 @@ function shouldSkipInitEvaluation(evaluator: TypeEvaluator, classType: ClassType
     });
 
     return skipInitCheck;
+}
+
+// Returns true if `node` is directly enclosed by a function with a declared
+// return annotation (not a lambda, class body, module scope, or unannotated
+// function).
+function isInReturnAnnotatedFunction(node: ParseNode): boolean {
+    let curNode = node.parent;
+    let prevNode: ParseNode | undefined = node;
+
+    while (curNode) {
+        if (curNode.nodeType === ParseNodeType.Function) {
+            if (!curNode.d.decorators.some((decorator) => decorator === prevNode)) {
+                return !!curNode.d.returnAnnotation || !!curNode.d.funcAnnotationComment;
+            }
+        } else if (curNode.nodeType === ParseNodeType.Lambda || curNode.nodeType === ParseNodeType.Class) {
+            return false;
+        }
+
+        prevNode = curNode;
+        curNode = curNode.parent;
+    }
+
+    return false;
 }
 
 // Returns true if __new__ is a default `(cls, *args, **kwargs) -> Self` signature
