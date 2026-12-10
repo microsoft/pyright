@@ -719,6 +719,17 @@ test('resolvePath1', () => {
     assert.equal(resolvePaths('/path', 'to', 'file.ext'), 'file:///path/to/file.ext');
 });
 
+test('cacheProperty defines an own data property without getter closure', () => {
+    const uri = UriEx.file('/a/b/c.py');
+    const fileName = uri.fileName;
+    assert.equal(fileName, 'c.py');
+    const desc = Object.getOwnPropertyDescriptor(uri, 'fileName');
+    assert.ok(desc);
+    assert.equal(desc.value, 'c.py');
+    assert.equal(desc.get, undefined);
+    assert.equal(desc.writable, false);
+});
+
 test('resolvePath2', () => {
     assert.equal(resolvePaths('/path', 'to', '..', 'from', 'file.ext/'), 'file:///path/from/file.ext');
 });
