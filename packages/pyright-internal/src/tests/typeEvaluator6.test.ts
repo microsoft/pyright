@@ -1348,6 +1348,28 @@ test('Constructor37', () => {
     );
 });
 
+test('Constructor38', () => {
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['constructor38.py']);
+
+    TestUtils.validateResults(analysisResults, 9);
+    assert.deepStrictEqual(
+        analysisResults[0].errors
+            .sort((left, right) => left.range.start.line - right.range.start.line)
+            .map((diagnostic) => [diagnostic.range.start.line + 1, diagnostic.getRule()]),
+        [
+            [23, DiagnosticRule.reportIncompatibleMethodOverride],
+            [54, DiagnosticRule.reportArgumentType],
+            [96, DiagnosticRule.reportArgumentType],
+            [98, DiagnosticRule.reportArgumentType],
+            [111, DiagnosticRule.reportArgumentType],
+            [152, DiagnosticRule.reportArgumentType],
+            [154, DiagnosticRule.reportArgumentType],
+            [156, DiagnosticRule.reportArgumentType],
+            [165, DiagnosticRule.reportArgumentType],
+        ]
+    );
+});
+
 test('ConstructorCallable1', () => {
     const analysisResults = TestUtils.typeAnalyzeSampleFiles(['constructorCallable1.py']);
 
