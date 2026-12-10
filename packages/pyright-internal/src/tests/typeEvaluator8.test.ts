@@ -177,6 +177,11 @@ test('DunderAll3', () => {
     TestUtils.validateResults(analysisResults, 0, 0);
 });
 
+test('CodeFlowLinearRun', () => {
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['codeFlowLinearRun.py']);
+    TestUtils.validateResults(analysisResults, 2);
+});
+
 test('CodeFlow1', () => {
     const analysisResults = TestUtils.typeAnalyzeSampleFiles(['codeFlow1.py']);
 

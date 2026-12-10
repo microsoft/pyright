@@ -215,6 +215,15 @@ const maxConvergenceAttemptLimit = 256;
 // default.
 const enablePrintConvergenceLimitHit = false;
 
+const linearFlowRunThreshold = 32;
+const linearFlowRunLookupThreshold = 8;
+
+interface LinearFlowRun {
+    readonly nodes: FlowNode[];
+    readonly offsetsBySymbol: Map<number, number[]>;
+    readonly antecedent: FlowNode;
+}
+
 export function getCodeFlowEngine(
     evaluator: TypeEvaluator,
     speculativeTypeTracker: SpeculativeTypeTracker,
@@ -224,10 +233,119 @@ export function getCodeFlowEngine(
     const reachabilityCache = new Map<number, ReachabilityCacheEntry>();
     const callIsNoReturnCache = new Map<number, boolean>();
     const isExceptionContextManagerCache = new Map<number, boolean>();
+    const linearFlowRuns = new Map<number, { run: LinearFlowRun; offset: number }>();
     let flowIncompleteGeneration = 1;
     let noReturnAnalysisDepth = 0;
     let contextManagerAnalysisDepth = 0;
     let maxConvergenceLimitHit = false;
+
+    function getLinearFlowAntecedent(node: FlowNode): FlowNode | undefined {
+        const flags = node.flags;
+        if (flags & (FlowFlags.UnreachableStructural | FlowFlags.UnreachableStaticCondition)) {
+            return undefined;
+        }
+
+        if (flags === FlowFlags.Assignment) {
+            const assignmentNode = node as FlowAssignment;
+            if (
+                assignmentNode.node.nodeType === ParseNodeType.Name ||
+                assignmentNode.node.nodeType === ParseNodeType.MemberAccess
+            ) {
+                return assignmentNode.antecedent;
+            }
+            return undefined;
+        }
+
+        if (flags === FlowFlags.VariableAnnotation || flags === FlowFlags.Mutation) {
+            return (node as FlowVariableAnnotation).antecedent;
+        }
+
+        if (flags === FlowFlags.Call && noReturnAnalysisDepth === 0) {
+            const callFlowNode = node as FlowCall;
+            if (
+                callIsNoReturnCache.get(callFlowNode.node.id) === false &&
+                !getTypedDictKeyDeletionCall(callFlowNode.node)
+            ) {
+                return callFlowNode.antecedent;
+            }
+        }
+
+        return undefined;
+    }
+
+    function lookupInLinearFlowRun(run: LinearFlowRun, offset: number, symbolId: number): FlowNode {
+        const offsets = run.offsetsBySymbol.get(symbolId);
+        if (offsets) {
+            // Find the largest offset <= current offset (most recent assignment before/at this node).
+            let low = 0;
+            let high = offsets.length;
+            while (low < high) {
+                const mid = low + ((high - low) >> 1);
+                if (offsets[mid] <= offset) {
+                    low = mid + 1;
+                } else {
+                    high = mid;
+                }
+            }
+            if (low > 0) {
+                return run.nodes[offsets[low - 1]];
+            }
+        }
+        return run.antecedent;
+    }
+
+    function findInLinearFlowRun(start: FlowNode, symbolId: number): FlowNode {
+        let entry = linearFlowRuns.get(start.id);
+        if (!entry) {
+            const pending: FlowNode[] = [];
+            let antecedent: FlowNode = start;
+            while (!linearFlowRuns.has(antecedent.id)) {
+                const nextAntecedent = getLinearFlowAntecedent(antecedent);
+                if (!nextAntecedent) {
+                    break;
+                }
+                pending.push(antecedent);
+                antecedent = nextAntecedent;
+            }
+
+            if (pending.length === 0) {
+                return start;
+            }
+
+            // If antecedent is the tip of an existing run, extend that run in place
+            // so top-down analysis produces a single run instead of a chain of 32-node runs.
+            const prevEntry = linearFlowRuns.get(antecedent.id);
+            let run: LinearFlowRun;
+            if (prevEntry && prevEntry.offset === prevEntry.run.nodes.length - 1) {
+                run = prevEntry.run;
+            } else {
+                run = { nodes: [], offsetsBySymbol: new Map<number, number[]>(), antecedent };
+            }
+
+            // Append oldest-first so nodes[0] is closest to run.antecedent and offsets stay ascending.
+            for (let i = pending.length - 1; i >= 0; i--) {
+                const node = pending[i];
+                const offset = run.nodes.length;
+                if (node.flags === FlowFlags.Assignment) {
+                    const assignmentNode = node as FlowAssignment;
+                    if (assignmentNode.node.nodeType === ParseNodeType.Name) {
+                        let offsets = run.offsetsBySymbol.get(assignmentNode.targetSymbolId);
+                        if (!offsets) {
+                            offsets = [];
+                            run.offsetsBySymbol.set(assignmentNode.targetSymbolId, offsets);
+                        }
+                        offsets.push(offset);
+                    }
+                }
+                run.nodes.push(node);
+                linearFlowRuns.set(node.id, { run, offset });
+            }
+
+            entry = { run, offset: run.nodes.length - 1 };
+        }
+
+        return lookupInLinearFlowRun(entry.run, entry.offset, symbolId);
+    }
 
     // Creates a new code flow analyzer that can be used to narrow the types
     // of the expressions within an execution context. Each code flow analyzer
@@ -284,6 +402,7 @@ export function getCodeFlowEngine(
             }
 
             const referenceKey = reference !== undefined ? createKeyForReference(reference) : undefined;
+            const nameSymbolId = reference?.nodeType === ParseNodeType.Name ? options?.targetSymbolId : undefined;
             let subexpressionReferenceKeys: string[] | undefined;
             const referenceKeyWithSymbolId =
                 referenceKey !== undefined && options?.targetSymbolId !== undefined
@@ -489,7 +608,40 @@ export function getCodeFlowEngine(
                 // will be thrown at this point.
                 evaluator.checkForCancellation();
 
+                let unrelatedLinearNodes = 0;
                 while (true) {
+                    if (nameSymbolId !== undefined && unrelatedLinearNodes >= linearFlowRunLookupThreshold) {
+                        const existingRunEntry =
+                            linearFlowRuns.size > 0 ? linearFlowRuns.get(curFlowNode.id) : undefined;
+                        if (existingRunEntry) {
+                            const nextNode = lookupInLinearFlowRun(
+                                existingRunEntry.run,
+                                existingRunEntry.offset,
+                                nameSymbolId
+                            );
+                            if (nextNode !== curFlowNode) {
+                                curFlowNode = nextNode;
+                                unrelatedLinearNodes = 0;
+                                continue;
+                            }
+                        } else if (unrelatedLinearNodes >= linearFlowRunThreshold) {
+                            // Linear nodes (unrelated name/member assignments, annotations, mutations, and
+                            // cached non-NoReturn non-TypedDict-deletion calls) cannot cache a result or be
+                            // pending for this name.
+                            while (
+                                linearFlowRuns.has(curFlowNode.id) ||
+                                getLinearFlowAntecedent(curFlowNode) !== undefined
+                            ) {
+                                const nextNode = findInLinearFlowRun(curFlowNode, nameSymbolId);
+                                if (nextNode === curFlowNode) {
+                                    break;
+                                }
+                                curFlowNode = nextNode;
+                            }
+                            unrelatedLinearNodes = 0;
+                        }
+                    }
+
                     // Have we already been here? If so, use the cached value.
                     const cachedEntry = getCacheEntry(curFlowNode);
                     if (cachedEntry) {
@@ -526,6 +678,9 @@ export function getCodeFlowEngine(
                         (curFlowNode.flags & FlowFlags.Mutation && !(curFlowNode.flags & FlowFlags.Unbind))
                     ) {
                         const varAnnotationNode = curFlowNode as FlowVariableAnnotation;
+                        if (nameSymbolId !== undefined) {
+                            unrelatedLinearNodes++;
+                        }
                         curFlowNode = varAnnotationNode.antecedent;
                         continue;
                     }
@@ -577,6 +732,16 @@ export function getCodeFlowEngine(
                             return setCacheEntry(curFlowNode, narrowedResult?.type, !!narrowedResult?.isIncomplete);
                         }
 
+                        if (
+                            nameSymbolId !== undefined &&
+                            curFlowNode.flags === FlowFlags.Call &&
+                            noReturnAnalysisDepth === 0 &&
+                            !deletionCall
+                        ) {
+                            unrelatedLinearNodes++;
+                        } else {
+                            unrelatedLinearNodes = 0;
+                        }
                         curFlowNode = callFlowNode.antecedent;
                         continue;
                     }
@@ -694,6 +859,16 @@ export function getCodeFlowEngine(
                             }
                         }
 
+                        if (
+                            nameSymbolId !== undefined &&
+                            curFlowNode.flags === FlowFlags.Assignment &&
+                            (targetNode.nodeType === ParseNodeType.Name ||
+                                targetNode.nodeType === ParseNodeType.MemberAccess)
+                        ) {
+                            unrelatedLinearNodes++;
+                        } else {
+                            unrelatedLinearNodes = 0;
+                        }
                         curFlowNode = assignmentFlowNode.antecedent;
                         continue;
                     }
@@ -1548,6 +1723,7 @@ export function getCodeFlowEngine(
             recursionCount++;
 
             let curFlowNode = flowNode;
+            let linearSteps = 0;
 
             while (true) {
                 // See if we've already cached this result.
@@ -1585,6 +1761,24 @@ export function getCodeFlowEngine(
                 if (curFlowNode === sourceFlowNode) {
                     return cacheReachabilityResult(Reachability.Reachable);
                 }
+
+                // If this node is part of a pre-indexed linear flow run, jump directly
+                // across the entire run in O(1).
+                if (linearSteps >= linearFlowRunLookupThreshold && linearFlowRuns.size > 0) {
+                    const runEntry = linearFlowRuns.get(curFlowNode.id);
+                    if (runEntry) {
+                        if (sourceFlowNode) {
+                            const srcEntry = linearFlowRuns.get(sourceFlowNode.id);
+                            if (srcEntry && srcEntry.run === runEntry.run && srcEntry.offset <= runEntry.offset) {
+                                return cacheReachabilityResult(Reachability.Reachable);
+                            }
+                        }
+                        curFlowNode = runEntry.run.antecedent;
+                        linearSteps = 0;
+                        continue;
+                    }
+                }
+                linearSteps++;
 
                 if (
                     curFlowNode.flags &
