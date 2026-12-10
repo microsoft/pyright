@@ -15,7 +15,7 @@
 import { appendArray } from '../common/collectionUtils';
 import { DiagnosticAddendum } from '../common/diagnostic';
 import { DiagnosticRule } from '../common/diagnosticRules';
-import { ExpressionNode, ParamCategory } from '../parser/parseNodes';
+import { ExpressionNode, ParamCategory, ParseNode, ParseNodeType } from '../parser/parseNodes';
 import { ConstraintSolution } from './constraintSolution';
 import { addConstraintsForExpectedType } from './constraintSolver';
 import { ConstraintTracker } from './constraintTracker';
@@ -33,6 +33,7 @@ import {
     combineTypes,
     findSubtype,
     isAny,
+    isAnyOrUnknown,
     isClass,
     isClassInstance,
     isFunction,
@@ -262,8 +263,34 @@ function validateNewAndInitMethods(
     // a complete result.
     let reportedNewMethodErrors = false;
 
+    const canUseNewFastPaths =
+        !!newMethodTypeResult && isInReturnAnnotatedFunction(errorNode) && !evaluator.isSpeculativeModeInUse(errorNode);
+
+    const hasCustomInit =
+        canUseNewFastPaths &&
+        !!lookUpClassMember(
+            type,
+            '__init__',
+            MemberAccessFlags.SkipInstanceMembers | MemberAccessFlags.SkipObjectBaseClass
+        );
+
+    // If __new__ is a trivial placeholder `(cls, *args: Any/Unknown/object, **kwargs: ...) -> Self`
+    // and the class defines its own __init__, validating __new__ cannot reject any arguments
+    // and its return type is discarded below in favor of __init__.
+    // Restrict to return-annotated functions (excluding lambdas, class bodies, module scope,
+    // and speculative mode) so recursive return-type and module/class inference retain
+    // speculative argument isolation from typeCache.
+    const skipDefaultNew = canUseNewFastPaths && hasCustomInit && isTrivialDefaultNewMethod(newMethodTypeResult.type);
+
+    // If the class does not override object.__init__ and __new__ cannot return a
+    // strict subclass of `type`, __init__ will never be evaluated, so we can
+    // validate __new__ non-speculatively in a single pass instead of evaluating
+    // all argument expressions twice.
+    const canSkipSpeculativeNew =
+        canUseNewFastPaths && !hasCustomInit && !canNewMethodReturnStrictSubclass(newMethodTypeResult.type, type);
+
     // Validate __new__ if it is present.
-    if (newMethodTypeResult) {
+    if (newMethodTypeResult && !skipDefaultNew) {
         // Use speculative mode for arg expressions because we don't know whether
         // we'll need to re-evaluate these expressions later for __init__.
         const newCallResult = validateNewMethod(
@@ -274,8 +301,12 @@ function validateNewAndInitMethods(
             skipUnknownArgCheck,
             inferenceContext,
             newMethodTypeResult,
-            /* useSpeculativeModeForArgs */ true
+            /* useSpeculativeModeForArgs */ !canSkipSpeculativeNew
         );
+
+        if (canSkipSpeculativeNew) {
+            validatedArgExpressions = true;
+        }
 
         if (newCallResult.argumentErrors) {
             argumentErrors = true;
@@ -320,6 +351,7 @@ function validateNewAndInitMethods(
 
     // Validate __init__ if it's present.
     if (
+        !canSkipSpeculativeNew &&
         !isNever(newMethodReturnType) &&
         !shouldSkipInitEvaluation(evaluator, type, newMethodReturnType) &&
         isClassInstance(newMethodReturnType)
@@ -387,6 +419,8 @@ function validateNewAndInitMethods(
         }
 
         validatedArgExpressions = true;
+        returnType = newMethodReturnType;
+    } else if (canSkipSpeculativeNew && !returnType) {
         returnType = newMethodReturnType;
     }
 
@@ -511,15 +545,17 @@ function validateNewMethod(
     if (callResult.argumentErrors) {
         argumentErrors = true;
 
-        // Evaluate the arguments in a non-speculative manner to generate any diagnostics.
-        evaluator.validateCallArgs(
-            errorNode,
-            argList,
-            effectiveNewMethodTypeResult,
-            constraints,
-            skipUnknownArgCheck,
-            newInferenceContext
-        );
+        if (useSpeculativeModeForArgs) {
+            // Evaluate the arguments in a non-speculative manner to generate any diagnostics.
+            evaluator.validateCallArgs(
+                errorNode,
+                argList,
+                effectiveNewMethodTypeResult,
+                constraints,
+                skipUnknownArgCheck,
+                newInferenceContext
+            );
+        }
     } else {
         newReturnType = callResult.returnType;
 
@@ -1187,6 +1223,105 @@ function shouldSkipInitEvaluation(evaluator: TypeEvaluator, classType: ClassType
     });
 
     return skipInitCheck;
+}
+
+// Returns true if `node` is directly enclosed by a function with a declared
+// return annotation (not a lambda, class body, module scope, or unannotated
+// function).
+function isInReturnAnnotatedFunction(node: ParseNode): boolean {
+    let curNode = node.parent;
+    let prevNode: ParseNode | undefined = node;
+
+    while (curNode) {
+        if (curNode.nodeType === ParseNodeType.Function) {
+            if (!curNode.d.decorators.some((decorator) => decorator === prevNode)) {
+                return !!curNode.d.returnAnnotation || !!curNode.d.funcAnnotationComment;
+            }
+        } else if (curNode.nodeType === ParseNodeType.Lambda || curNode.nodeType === ParseNodeType.Class) {
+            return false;
+        }
+
+        prevNode = curNode;
+        curNode = curNode.parent;
+    }
+
+    return false;
+}
+
+// Returns true if __new__ is a default `(cls, *args, **kwargs) -> Self` signature
+// whose *args and **kwargs accept any argument type without error or deprecation.
+function isTrivialDefaultNewMethod(newMethod?: Type): boolean {
+    if (!newMethod || !isFunction(newMethod) || newMethod.shared.deprecatedMessage !== undefined) {
+        return false;
+    }
+
+    if (!isDefaultNewMethod(newMethod)) {
+        return false;
+    }
+
+    const paramCount = newMethod.shared.parameters.length;
+    for (let i = paramCount - 2; i < paramCount; i++) {
+        const paramType = FunctionType.getParamType(newMethod, i);
+        if (!isAnyOrUnknown(paramType) && !(isClassInstance(paramType) && ClassType.isBuiltIn(paramType, 'object'))) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+// Returns true if __new__ might return a strict subclass of `classType`
+// (which could define its own __init__ even when `classType` does not).
+function canNewMethodReturnStrictSubclass(newMethodType: Type, classType: ClassType): boolean {
+    if (isUnknown(newMethodType) || isAny(newMethodType)) {
+        return false;
+    }
+
+    if (!isFunctionOrOverloaded(newMethodType)) {
+        return true;
+    }
+
+    let mayReturnStrictSubclass = false;
+    doForEachSignature(newMethodType, (sig) => {
+        if (mayReturnStrictSubclass) {
+            return;
+        }
+
+        const returnType = FunctionType.getEffectiveReturnType(sig);
+        if (!returnType) {
+            mayReturnStrictSubclass = true;
+            return;
+        }
+
+        doForEachSubtype(returnType, (subtype) => {
+            if (mayReturnStrictSubclass) {
+                return;
+            }
+
+            if (isUnknown(subtype) || isAny(subtype) || isNever(subtype)) {
+                return;
+            }
+
+            if (isTypeVar(subtype) && TypeVarType.isSelf(subtype)) {
+                return;
+            }
+
+            if (isClassInstance(subtype)) {
+                const instantiableSubtype = ClassType.cloneAsInstantiable(subtype);
+                if (ClassType.isSameGenericClass(instantiableSubtype, classType)) {
+                    return;
+                }
+
+                if (!ClassType.isDerivedFrom(instantiableSubtype, classType)) {
+                    return;
+                }
+            }
+
+            mayReturnStrictSubclass = true;
+        });
+    });
+
+    return mayReturnStrictSubclass;
 }
 
 // Determine whether the __new__ method is the placeholder signature

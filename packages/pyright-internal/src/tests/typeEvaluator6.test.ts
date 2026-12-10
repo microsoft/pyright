@@ -1348,6 +1348,11 @@ test('Constructor37', () => {
     );
 });
 
+test('Constructor38', () => {
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['constructor38.py']);
+    TestUtils.validateResults(analysisResults, 2);
+});
+
 test('ConstructorCallable1', () => {
     const analysisResults = TestUtils.typeAnalyzeSampleFiles(['constructorCallable1.py']);
 
