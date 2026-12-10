@@ -257,6 +257,10 @@ export function createTypeVarHandling(context: Context) {
         makeParamSpecsConcrete = false,
         conditionFilter?: TypeCondition[]
     ): Type {
+        if (!isUnion(type) && !isTypeVar(type) && !(makeParamSpecsConcrete && isFunction(type))) {
+            return type;
+        }
+
         type = transformPossibleRecursiveTypeAlias(type);
 
         return mapSubtypes(type, (subtype) => {

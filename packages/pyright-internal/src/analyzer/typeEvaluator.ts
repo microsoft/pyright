@@ -18405,9 +18405,9 @@ export function createTypeEvaluator(
         // A subscripted runtime built-in such as list[int] is represented as its
         // precise class type, but it is also a types.GenericAlias object at runtime.
         if (
+            isInstantiableClass(srcType) &&
             isClassInstance(destType) &&
             ClassType.isBuiltIn(destType, 'GenericAlias') &&
-            isInstantiableClass(srcType) &&
             !ClassType.isSpecialBuiltIn(srcType) &&
             !srcType.priv.aliasName &&
             srcType.shared.moduleName === 'builtins' &&
@@ -18721,6 +18721,8 @@ export function createTypeEvaluator(
                 return assignFromUnionType(destType, srcType, diag, constraints, flags, recursionCount);
             }
 
+            // Always run the first pass with diag = undefined so a match against a later union
+            // arm does not pay to format DiagnosticAddendum entries for earlier non-matching arms.
             const clonedConstraints = constraints?.clone();
             if (assignToUnionType(destType, srcType, /* diag */ undefined, clonedConstraints, flags, recursionCount)) {
                 if (constraints && clonedConstraints) {
@@ -18728,14 +18730,28 @@ export function createTypeEvaluator(
                 }
                 return true;
             }
+
+            // If srcType is not a TypeVar, makeTopLevelTypeVarsConcrete(srcType) cannot
+            // expand it into a union. Avoid calling assignToUnionType a second time when
+            // no diagnostic output is needed.
+            if (!isTypeVar(srcType)) {
+                if (!diag) {
+                    return false;
+                }
+                return assignToUnionType(destType, srcType, diag, constraints, flags, recursionCount);
+            }
         }
 
-        const expandedSrcType = makeTopLevelTypeVarsConcrete(srcType);
+        const expandedSrcType =
+            isTypeVar(srcType) || isUnion(srcType) ? makeTopLevelTypeVarsConcrete(srcType) : srcType;
         if (isUnion(expandedSrcType)) {
             return assignFromUnionType(destType, expandedSrcType, diag, constraints, flags, recursionCount);
         }
 
         if (isUnion(destType)) {
+            if (!diag && (flags & AssignTypeFlags.Invariant) === 0) {
+                return false;
+            }
             return assignToUnionType(destType, srcType, diag, constraints, flags, recursionCount);
         }
 
