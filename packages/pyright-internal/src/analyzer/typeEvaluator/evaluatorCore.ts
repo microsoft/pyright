@@ -88,6 +88,7 @@ import {
 import {
     applySolvedTypeVars,
     ApplyTypeVarOptions,
+    canSkipTypeVarTransform,
     convertToInstance,
     derivesFromClassRecursive,
     derivesFromStdlibClass,
@@ -234,6 +235,10 @@ export function createEvaluatorCore(contextDependencies: Context) {
         applyOptions?: ApplyTypeVarOptions,
         solveOptions?: SolveConstraintsOptions
     ): Type {
+        if ((constraints.isEmpty() && !applyOptions?.replaceUnsolved) || canSkipTypeVarTransform(type)) {
+            return type;
+        }
+
         const solution = solveConstraints(evaluatorInterface, constraints, solveOptions);
         return applySolvedTypeVars(type, solution, applyOptions);
     }
