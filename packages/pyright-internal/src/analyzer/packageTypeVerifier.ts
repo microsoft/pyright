@@ -21,6 +21,7 @@ import { getEmptyRange, Range } from '../common/textRange';
 import { Uri } from '../common/uri/uri';
 import { tryStat } from '../common/uri/uriUtils';
 import { DeclarationType, FunctionDeclaration, VariableDeclaration } from './declaration';
+import { getClassSymbolTable } from './evaluatorTypeState';
 import { createImportedModuleDescriptor, ImportResolver } from './importResolver';
 import {
     AlternateSymbolNameMap,
@@ -336,7 +337,7 @@ export class PackageTypeVerifier {
                                     alternateSymbolNames,
                                     module,
                                     fullName,
-                                    ClassType.getSymbolTable(symbolType),
+                                    getClassSymbolTable(this._program.evaluator!, symbolType),
                                     ScopeType.Class
                                 );
                             }
@@ -1178,7 +1179,7 @@ export class PackageTypeVerifier {
         const symbolTableTypeKnownStatus = this._getTypeKnownStatusForSymbolTable(
             report,
             type.shared.fullName,
-            ClassType.getSymbolTable(type),
+            getClassSymbolTable(this._program.evaluator!, type),
             ScopeType.Class,
             publicSymbols,
             (name: string, symbol: Symbol) => {
@@ -1191,7 +1192,7 @@ export class PackageTypeVerifier {
 
                 for (const mroClass of type.shared.mro.slice(1)) {
                     if (isClass(mroClass)) {
-                        const overrideSymbol = ClassType.getSymbolTable(mroClass).get(name);
+                        const overrideSymbol = getClassSymbolTable(this._program.evaluator!, mroClass).get(name);
                         if (overrideSymbol && overrideSymbol.hasTypedDeclarations()) {
                             const baseSymbolType = this._program.getTypeOfSymbol(overrideSymbol);
                             const baseClassType = specializeForBaseClass(type, mroClass);

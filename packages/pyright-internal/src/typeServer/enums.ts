@@ -76,7 +76,7 @@ export function isEnumClassWithMembers(evaluator: ITypeServerEvaluator, classTyp
     // Determine whether the enum class defines a member.
     let definesMember = false;
 
-    forEach(getSymbolTable(classType), (symbol, name) => {
+    forEach(getSymbolTable(evaluator, classType), (symbol, name) => {
         const symbolType = transformTypeForEnumMember(evaluator, classType, name);
         if (
             symbolType &&
@@ -129,7 +129,7 @@ export function createEnumType(
     classType.shared.baseClasses.push(enumClass);
     computeMroLinearization(classType);
 
-    const classFields = getSymbolTable(classType);
+    const classFields = getSymbolTable(evaluator, classType);
     classFields.set(
         '__class__',
         Symbol.createWithType(SymbolFlags.ClassMember | SymbolFlags.IgnoredForProtocolMatch, classType)
@@ -350,7 +350,7 @@ export function transformTypeForEnumMember(
     enumEvalStack.push({ classType, memberName });
 
     try {
-        const memberInfo = lookUpClassMember(classType, memberName);
+        const memberInfo = lookUpClassMember(evaluator, classType, memberName);
         if (!memberInfo || !isClass(memberInfo.classType) || !ClassType.isEnumClass(memberInfo.classType)) {
             return undefined;
         }
@@ -479,7 +479,7 @@ export function transformTypeForEnumMember(
         }
 
         // The spec excludes descriptors.
-        if (isClassInstance(valueType) && getSymbolTable(valueType).get('__get__')) {
+        if (isClassInstance(valueType) && getSymbolTable(evaluator, valueType).get('__get__')) {
             return undefined;
         }
 
@@ -573,6 +573,7 @@ export function getEnumDeclaredValueType(
     let valueType: Type | undefined;
 
     const declaredValueMember = lookUpClassMember(
+        evaluator,
         classType,
         '_value_',
         declaredTypesOnly ? MemberAccessFlags.DeclaredTypesOnly : MemberAccessFlags.Default
@@ -618,7 +619,7 @@ export function getTypeOfEnumMember(
     if (memberName === 'name' || memberName === '_name_') {
         // Does the class explicitly override this member? Or it it using the
         // standard behavior provided by the "Enum" class?
-        const memberInfo = lookUpClassMember(classType, memberName);
+        const memberInfo = lookUpClassMember(evaluator, classType, memberName);
         if (memberInfo && isClass(memberInfo.classType) && !ClassType.isBuiltIn(memberInfo.classType, 'Enum')) {
             return undefined;
         }
@@ -661,7 +662,7 @@ export function getTypeOfEnumMember(
         // Does the class explicitly override this member? Or it it using the
         // standard behavior provided by the "Enum" class and other built-in
         // subclasses like "StrEnum" and "IntEnum"?
-        const memberInfo = lookUpClassMember(classType, memberName);
+        const memberInfo = lookUpClassMember(evaluator, classType, memberName);
         if (memberInfo && isClass(memberInfo.classType) && !ClassType.isBuiltIn(memberInfo.classType)) {
             return undefined;
         }
@@ -680,8 +681,8 @@ export function getTypeOfEnumMember(
         // it may implement some magic that computes different values for
         // the "_value_" attribute. If we see a customer __new__ or __init__,
         // we'll assume the value type is what we computed above, or Any.
-        const newMember = lookUpClassMember(classType, '__new__', MemberAccessFlags.SkipObjectBaseClass);
-        const initMember = lookUpClassMember(classType, '__init__', MemberAccessFlags.SkipObjectBaseClass);
+        const newMember = lookUpClassMember(evaluator, classType, '__new__', MemberAccessFlags.SkipObjectBaseClass);
+        const initMember = lookUpClassMember(evaluator, classType, '__init__', MemberAccessFlags.SkipObjectBaseClass);
 
         if (newMember && isClass(newMember.classType) && !ClassType.isBuiltIn(newMember.classType)) {
             return { type: valueType ?? AnyType.create(), isIncomplete };

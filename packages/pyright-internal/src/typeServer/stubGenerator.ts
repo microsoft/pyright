@@ -936,7 +936,7 @@ function generateClassStub(
     const lines: string[] = [];
 
     // Check for special TypedDict or NamedTuple
-    if (type.shared.typedDictEntries) {
+    if (PyrightTypes.ClassType.getTypedDictEntries(type)) {
         return generateTypedDictStub(type, context);
     }
     if (type.shared.namedTupleEntries) {
@@ -1172,7 +1172,7 @@ function generateTypedDictStub(type: PyrightTypes.ClassType, context: StubGenera
     parts.push('(TypedDict');
 
     // Add total=False if not all fields are required
-    const entries = type.shared.typedDictEntries;
+    const entries = PyrightTypes.ClassType.getTypedDictEntries(type);
     if (entries) {
         const hasOptional = Array.from(entries.knownItems.values()).some((e) => !e.isRequired);
         if (hasOptional) {

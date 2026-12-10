@@ -20,6 +20,7 @@ import {
     SpecialBuiltInClassDeclaration,
     VariableDeclaration,
 } from '../analyzer/declaration';
+import { getClassSymbolTable } from '../analyzer/evaluatorTypeState';
 import * as ParseTreeUtils from '../analyzer/parseTreeUtils';
 import { isStubFile, SourceMapper } from '../analyzer/sourceMapper';
 import {
@@ -200,7 +201,7 @@ export function resolveMethodDocInfo(
     if (!isInheritedFromBuiltin(type, classType)) {
         let ownType: Type = type;
         if (classType && memberName) {
-            const symbol = ClassType.getSymbolTable(classType).get(memberName);
+            const symbol = getClassSymbolTable(evaluator, classType).get(memberName);
             if (symbol) {
                 ownType = evaluator.getEffectiveTypeOfSymbol(symbol);
             }
@@ -247,7 +248,7 @@ export function resolveMethodDocInfo(
                 continue;
             }
 
-            const symbol = ClassType.getSymbolTable(mroClass).get(memberName);
+            const symbol = getClassSymbolTable(evaluator, mroClass).get(memberName);
             if (!symbol) {
                 continue;
             }
@@ -298,7 +299,7 @@ export function resolveConstructorDocInfo(
             continue;
         }
 
-        const symbolTable = ClassType.getSymbolTable(mroClass);
+        const symbolTable = getClassSymbolTable(evaluator, mroClass);
 
         const initSymbol = symbolTable.get('__init__');
         const initInfo = initSymbol
@@ -522,7 +523,7 @@ function _getPropertyDocStringInherited(
             continue;
         }
 
-        const symbol = ClassType.getSymbolTable(mroClass).get(fieldName);
+        const symbol = getClassSymbolTable(evaluator, mroClass).get(fieldName);
         // Get both the setter and getter declarations
         const decls = symbol?.getDeclarations();
         if (decls) {

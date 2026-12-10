@@ -179,7 +179,7 @@ export function createEnumType(
         if (!isFlag) {
             return ClassType.cloneWithLiteral(ClassType.cloneAsInstance(intClassType), index + 1);
         }
-        const generator = lookUpClassMember(enumClass, '_generate_next_value_');
+        const generator = lookUpClassMember(evaluator, enumClass, '_generate_next_value_');
         if (
             nextFlagValue === undefined ||
             !generator ||
@@ -373,7 +373,12 @@ export function synthesizeEnumBoundary(evaluator: TypeEvaluator, classType: Clas
 
     // None selects the inherited boundary, just as omitting the keyword does.
     if (boundaryType && !isNoneInstance(boundaryType)) {
-        const inheritedBoundary = lookUpClassMember(classType, '_boundary_', MemberAccessFlags.SkipInstanceMembers);
+        const inheritedBoundary = lookUpClassMember(
+            evaluator,
+            classType,
+            '_boundary_',
+            MemberAccessFlags.SkipInstanceMembers
+        );
         const inheritedType = inheritedBoundary ? evaluator.getTypeOfMember(inheritedBoundary) : undefined;
         if (inheritedType) {
             boundaryType = mapSubtypes(boundaryType, (subtype) => (isNoneInstance(subtype) ? inheritedType : subtype));
@@ -419,7 +424,7 @@ export function getTypeOfIntFlagMember(
     const zeroType = ClassType.cloneWithLiteral(ClassType.cloneAsInstance(intClass), 0);
     if (
         !nonNegativeValues &&
-        (!hasStandardFlagValueAccess(classType) || !isEnumClassWithMembers(evaluator, classType, nodeInfo))
+        (!hasStandardFlagValueAccess(evaluator, classType) || !isEnumClassWithMembers(evaluator, classType, nodeInfo))
     ) {
         return intResult;
     }
@@ -541,7 +546,7 @@ function getIntFlagReturnType(
                 isClassInstance(other) &&
                 other.priv.literalValue === undefined &&
                 (ClassType.isBuiltIn(other, 'bool') ||
-                    (ClassType.isEnumClass(other) && hasStandardEnumConstruction(other)))
+                    (ClassType.isEnumClass(other) && hasStandardEnumConstruction(evaluator, other)))
             ) {
                 const literals = enumerateLiteralsForType(evaluator, other);
                 if (literals && literals.length > 0) {
@@ -580,7 +585,7 @@ function getIntFlagReturnType(
                     isClassInstance(concreteOther) &&
                     ClassType.isSameGenericClass(classType, concreteOther) &&
                     concreteOther.priv.literalValue instanceof EnumLiteral &&
-                    hasStandardFlagValueAccess(concreteOther)
+                    hasStandardFlagValueAccess(evaluator, concreteOther)
                         ? concreteOther.priv.literalValue.itemType
                         : getIntFlagOperandValueType(evaluator, method, other, intClass, mask !== undefined);
                 if (
@@ -607,7 +612,7 @@ function getIntFlagReturnType(
                         (typeof memberValueType.priv.literalValue === 'number' ||
                             typeof memberValueType.priv.literalValue === 'bigint' ||
                             typeof memberValueType.priv.literalValue === 'boolean') &&
-                        hasStandardFlagValueAccess(classType)
+                        hasStandardFlagValueAccess(evaluator, classType)
                     ) {
                         const memberValue = BigInt(memberValueType.priv.literalValue);
                         const result =
@@ -623,7 +628,7 @@ function getIntFlagReturnType(
                     }
                     if (
                         value === BigInt(0) &&
-                        hasStandardFlagValueAccess(classType) &&
+                        hasStandardFlagValueAccess(evaluator, classType) &&
                         isEnumClassWithMembers(evaluator, classType, getInfoReader(evaluator))
                     ) {
                         return flagReturn;
@@ -654,12 +659,12 @@ function getIntFlagOperandValueType(
     if (!isClassInstance(other) || !(other.priv.literalValue instanceof EnumLiteral)) {
         return other;
     }
-    if (!hasStandardEnumConstruction(other)) {
+    if (!hasStandardEnumConstruction(evaluator, other)) {
         return undefined;
     }
 
     const reflectedName = `__r${method.shared.name.slice(2)}`;
-    const reflected = lookUpClassMember(other, reflectedName);
+    const reflected = lookUpClassMember(evaluator, other, reflectedName);
     const reflectedType = reflected ? evaluator.getTypeOfMember(reflected) : undefined;
     const functions = reflectedType
         ? isOverloaded(reflectedType)
@@ -701,7 +706,7 @@ function canFlagEject(evaluator: TypeEvaluator, classType: ClassType): boolean {
     if (!ClassType.isEnumClass(classType)) {
         return false;
     }
-    const member = lookUpClassMember(classType, '_boundary_', MemberAccessFlags.SkipInstanceMembers);
+    const member = lookUpClassMember(evaluator, classType, '_boundary_', MemberAccessFlags.SkipInstanceMembers);
     return (
         (!!member &&
             !!findSubtype(
@@ -722,7 +727,7 @@ function getNonNegativeFlagMask(
     classType: ClassType,
     nodeInfo: AnalyzerNodeInfoReader
 ): bigint | undefined {
-    if (!hasStandardFlagValueAccess(classType)) {
+    if (!hasStandardFlagValueAccess(evaluator, classType)) {
         return undefined;
     }
 
@@ -755,7 +760,7 @@ function getNonNegativeFlagMask(
         }
         if (node.nodeType === ParseNodeType.Call) {
             const callee = evaluator.getTypeOfExpression(node.d.leftExpr).type;
-            const generator = lookUpClassMember(classType, '_generate_next_value_');
+            const generator = lookUpClassMember(evaluator, classType, '_generate_next_value_');
             if (
                 isInstantiableClass(callee) &&
                 ClassType.isBuiltIn(callee, 'auto') &&
@@ -811,22 +816,22 @@ function getNonNegativeFlagMask(
     return foundMember ? mask : undefined;
 }
 
-function hasStandardFlagValueAccess(classType: ClassType): boolean {
-    const member = lookUpClassMember(classType, '__getattribute__');
+function hasStandardFlagValueAccess(evaluator: TypeEvaluator, classType: ClassType): boolean {
+    const member = lookUpClassMember(evaluator, classType, '__getattribute__');
     // Flag operators read _value_; builtin int operators use the numeric payload instead.
     return (
-        hasStandardEnumConstruction(classType) &&
+        hasStandardEnumConstruction(evaluator, classType) &&
         (!member || !isClass(member.classType) || ClassType.isBuiltIn(member.classType))
     );
 }
 
-export function hasStandardEnumConstruction(classType: ClassType): boolean {
+export function hasStandardEnumConstruction(evaluator: TypeEvaluator, classType: ClassType): boolean {
     if (ClassType.isEnumMemberSetMayBeDynamicallyModified(classType)) {
         return false;
     }
     // Custom construction or storage may change the values assigned in the class body.
     return !['__new__', '__init__', '_missing_', '_value_'].some((name) => {
-        const member = lookUpClassMember(classType, name);
+        const member = lookUpClassMember(evaluator, classType, name);
         return member && isClass(member.classType) && !ClassType.isBuiltIn(member.classType);
     });
 }
@@ -868,7 +873,7 @@ export function transformTypeForEnumMember(
     enumEvalStack.push({ classType, memberName });
 
     try {
-        const memberInfo = lookUpClassMember(classType, memberName);
+        const memberInfo = lookUpClassMember(evaluator, classType, memberName);
         if (!memberInfo || !isClass(memberInfo.classType) || !ClassType.isEnumClass(memberInfo.classType)) {
             return undefined;
         }
@@ -1091,6 +1096,7 @@ export function getEnumDeclaredValueType(
     let valueType: Type | undefined;
 
     const declaredValueMember = lookUpClassMember(
+        evaluator,
         classType,
         '_value_',
         declaredTypesOnly ? MemberAccessFlags.DeclaredTypesOnly : MemberAccessFlags.Default
@@ -1137,7 +1143,7 @@ export function getTypeOfEnumMember(
     if (memberName === 'name' || memberName === '_name_') {
         // Does the class explicitly override this member? Or it it using the
         // standard behavior provided by the "Enum" class?
-        const memberInfo = lookUpClassMember(classType, memberName);
+        const memberInfo = lookUpClassMember(evaluator, classType, memberName);
         if (memberInfo && isClass(memberInfo.classType) && !ClassType.isBuiltIn(memberInfo.classType, 'Enum')) {
             return undefined;
         }
@@ -1180,7 +1186,7 @@ export function getTypeOfEnumMember(
         // Does the class explicitly override this member? Or it it using the
         // standard behavior provided by the "Enum" class and other built-in
         // subclasses like "StrEnum" and "IntEnum"?
-        const memberInfo = lookUpClassMember(classType, memberName);
+        const memberInfo = lookUpClassMember(evaluator, classType, memberName);
         if (memberInfo && isClass(memberInfo.classType) && !ClassType.isBuiltIn(memberInfo.classType)) {
             return undefined;
         }
@@ -1199,8 +1205,8 @@ export function getTypeOfEnumMember(
         // it may implement some magic that computes different values for
         // the "_value_" attribute. If we see a customer __new__ or __init__,
         // we'll assume the value type is what we computed above, or Any.
-        const newMember = lookUpClassMember(classType, '__new__', MemberAccessFlags.SkipObjectBaseClass);
-        const initMember = lookUpClassMember(classType, '__init__', MemberAccessFlags.SkipObjectBaseClass);
+        const newMember = lookUpClassMember(evaluator, classType, '__new__', MemberAccessFlags.SkipObjectBaseClass);
+        const initMember = lookUpClassMember(evaluator, classType, '__init__', MemberAccessFlags.SkipObjectBaseClass);
 
         if (newMember && isClass(newMember.classType) && !ClassType.isBuiltIn(newMember.classType)) {
             return { type: valueType ?? AnyType.create(), isIncomplete };

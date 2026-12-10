@@ -16,6 +16,7 @@ import { KeywordType } from '../../parser/tokenizerTypes';
 import * as AnalyzerNodeInfo from '../analyzerNodeInfo';
 import { ConstraintTracker } from '../constraintTracker';
 import { makeTupleObject } from '../tuples';
+import { getTypedDictExtraItemsType, getTypedDictKnownItems } from '../typedDicts';
 import {
     Arg,
     EvalFlags,
@@ -148,7 +149,7 @@ export function createTypeVarHandling(context: Context) {
             return functionType;
         }
 
-        const tdEntries = kwargsType.priv.typedDictNarrowedEntries ?? kwargsType.shared.typedDictEntries?.knownItems;
+        const tdEntries = getTypedDictKnownItems(kwargsType, /* includeNarrowed */ true);
         if (!tdEntries) {
             return functionType;
         }
@@ -191,7 +192,7 @@ export function createTypeVarHandling(context: Context) {
             );
         });
 
-        const extraItemsType = kwargsType.shared.typedDictEntries?.extraItems?.valueType;
+        const extraItemsType = getTypedDictExtraItemsType(kwargsType);
 
         if (extraItemsType && !isNever(extraItemsType)) {
             // Specialized for the same reason as the per-entry types above. This PEP 728

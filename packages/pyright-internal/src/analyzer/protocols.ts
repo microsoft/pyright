@@ -17,6 +17,12 @@ import { ConstraintSolution } from './constraintSolution';
 import { assignTypeVar } from './constraintSolver';
 import { ConstraintTracker } from './constraintTracker';
 import { DeclarationType } from './declaration';
+import {
+    getClassSymbolTable,
+    getDataClassEntries,
+    getEvaluatorTypeState,
+    ProtocolCompatibility,
+} from './evaluatorTypeState';
 import { assignProperty } from './properties';
 import { Symbol } from './symbol';
 import { getLastTypedDeclarationForSymbol, isEffectivelyClassVar } from './symbolUtils';
@@ -79,21 +85,6 @@ const sequenceProtocolMemberNames = new Set([
     'count',
     'index',
 ]);
-
-interface ProtocolCompatibility {
-    // Specialized source type or undefined if this entry applies
-    // to all specializations
-    srcType: ClassType | undefined;
-
-    // Specialized dest type
-    destType: ClassType;
-
-    flags: AssignTypeFlags;
-    preConstraints: ConstraintTracker | undefined;
-    postConstraints: ConstraintTracker | undefined;
-    isCompatible: boolean;
-    isFastRejection: boolean;
-}
 
 interface ProtocolCompatibilityCheckState {
     isOverloadedTypeBindingFailure: boolean;
@@ -211,10 +202,11 @@ export function assignClassToProtocol(
         )
     ) {
         const key = `${makeProtocolCompatibilityCacheClassKey(destType)}/${flags}/${TypeBase.isInstantiable(srcType)}`;
-        let cache = srcType.shared.universalProtocolCompatibility as Map<string, ClassType | undefined> | undefined;
+        const universalCache = getEvaluatorTypeState(evaluator).universalProtocolCompatibility;
+        let cache = universalCache.get(srcType.shared);
         if (cache === undefined) {
             cache = new Map<string, ClassType | undefined>();
-            srcType.shared.universalProtocolCompatibility = cache;
+            universalCache.set(srcType.shared, cache);
         }
 
         let alwaysCompatibleType: ClassType | undefined;
@@ -254,7 +246,7 @@ export function assignClassToProtocol(
     }
 
     // See if we've already determined that this class is compatible with this protocol.
-    const compat = getProtocolCompatibility(destType, srcType, flags, constraints);
+    const compat = getProtocolCompatibility(evaluator, destType, srcType, flags, constraints);
 
     if (compat !== undefined) {
         if (compat.isCompatible) {
@@ -484,13 +476,13 @@ export function isProtocolUnsafeOverlap(evaluator: TypeEvaluator, protocol: Clas
             return;
         }
 
-        ClassType.getSymbolTable(mroClass).forEach((destSymbol, name) => {
+        getClassSymbolTable(evaluator, mroClass).forEach((destSymbol, name) => {
             if (!isUnsafeOverlap || !destSymbol.isClassMember() || destSymbol.isIgnoredForProtocolMatch()) {
                 return;
             }
 
             // Does the classType have a member with the same name?
-            const srcMemberInfo = lookUpClassMember(classType, name);
+            const srcMemberInfo = lookUpClassMember(evaluator, classType, name);
             if (!srcMemberInfo) {
                 isUnsafeOverlap = false;
             }
@@ -540,12 +532,13 @@ function makeProtocolCompatibilityCacheClassKey(classType: ClassType): string {
 // Looks up the protocol compatibility in the cache. If it's not found,
 // return undefined.
 function getProtocolCompatibility(
+    evaluator: TypeEvaluator,
     destType: ClassType,
     srcType: ClassType,
     flags: AssignTypeFlags,
     constraints: ConstraintTracker | undefined
 ): ProtocolCompatibility | undefined {
-    const map = srcType.shared.protocolCompatibility as Map<string, ProtocolCompatibility[]> | undefined;
+    const map = getEvaluatorTypeState(evaluator).protocolCompatibility.get(srcType.shared);
     if (!map) {
         return undefined;
     }
@@ -592,10 +585,11 @@ function setProtocolCompatibility(
     isFastRejection: boolean,
     recursionCount: number
 ) {
-    let map = srcType.shared.protocolCompatibility as Map<string, ProtocolCompatibility[]> | undefined;
+    const protocolCompatibilityMap = getEvaluatorTypeState(evaluator).protocolCompatibility;
+    let map = protocolCompatibilityMap.get(srcType.shared);
     if (!map) {
         map = new Map<string, ProtocolCompatibility[]>();
-        srcType.shared.protocolCompatibility = map;
+        protocolCompatibilityMap.set(srcType.shared, map);
     }
 
     const classKey = makeProtocolCompatibilityCacheClassKey(destType);
@@ -807,7 +801,7 @@ function assignToProtocolInternal(
             return;
         }
 
-        ClassType.getSymbolTable(mroClass).forEach((destSymbol, name) => {
+        getClassSymbolTable(evaluator, mroClass).forEach((destSymbol, name) => {
             // If we've already determined that the types are not consistent and the caller
             // hasn't requested detailed diagnostic output, we can shortcut the remainder.
             if (!typesAreConsistent && !diag) {
@@ -854,14 +848,14 @@ function assignToProtocolInternal(
                     srcType.shared.effectiveMetaclass &&
                     isInstantiableClass(srcType.shared.effectiveMetaclass)
                 ) {
-                    srcMemberInfo = lookUpClassMember(srcType.shared.effectiveMetaclass, name);
+                    srcMemberInfo = lookUpClassMember(evaluator, srcType.shared.effectiveMetaclass, name);
                     if (srcMemberInfo) {
                         isMemberFromMetaclass = true;
                     }
                 }
 
                 if (!srcMemberInfo) {
-                    srcMemberInfo = lookUpClassMember(srcType, name);
+                    srcMemberInfo = lookUpClassMember(evaluator, srcType, name);
                 }
 
                 if (!srcMemberInfo) {
@@ -909,7 +903,7 @@ function assignToProtocolInternal(
 
                         // Special-case dataclasses whose entries act like instance members.
                         if (ClassType.isDataClass(srcType)) {
-                            const dataClassFields = ClassType.getDataClassEntries(srcType);
+                            const dataClassFields = getDataClassEntries(evaluator, srcType);
                             if (dataClassFields.some((entry) => entry.name === name)) {
                                 isInstanceMember = true;
                             }
@@ -1078,8 +1072,18 @@ function assignToProtocolInternal(
                     }
 
                     if (
-                        !lookUpClassMember(destMemberType, '__set__', MemberAccessFlags.SkipInstanceMembers) &&
-                        !lookUpClassMember(destMemberType, '__delete__', MemberAccessFlags.SkipInstanceMembers)
+                        !lookUpClassMember(
+                            evaluator,
+                            destMemberType,
+                            '__set__',
+                            MemberAccessFlags.SkipInstanceMembers
+                        ) &&
+                        !lookUpClassMember(
+                            evaluator,
+                            destMemberType,
+                            '__delete__',
+                            MemberAccessFlags.SkipInstanceMembers
+                        )
                     ) {
                         isDestReadOnly = true;
                     }
@@ -1379,7 +1383,7 @@ function getListElementIndexContract(
     if (source.shared.typeParams.length !== 1) {
         return undefined;
     }
-    const member = lookUpClassMember(source, '__getitem__');
+    const member = lookUpClassMember(evaluator, source, '__getitem__');
     if (
         !member ||
         !isInstantiableClass(member.classType) ||
@@ -1470,7 +1474,7 @@ function hasMissingLeafAndSequenceMembers(
         return false;
     }
     const memberName = Array.from(members)[0];
-    const member = lookUpClassMember(leaf, memberName);
+    const member = lookUpClassMember(evaluator, leaf, memberName);
     if (!member || !evaluator.getDeclaredTypeOfSymbol(member.symbol)) {
         return false;
     }
@@ -1486,9 +1490,9 @@ function hasMissingLeafAndSequenceMembers(
             !elementType.props?.condition?.length
         ) {
             elementClass = ClassType.cloneAsInstantiable(elementType);
-            const attributeAccess = lookUpClassMember(elementClass, '__getattribute__');
+            const attributeAccess = lookUpClassMember(evaluator, elementClass, '__getattribute__');
             if (
-                lookUpClassMember(elementClass, '__getattr__') ||
+                lookUpClassMember(evaluator, elementClass, '__getattr__') ||
                 (attributeAccess &&
                     (!isInstantiableClass(attributeAccess.classType) ||
                         !ClassType.isBuiltIn(attributeAccess.classType, 'object')))
@@ -1499,8 +1503,8 @@ function hasMissingLeafAndSequenceMembers(
         return (
             elementClass &&
             elementClass.shared.mro.every(isInstantiableClass) &&
-            !lookUpClassMember(elementClass, memberName) &&
-            !lookUpClassMember(elementClass, '__getitem__')
+            !lookUpClassMember(evaluator, elementClass, memberName) &&
+            !lookUpClassMember(evaluator, elementClass, '__getitem__')
         );
     });
 }
@@ -1511,7 +1515,7 @@ function hasRecursiveSequenceGetItem(
     expectedReturnType: Type,
     sliceIndexType: ClassType
 ): boolean {
-    const memberInfo = lookUpClassMember(classType, '__getitem__');
+    const memberInfo = lookUpClassMember(evaluator, classType, '__getitem__');
     if (!memberInfo || !isInstantiableClass(memberInfo.classType)) {
         return false;
     }

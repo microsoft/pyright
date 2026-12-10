@@ -17,6 +17,7 @@ import {
 } from '../../parser/parseNodes';
 import * as AnalyzerNodeInfo from '../analyzerNodeInfo';
 import { CodeFlowEngine } from '../codeFlowEngine';
+import { EvaluatorTypeState } from '../evaluatorTypeState';
 import * as ParseTreeUtils from '../parseTreeUtils';
 import { makeTupleObject } from '../tuples';
 import { SpeculativeTypeTracker } from '../typeCacheUtils';
@@ -45,6 +46,7 @@ import { containsAnyOrUnknown, InferenceContext, stripTypeForm } from '../typeUt
 interface Context {
     readonly codeFlowEngine: CodeFlowEngine;
     readonly convertSpecialFormToRuntimeValue: (type: Type, flags: EvalFlags, convertModule?: boolean) => Type;
+    readonly evaluatorTypeState: EvaluatorTypeState;
     readonly getTupleClassType: TypeEvaluator['getTupleClassType'];
     readonly getTypeOfExpression: TypeEvaluator['getTypeOfExpression'];
     readonly getTypeOfFunction: (node: FunctionNode) => FunctionTypeResult | undefined;
@@ -82,6 +84,7 @@ export function createReturnTypeInference(context: Context) {
     const {
         codeFlowEngine,
         convertSpecialFormToRuntimeValue,
+        evaluatorTypeState,
         getTupleClassType,
         getTypeOfExpression,
         getTypeOfFunction,
@@ -362,7 +365,10 @@ export function createReturnTypeInference(context: Context) {
                 if (!allArgTypesAreUnknown) {
                     // See if the return type is already cached. If so, skip the
                     // inference step, which is potentially very expensive.
-                    const cacheEntry = functionTypeResult.functionType.priv.callSiteReturnTypeCache?.find((entry) => {
+                    const cachedEntries = evaluatorTypeState.callSiteReturnTypeCache.get(
+                        functionTypeResult.functionType.priv
+                    );
+                    const cacheEntry = cachedEntries?.find((entry) => {
                         return (
                             entry.paramTypes.length === paramTypes.length &&
                             entry.paramTypes.every((t, i) => isTypeSame(t, paramTypes[i]))
@@ -396,17 +402,18 @@ export function createReturnTypeInference(context: Context) {
 
             if (!isResultFromCache) {
                 // Cache the resulting type.
-                if (!functionTypeResult.functionType.priv.callSiteReturnTypeCache) {
-                    functionTypeResult.functionType.priv.callSiteReturnTypeCache = [];
+                let cachedEntries = evaluatorTypeState.callSiteReturnTypeCache.get(
+                    functionTypeResult.functionType.priv
+                );
+                if (!cachedEntries) {
+                    cachedEntries = [];
+                    evaluatorTypeState.callSiteReturnTypeCache.set(functionTypeResult.functionType.priv, cachedEntries);
                 }
-                if (
-                    functionTypeResult.functionType.priv.callSiteReturnTypeCache.length >=
-                    maxCallSiteReturnTypeCacheSize
-                ) {
-                    functionTypeResult.functionType.priv.callSiteReturnTypeCache =
-                        functionTypeResult.functionType.priv.callSiteReturnTypeCache.slice(1);
+                if (cachedEntries.length >= maxCallSiteReturnTypeCacheSize) {
+                    cachedEntries = cachedEntries.slice(1);
+                    evaluatorTypeState.callSiteReturnTypeCache.set(functionTypeResult.functionType.priv, cachedEntries);
                 }
-                functionTypeResult.functionType.priv.callSiteReturnTypeCache.push({
+                cachedEntries.push({
                     paramTypes,
                     returnType: contextualReturnType,
                 });

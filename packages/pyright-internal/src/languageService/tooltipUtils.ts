@@ -511,7 +511,7 @@ function getCallableInstanceDocInfo(
         return undefined;
     }
 
-    const callMember = lookUpClassMember(type, '__call__');
+    const callMember = lookUpClassMember(evaluator, type, '__call__');
     if (!callMember) {
         return undefined;
     }
@@ -827,7 +827,7 @@ export function getClassAndConstructorTypes(node: NameNode, evaluator: TypeEvalu
 
     // Try to get the `__init__` method first because it typically has more type information than `__new__`.
     // Don't exclude `object.__init__` since in the plain case we want to show Foo().
-    const initMember = lookUpClassMember(classType, '__init__', MemberAccessFlags.SkipInstanceMembers);
+    const initMember = lookUpClassMember(evaluator, classType, '__init__', MemberAccessFlags.SkipInstanceMembers);
 
     if (initMember) {
         const functionType = evaluator.getTypeOfMember(initMember);
@@ -846,6 +846,7 @@ export function getClassAndConstructorTypes(node: NameNode, evaluator: TypeEvalu
             (FunctionType.hasDefaultParams(methodType) || methodType.shared.parameters.length === 0))
     ) {
         const newMember = lookUpClassMember(
+            evaluator,
             classType,
             '__new__',
             MemberAccessFlags.SkipObjectBaseClass | MemberAccessFlags.SkipInstanceMembers

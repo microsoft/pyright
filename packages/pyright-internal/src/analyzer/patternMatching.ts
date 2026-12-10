@@ -753,7 +753,7 @@ function narrowTypeBasedOnMappingPattern(
 // Looks up the "__match_args__" class member to determine the names of
 // the attributes used for class pattern matching.
 function getPositionalMatchArgNames(evaluator: TypeEvaluator, type: ClassType): string[] {
-    const matchArgsMemberInfo = lookUpClassMember(type, '__match_args__');
+    const matchArgsMemberInfo = lookUpClassMember(evaluator, type, '__match_args__');
     if (matchArgsMemberInfo) {
         const matchArgsType = evaluator.getTypeOfMember(matchArgsMemberInfo);
         if (
@@ -1330,13 +1330,13 @@ function narrowTypeBasedOnClassPattern(
 
 // Some built-in classes are treated as special cases for the class pattern
 // if a positional argument is used.
-function isClassSpecialCaseForClassPattern(classType: ClassType) {
+function isClassSpecialCaseForClassPattern(evaluator: TypeEvaluator, classType: ClassType) {
     if (classPatternSpecialCases.some((className) => classType.shared.fullName === className)) {
         return true;
     }
 
     // If the class supplies its own `__match_args__`, it's not a special case.
-    const matchArgsMemberInfo = lookUpClassMember(classType, '__match_args__');
+    const matchArgsMemberInfo = lookUpClassMember(evaluator, classType, '__match_args__');
     if (matchArgsMemberInfo) {
         return false;
     }
@@ -1385,11 +1385,11 @@ function narrowTypeOfClassPatternArg(
     let selfForPatternType = matchType;
 
     if (!arg.d.name && isClass(matchType) && argIndex === 0) {
-        if (isClassSpecialCaseForClassPattern(matchType)) {
+        if (isClassSpecialCaseForClassPattern(evaluator, matchType)) {
             useSelfForPattern = true;
         } else if (positionalArgNames.length === 0) {
             matchType.shared.mro.forEach((mroClass) => {
-                if (isClass(mroClass) && isClassSpecialCaseForClassPattern(mroClass)) {
+                if (isClass(mroClass) && isClassSpecialCaseForClassPattern(evaluator, mroClass)) {
                     selfForPatternType = mroClass;
                     useSelfForPattern = true;
                 }
@@ -1528,7 +1528,10 @@ function narrowTypeBasedOnValuePattern(
                         // subject has the pattern value's type because either operand may
                         // override __eq__. If neither does, equality implies identity, so
                         // narrow to the value type.
-                        if (!hasCustomEq(valueSubtypeExpanded) && !hasCustomEq(subjectSubtypeExpanded)) {
+                        if (
+                            !hasCustomEq(evaluator, valueSubtypeExpanded) &&
+                            !hasCustomEq(evaluator, subjectSubtypeExpanded)
+                        ) {
                             return valueSubtypeUnexpanded;
                         }
 
@@ -1544,7 +1547,8 @@ function narrowTypeBasedOnValuePattern(
                             if (
                                 !evaluator.isTypeComparable(valueSubtypeExpanded, subjectSubtypeExpanded) &&
                                 isClassInstance(subjectSubtypeExpanded) &&
-                                (ClassType.isBuiltIn(subjectSubtypeExpanded) || !hasCustomEq(subjectSubtypeExpanded))
+                                (ClassType.isBuiltIn(subjectSubtypeExpanded) ||
+                                    !hasCustomEq(evaluator, subjectSubtypeExpanded))
                             ) {
                                 return undefined;
                             }
@@ -1564,7 +1568,7 @@ function narrowTypeBasedOnValuePattern(
 }
 
 // Determines whether implicit equality may use an implementation other than object.__eq__.
-export function hasCustomEq(type: Type): boolean {
+export function hasCustomEq(evaluator: TypeEvaluator, type: Type): boolean {
     if (isInstantiableClass(type)) {
         const metaclass = type.shared.effectiveMetaclass;
         if (!metaclass || !isInstantiableClass(metaclass)) {
@@ -1576,6 +1580,7 @@ export function hasCustomEq(type: Type): boolean {
     return (
         !isClassInstance(type) ||
         !!lookUpClassMember(
+            evaluator,
             type,
             '__eq__',
             MemberAccessFlags.SkipObjectBaseClass | MemberAccessFlags.SkipInstanceMembers
@@ -2386,7 +2391,7 @@ export function validateClassPattern(evaluator: TypeEvaluator, pattern: PatternC
             pattern.d.className
         );
     } else {
-        const isBuiltIn = isClassSpecialCaseForClassPattern(exprType);
+        const isBuiltIn = isClassSpecialCaseForClassPattern(evaluator, exprType);
 
         // If it's a special-case builtin class, only positional arguments are allowed.
         if (isBuiltIn) {

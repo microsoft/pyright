@@ -146,6 +146,15 @@ import {
     isIntFlagBitwiseFunction,
     synthesizeEnumBoundary,
 } from './enums';
+import {
+    clearEvaluatorTypeState,
+    EvaluatorTypeState,
+    getClassSymbolTable,
+    getInheritedSlotsNames,
+    registerEvaluatorTypeState,
+    registerPendingClassMethodSynthesis,
+    registerPendingDataClassSlots,
+} from './evaluatorTypeState';
 import { applyFunctionTransform } from './functionTransform';
 import { createNamedTupleType } from './namedTuples';
 import {
@@ -184,7 +193,14 @@ import {
     SpeculativeTypeTracker,
     useNodeCacheIsolation,
 } from './typeCacheUtils';
-import { createTypedDictType, getTypedDictMembersForClass, synthesizeTypedDictClassMethods } from './typedDicts';
+import {
+    applyTypedDictClassKeywordArg,
+    createTypedDictOptionState,
+    createTypedDictType,
+    finalizeTypedDictClass,
+    getTypedDictKnownItem,
+    getTypedDictMembersForClass,
+} from './typedDicts';
 import * as LiteralTypes from './typeEvaluator/literalTypes';
 import {
     AbstractSymbol,
@@ -550,6 +566,7 @@ export function createTypeEvaluator(
     const speculativeTypeTracker = new SpeculativeTypeTracker();
     const suppressedNodeStack: SuppressedNodeStackEntry[] = [];
     const assignClassToSelfStack: AssignClassToSelfInfo[] = [];
+    const evaluatorTypeState = new EvaluatorTypeState();
 
     let functionRecursionMap = new Map<number, FunctionRecursionInfo[]>();
     let codeFlowAnalyzerCache = new Map<number, CodeFlowAnalyzerCacheEntry[]>();
@@ -632,6 +649,7 @@ export function createTypeEvaluator(
     // to clean up the objects if we don't help it out.
     function disposeEvaluator() {
         operationController?.dispose?.();
+        clearEvaluatorTypeState(evaluatorInterface);
         functionRecursionMap = new Map<number, FunctionRecursionInfo[]>();
         codeFlowAnalyzerCache = new Map<number, CodeFlowAnalyzerCacheEntry[]>();
         typeCache = new Map<number, TypeCacheEntry>();
@@ -2422,6 +2440,7 @@ export function createTypeEvaluator(
                 const classType = getTypeOfClass(containingClass);
                 if (classType) {
                     const memberInfo = lookUpClassMember(
+                        evaluatorTypeState,
                         classType.classType,
                         nameNode.d.value,
                         MemberAccessFlags.SkipOriginalClass
@@ -2664,12 +2683,13 @@ export function createTypeEvaluator(
         const classTypeInfo = getTypeOfClass(classDef);
         if (classTypeInfo && isInstantiableClass(classTypeInfo.classType)) {
             let memberInfo = lookUpClassMember(
+                evaluatorTypeState,
                 classTypeInfo.classType,
                 memberName,
                 isInstanceMember ? MemberAccessFlags.Default : MemberAccessFlags.SkipInstanceMembers
             );
 
-            const memberFields = ClassType.getSymbolTable(classTypeInfo.classType);
+            const memberFields = getClassSymbolTable(evaluatorTypeState, classTypeInfo.classType);
             if (memberInfo) {
                 // Are we accessing an existing member on this class, or is
                 // it a member on a parent class?
@@ -2679,7 +2699,7 @@ export function createTypeEvaluator(
                 // Check for an attempt to write to an instance variable that is
                 // not defined by __slots__.
                 if (isThisClass && isInstanceMember && memberClass) {
-                    const inheritedSlotsNames = ClassType.getInheritedSlotsNames(memberClass);
+                    const inheritedSlotsNames = getInheritedSlotsNames(evaluatorTypeState, memberClass);
 
                     if (inheritedSlotsNames && memberClass.shared.localSlotsNames) {
                         // Skip this check if the local slots is specified but empty
@@ -2693,6 +2713,7 @@ export function createTypeEvaluator(
                             // that was assigned as a class variable. If so, then slots will not
                             // apply in this case.
                             const classMemberDetails = lookUpClassMember(
+                                evaluatorTypeState,
                                 memberClass,
                                 memberName,
                                 MemberAccessFlags.SkipInstanceMembers
@@ -2760,7 +2781,12 @@ export function createTypeEvaluator(
             }
 
             // Look up the member info again, now that we've potentially updated it.
-            memberInfo = lookUpClassMember(classTypeInfo.classType, memberName, MemberAccessFlags.DeclaredTypesOnly);
+            memberInfo = lookUpClassMember(
+                evaluatorTypeState,
+                classTypeInfo.classType,
+                memberName,
+                MemberAccessFlags.DeclaredTypesOnly
+            );
 
             if (!memberInfo && srcExprNode && !typeResult.isIncomplete) {
                 reportPossibleUnknownAssignment(
@@ -4060,12 +4086,14 @@ export function createTypeEvaluator(
                 let classMemberInfo: ClassMember | undefined;
                 if (isInstantiableClass(baseType)) {
                     classMemberInfo = lookUpClassMember(
+                        evaluatorTypeState,
                         baseType,
                         node.d.member.d.value,
                         MemberAccessFlags.SkipOriginalClass
                     );
                 } else if (isClassInstance(baseType)) {
                     classMemberInfo = lookUpObjectMember(
+                        evaluatorTypeState,
                         baseType,
                         node.d.member.d.value,
                         MemberAccessFlags.SkipOriginalClass
@@ -4162,6 +4190,7 @@ export function createTypeEvaluator(
                 hasDefaultMetaclass(receiver)
             ) {
                 decls = lookUpClassMember(
+                    evaluatorTypeState,
                     receiver,
                     node.d.member.d.value,
                     MemberAccessFlags.SkipInstanceMembers
@@ -4231,6 +4260,7 @@ export function createTypeEvaluator(
                 }
 
                 const getItem = lookUpClassMember(
+                    evaluatorTypeState,
                     classType,
                     '__class_getitem__',
                     MemberAccessFlags.SkipInstanceMembers
@@ -4767,13 +4797,10 @@ export function createTypeEvaluator(
 
                 // If the class is a TypedDict, and there's a key with the same name,
                 // suggest that they user want to use ["key"] name instead.
-                if (isClass(baseType) && baseType.shared.typedDictEntries) {
-                    const tdKey = baseType.shared.typedDictEntries.knownItems.get(memberName);
-                    if (tdKey) {
-                        const subDiag = new DiagnosticAddendum();
-                        subDiag.addMessage(LocAddendum.typedDictKeyAccess().format({ name: memberName }));
-                        diag.addAddendum(subDiag);
-                    }
+                if (isClass(baseType) && getTypedDictKnownItem(baseType, memberName)) {
+                    const subDiag = new DiagnosticAddendum();
+                    subDiag.addMessage(LocAddendum.typedDictKeyAccess().format({ name: memberName }));
+                    diag.addAddendum(subDiag);
                 }
 
                 const rule = isFunctionRule
@@ -4826,7 +4853,12 @@ export function createTypeEvaluator(
         const isAccessedThroughObject = TypeBase.isInstance(classType);
 
         // Always look for a member with a declared type first.
-        let memberInfo = lookUpClassMember(classType, memberName, flags | MemberAccessFlags.DeclaredTypesOnly);
+        let memberInfo = lookUpClassMember(
+            evaluatorTypeState,
+            classType,
+            memberName,
+            flags | MemberAccessFlags.DeclaredTypesOnly
+        );
 
         // A class-level method alias retains its inferred signature, unlike an annotated variable.
         if (
@@ -4834,7 +4866,7 @@ export function createTypeEvaluator(
             memberInfo?.skippedUndeclaredType &&
             memberInfo.symbol.getTypedDeclarations().some((decl) => decl.type === DeclarationType.Function)
         ) {
-            const inferredMember = lookUpClassMember(classType, memberName, flags);
+            const inferredMember = lookUpClassMember(evaluatorTypeState, classType, memberName, flags);
 
             // If the member is also assigned through "cls.x" in a method, it isn't purely a
             // class-level alias, so retain the declared type. Inferring it could recurse through
@@ -4856,7 +4888,7 @@ export function createTypeEvaluator(
         // If we couldn't find a symbol with a declared type, use
         // a symbol with an inferred type.
         if (!memberInfo) {
-            memberInfo = lookUpClassMember(classType, memberName, flags);
+            memberInfo = lookUpClassMember(evaluatorTypeState, classType, memberName, flags);
         }
 
         if (!memberInfo) {
@@ -5433,7 +5465,7 @@ export function createTypeEvaluator(
         concreteMemberType: ClassType,
         diag: DiagnosticAddendum | undefined
     ): FunctionType | OverloadedType | undefined {
-        const member = lookUpClassMember(concreteMemberType, '__get__');
+        const member = lookUpClassMember(evaluatorTypeState, concreteMemberType, '__get__');
         if (!member || !isInstantiableClass(member.unspecializedClassType)) {
             return undefined;
         }
@@ -13176,7 +13208,7 @@ export function createTypeEvaluator(
             if (fileInfo.isStubFile) {
                 exprFlags |= EvalFlags.ForwardRefs;
             }
-            let sawClosedOrExtraItems = false;
+            const typedDictOptionState = createTypedDictOptionState();
 
             node.d.arguments.forEach((arg) => {
                 // Ignore unpacked arguments.
@@ -13425,95 +13457,7 @@ export function createTypeEvaluator(
                         }
                     }
                 } else if (ClassType.isTypedDictClass(classType)) {
-                    if (arg.d.name.d.value === 'total' || arg.d.name.d.value === 'closed') {
-                        // The "total" and "readonly" parameters apply only for TypedDict classes.
-                        // PEP 589 specifies that the parameter must be either True or False.
-                        const constArgValue = evaluateStaticBoolExpression(
-                            arg.d.valueExpr,
-                            fileInfo.executionEnvironment,
-                            fileInfo.definedConstants
-                        );
-
-                        if (constArgValue === undefined) {
-                            addDiagnostic(
-                                DiagnosticRule.reportGeneralTypeIssues,
-                                LocMessage.typedDictBoolParam().format({ name: arg.d.name.d.value }),
-                                arg.d.valueExpr
-                            );
-                        } else if (arg.d.name.d.value === 'total' && !constArgValue) {
-                            classType.shared.flags |= ClassTypeFlags.CanOmitDictValues;
-                        } else if (arg.d.name.d.value === 'closed') {
-                            if (constArgValue) {
-                                classType.shared.flags |=
-                                    ClassTypeFlags.TypedDictMarkedClosed | ClassTypeFlags.TypedDictEffectivelyClosed;
-
-                                if (classType.shared.typedDictExtraItemsExpr) {
-                                    addDiagnostic(
-                                        DiagnosticRule.reportGeneralTypeIssues,
-                                        LocMessage.typedDictExtraItemsClosed(),
-                                        classType.shared.typedDictExtraItemsExpr
-                                    );
-                                }
-                            } else {
-                                // PEP 728: A class that subclasses from a non-open TypedDict
-                                // cannot specify closed=False.
-                                const nonOpenBase = classType.shared.baseClasses.find(
-                                    (base) =>
-                                        isInstantiableClass(base) &&
-                                        ClassType.isTypedDictClass(base) &&
-                                        ClassType.isTypedDictEffectivelyClosed(base)
-                                );
-                                if (nonOpenBase) {
-                                    addDiagnostic(
-                                        DiagnosticRule.reportGeneralTypeIssues,
-                                        LocMessage.typedDictClosedFalseNonOpenBase().format({
-                                            name: (nonOpenBase as ClassType).shared.name,
-                                        }),
-                                        arg.d.valueExpr
-                                    );
-                                }
-                            }
-
-                            if (sawClosedOrExtraItems) {
-                                addDiagnostic(
-                                    DiagnosticRule.reportGeneralTypeIssues,
-                                    LocMessage.typedDictExtraItemsClosed(),
-                                    arg.d.valueExpr
-                                );
-                            }
-
-                            sawClosedOrExtraItems = true;
-                        }
-                    } else if (arg.d.name.d.value === 'extra_items') {
-                        // Record a reference to the expression but don't evaluate it yet.
-                        // It may refer to the class itself.
-                        classType.shared.typedDictExtraItemsExpr = arg.d.valueExpr;
-                        classType.shared.flags |= ClassTypeFlags.TypedDictEffectivelyClosed;
-
-                        if (ClassType.isTypedDictMarkedClosed(classType)) {
-                            addDiagnostic(
-                                DiagnosticRule.reportGeneralTypeIssues,
-                                LocMessage.typedDictExtraItemsClosed(),
-                                classType.shared.typedDictExtraItemsExpr
-                            );
-                        }
-
-                        if (sawClosedOrExtraItems) {
-                            addDiagnostic(
-                                DiagnosticRule.reportGeneralTypeIssues,
-                                LocMessage.typedDictExtraItemsClosed(),
-                                arg.d.valueExpr
-                            );
-                        }
-
-                        sawClosedOrExtraItems = true;
-                    } else {
-                        addDiagnostic(
-                            DiagnosticRule.reportGeneralTypeIssues,
-                            LocMessage.typedDictInitsubclassParameter().format({ name: arg.d.name.d.value }),
-                            arg
-                        );
-                    }
+                    applyTypedDictClassKeywordArg(evaluatorInterface, classType, arg, typedDictOptionState, nodeInfo);
                 } else if (arg.d.name.d.value === 'metaclass') {
                     if (metaclassNode) {
                         addDiagnostic(DiagnosticRule.reportGeneralTypeIssues, LocMessage.metaclassDuplicate(), arg);
@@ -13885,32 +13829,9 @@ export function createTypeEvaluator(
             // the current class may depend on them and register for deferred completion.
             registerDeferredClassCompletion(node, /* dependsUpon */ undefined);
 
-            // Synthesize TypedDict methods.
+            // Validate and finalize TypedDict classes (base-class checks + synthesized methods).
             if (ClassType.isTypedDictClass(classType)) {
-                // TypedDict classes must derive only from other TypedDict classes.
-                let foundInvalidBaseClass = false;
-                const diag = new DiagnosticAddendum();
-
-                classType.shared.baseClasses.forEach((baseClass) => {
-                    if (
-                        isClass(baseClass) &&
-                        !ClassType.isTypedDictClass(baseClass) &&
-                        !ClassType.isBuiltIn(baseClass, ['_TypedDict', 'TypedDictFallback', 'Generic'])
-                    ) {
-                        foundInvalidBaseClass = true;
-                        diag.addMessage(LocAddendum.typedDictBaseClass().format({ type: baseClass.shared.name }));
-                    }
-                });
-
-                if (foundInvalidBaseClass) {
-                    addDiagnostic(
-                        DiagnosticRule.reportGeneralTypeIssues,
-                        LocMessage.typedDictBaseClass() + diag.getString(),
-                        node.d.name
-                    );
-                }
-
-                synthesizeTypedDictClassMethods(evaluatorInterface, node, classType, nodeInfo);
+                finalizeTypedDictClass(evaluatorInterface, node, classType, nodeInfo);
             }
 
             // Synthesize dataclass methods.
@@ -13955,50 +13876,14 @@ export function createTypeEvaluator(
                     synthesizeMethods();
                 } else {
                     if (ClassType.isDataClassGenerateSlots(classType)) {
-                        classType.shared.synthesizeDataClassSlotsDeferred = () =>
-                            synthesizeDataClassSlots(evaluatorInterface, classType);
+                        registerPendingDataClassSlots(evaluatorTypeState, classType, () =>
+                            synthesizeDataClassSlots(evaluatorInterface, classType)
+                        );
                     }
 
-                    classType.shared.synthesizeMethodsDeferred = () => {
-                        delete classType.shared.synthesizeMethodsDeferred;
-                        synthesizeMethods();
-                    };
+                    registerPendingClassMethodSynthesis(evaluatorTypeState, classType, synthesizeMethods);
                 }
             }
-
-            // Build a complete list of all slots names defined by the class hierarchy.
-            // This needs to be done after dataclass processing.
-            classType.shared.calculateInheritedSlotsNamesDeferred = () => {
-                delete classType.shared.calculateInheritedSlotsNamesDeferred;
-
-                if (classType.shared.localSlotsNames) {
-                    let isLimitedToSlots = true;
-                    const extendedSlotsNames = Array.from(classType.shared.localSlotsNames);
-
-                    classType.shared.baseClasses.forEach((baseClass) => {
-                        if (isInstantiableClass(baseClass)) {
-                            if (
-                                !ClassType.isBuiltIn(baseClass, 'object') &&
-                                !ClassType.isBuiltIn(baseClass, 'type') &&
-                                !ClassType.isBuiltIn(baseClass, 'Generic')
-                            ) {
-                                const inheritedSlotsNames = ClassType.getInheritedSlotsNames(baseClass);
-                                if (inheritedSlotsNames) {
-                                    appendArray(extendedSlotsNames, inheritedSlotsNames);
-                                } else {
-                                    isLimitedToSlots = false;
-                                }
-                            }
-                        } else {
-                            isLimitedToSlots = false;
-                        }
-                    });
-
-                    if (isLimitedToSlots) {
-                        classType.shared.inheritedSlotsNamesCached = extendedSlotsNames;
-                    }
-                }
-            };
 
             // If Any is defined using a class statement, treat it as a special form.
             if (node.d.name.d.value === 'Any' && fileInfo.isTypingStubFile) {
@@ -14162,6 +14047,7 @@ export function createTypeEvaluator(
             if (!metaclassCallsInitSubclass) {
                 // See if the metaclass has a `__new__` method that accepts keyword parameters.
                 newMethodMember = lookUpClassMember(
+                    evaluatorTypeState,
                     classType.shared.effectiveMetaclass,
                     '__new__',
                     MemberAccessFlags.SkipTypeBaseClass
@@ -14887,6 +14773,7 @@ export function createTypeEvaluator(
             const methodName = functionNode.d.name.d.value;
 
             const baseClassMemberInfo = lookUpClassMember(
+                evaluatorTypeState,
                 containingClassType,
                 methodName,
                 MemberAccessFlags.SkipOriginalClass
@@ -16655,7 +16542,7 @@ export function createTypeEvaluator(
         decls: Declaration[],
         synthesizedTypes: SynthesizedTypeInfo[]
     ) {
-        const lookupResults = lookUpClassMember(baseType, paramName);
+        const lookupResults = lookUpClassMember(evaluatorTypeState, baseType, paramName);
         if (!lookupResults) {
             return;
         }
@@ -18057,7 +17944,7 @@ export function createTypeEvaluator(
             // as though all type parameters are invariant.
             assignClassToSelfStack.push({ class: destType, assumedVariance });
 
-            ClassType.getSymbolTable(destType).forEach((symbol, name) => {
+            getClassSymbolTable(evaluatorTypeState, destType).forEach((symbol, name) => {
                 if (!isAssignable || symbol.isIgnoredForProtocolMatch()) {
                     return;
                 }
@@ -18067,7 +17954,7 @@ export function createTypeEvaluator(
                     return;
                 }
 
-                const memberInfo = lookUpClassMember(srcType, name);
+                const memberInfo = lookUpClassMember(evaluatorTypeState, srcType, name);
                 assert(memberInfo !== undefined);
 
                 let destMemberType = getEffectiveTypeOfSymbol(symbol);
@@ -19251,7 +19138,12 @@ export function createTypeEvaluator(
     }
 
     function classGetItemReturnsGenericAlias(classType: ClassType): boolean {
-        const member = lookUpClassMember(classType, '__class_getitem__', MemberAccessFlags.SkipInstanceMembers);
+        const member = lookUpClassMember(
+            evaluatorTypeState,
+            classType,
+            '__class_getitem__',
+            MemberAccessFlags.SkipInstanceMembers
+        );
         if (!member) {
             return false;
         }
@@ -19762,6 +19654,7 @@ export function createTypeEvaluator(
         codeFlowEngine,
         evaluateTypesForStatement,
         evaluatorOptions,
+        evaluatorTypeState,
         getAbstractSymbolInfo,
         getBoundMagicMethod,
         getEffectiveTypeOfSymbol,
@@ -19837,6 +19730,7 @@ export function createTypeEvaluator(
     const returnTypeInference = createReturnTypeInference({
         codeFlowEngine,
         convertSpecialFormToRuntimeValue,
+        evaluatorTypeState,
         getTupleClassType,
         getTypeOfExpression,
         getTypeOfFunction,
@@ -19887,6 +19781,7 @@ export function createTypeEvaluator(
         addDiagnostic,
         assignType,
         evaluatorInterface,
+        evaluatorTypeState,
         getEffectiveTypeOfSymbol,
         getScopeForNode,
         getScopeIdForNode,
@@ -20179,6 +20074,8 @@ export function createTypeEvaluator(
             },
         });
     }
+
+    registerEvaluatorTypeState(evaluatorInterface, evaluatorTypeState);
 
     return evaluatorInterface;
 }

@@ -30,6 +30,7 @@ import { ConstraintSolution } from './constraintSolution';
 import { ConstraintTracker } from './constraintTracker';
 import { createFunctionFromConstructor, getBoundInitMethod } from './constructors';
 import { DeclarationType, VariableDeclaration } from './declaration';
+import { clearPendingDataClassSlots, ensureDataClassSlotsSynthesized, getDataClassEntries } from './evaluatorTypeState';
 import { createNamedTupleReplaceFromDunderReplace, updateNamedTupleBaseClass } from './namedTuples';
 import {
     getClassFullName,
@@ -88,11 +89,11 @@ import {
     synthesizeTypeVarForSelfCls,
 } from './typeUtils';
 
-function getInheritedDataClassSlotsNames(classType: ClassType) {
+function getInheritedDataClassSlotsNames(evaluator: TypeEvaluator, classType: ClassType) {
     const inheritedSlotsNames = new Set<string>();
     classType.shared.mro.slice(1).forEach((mroClass) => {
         if (isInstantiableClass(mroClass)) {
-            mroClass.shared.synthesizeDataClassSlotsDeferred?.();
+            ensureDataClassSlotsSynthesized(evaluator, mroClass);
             mroClass.shared.localSlotsNames?.forEach((name) => inheritedSlotsNames.add(name));
         }
     });
@@ -118,65 +119,57 @@ function isDataClassKeywordOnlySeparator(
 
 // Calculate generated slots without forcing deferred dataclass method synthesis.
 export function synthesizeDataClassSlots(evaluator: TypeEvaluator, classType: ClassType) {
-    delete classType.shared.synthesizeDataClassSlotsDeferred;
+    clearPendingDataClassSlots(evaluator, classType);
 
     if (!ClassType.isDataClassGenerateSlots(classType) || classType.shared.localSlotsNames !== undefined) {
         return;
     }
 
-    const inheritedSlotsNames = getInheritedDataClassSlotsNames(classType);
+    const inheritedSlotsNames = getInheritedDataClassSlotsNames(evaluator, classType);
     const localSlotsNames: string[] = [];
     const localFields = [...classType.shared.fields.entries()];
 
-    const synthesizeMethodsDeferred = classType.shared.synthesizeMethodsDeferred;
-    delete classType.shared.synthesizeMethodsDeferred;
-    try {
-        localFields.forEach(([name, symbol]) => {
-            if (symbol.isIgnoredForProtocolMatch() || name === '__hash__') {
-                return;
-            }
-
-            let variableDecl = symbol.getTypedDeclarations().find((decl): decl is VariableDeclaration => {
-                if (decl.type !== DeclarationType.Variable) {
-                    return false;
-                }
-
-                const container = getEnclosingClassOrFunction(decl.node);
-                return container?.nodeType === ParseNodeType.Class;
-            });
-
-            if (!variableDecl) {
-                variableDecl = symbol
-                    .getDeclarations()
-                    .find(
-                        (decl): decl is VariableDeclaration =>
-                            decl.type === DeclarationType.Variable && !decl.typeAnnotationNode && !!decl.isFinal
-                    );
-            }
-
-            if (variableDecl?.node.parent?.nodeType !== ParseNodeType.TypeAnnotation) {
-                variableDecl = undefined;
-            }
-
-            const isKeywordOnlySeparator =
-                !!variableDecl?.typeAnnotationNode &&
-                isDataClassKeywordOnlySeparator(evaluator, symbol, variableDecl.typeAnnotationNode);
-
-            if (
-                variableDecl &&
-                !symbol.isClassVar() &&
-                !symbol.isInitVar() &&
-                !isKeywordOnlySeparator &&
-                !inheritedSlotsNames.has(name)
-            ) {
-                localSlotsNames.push(name);
-            }
-        });
-    } finally {
-        if (synthesizeMethodsDeferred && !classType.shared.synthesizeMethodsDeferred) {
-            classType.shared.synthesizeMethodsDeferred = synthesizeMethodsDeferred;
+    localFields.forEach(([name, symbol]) => {
+        if (symbol.isIgnoredForProtocolMatch() || name === '__hash__') {
+            return;
         }
-    }
+
+        let variableDecl = symbol.getTypedDeclarations().find((decl): decl is VariableDeclaration => {
+            if (decl.type !== DeclarationType.Variable) {
+                return false;
+            }
+
+            const container = getEnclosingClassOrFunction(decl.node);
+            return container?.nodeType === ParseNodeType.Class;
+        });
+
+        if (!variableDecl) {
+            variableDecl = symbol
+                .getDeclarations()
+                .find(
+                    (decl): decl is VariableDeclaration =>
+                        decl.type === DeclarationType.Variable && !decl.typeAnnotationNode && !!decl.isFinal
+                );
+        }
+
+        if (variableDecl?.node.parent?.nodeType !== ParseNodeType.TypeAnnotation) {
+            variableDecl = undefined;
+        }
+
+        const isKeywordOnlySeparator =
+            !!variableDecl?.typeAnnotationNode &&
+            isDataClassKeywordOnlySeparator(evaluator, symbol, variableDecl.typeAnnotationNode);
+
+        if (
+            variableDecl &&
+            !symbol.isClassVar() &&
+            !symbol.isInitVar() &&
+            !isKeywordOnlySeparator &&
+            !inheritedSlotsNames.has(name)
+        ) {
+            localSlotsNames.push(name);
+        }
+    });
 
     classType.shared.localSlotsNames = localSlotsNames;
     classType.shared.hasNonEmptySlots = localSlotsNames.length > 0;
@@ -246,7 +239,7 @@ export function synthesizeDataClassMethods(
     const localDataClassEntries: DataClassEntry[] = [];
     const fullDataClassEntries: DataClassEntry[] = [];
     const namedTupleEntries = new Set<string>();
-    const allAncestorsKnown = addInheritedDataClassEntries(classType, fullDataClassEntries);
+    const allAncestorsKnown = addInheritedDataClassEntries(evaluator, classType, fullDataClassEntries);
 
     if (!allAncestorsKnown) {
         // If one or more ancestor classes have an unknown type, we cannot
@@ -927,9 +920,9 @@ export function synthesizeDataClassMethods(
     }
 
     if (ClassType.isDataClassGenerateSlots(classType) && classType.shared.localSlotsNames === undefined) {
-        delete classType.shared.synthesizeDataClassSlotsDeferred;
+        clearPendingDataClassSlots(evaluator, classType);
 
-        const inheritedSlotsNames = getInheritedDataClassSlotsNames(classType);
+        const inheritedSlotsNames = getInheritedDataClassSlotsNames(evaluator, classType);
 
         classType.shared.localSlotsNames = localDataClassEntries
             .filter(
@@ -1297,13 +1290,17 @@ function transformDescriptorType(evaluator: TypeEvaluator, type: Type): Type {
 // the specified class. These entries must be unique and in reverse-MRO
 // order. Returns true if all of the class types in the hierarchy are
 // known, false if one or more are unknown.
-export function addInheritedDataClassEntries(classType: ClassType, entries: DataClassEntry[]) {
+export function addInheritedDataClassEntries(
+    evaluator: TypeEvaluator,
+    classType: ClassType,
+    entries: DataClassEntry[]
+) {
     let allAncestorsAreKnown = true;
 
     ClassType.getReverseMro(classType).forEach((mroClass) => {
         if (isInstantiableClass(mroClass)) {
             const solution = buildSolutionFromSpecializedClass(mroClass);
-            const dataClassEntries = ClassType.getDataClassEntries(mroClass);
+            const dataClassEntries = getDataClassEntries(evaluator, mroClass);
 
             // Add the entries to the end of the list, replacing same-named
             // entries if found.

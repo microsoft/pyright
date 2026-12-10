@@ -80,7 +80,12 @@ function applyPartialTransform(
         return undefined;
     }
 
-    const callMemberResult = lookUpObjectMember(result.returnType, '__call__', MemberAccessFlags.SkipInstanceMembers);
+    const callMemberResult = lookUpObjectMember(
+        evaluator,
+        result.returnType,
+        '__call__',
+        MemberAccessFlags.SkipInstanceMembers
+    );
     if (!callMemberResult || !isTypeSame(convertToInstance(callMemberResult.classType), result.returnType)) {
         return undefined;
     }

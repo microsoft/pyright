@@ -12,6 +12,7 @@ import { KeywordType, OperatorType } from '../../parser/tokenizerTypes';
 import { AnalyzerNodeInfoAccessor, getInfoReader } from '../analyzerNodeInfo';
 import { ConstraintTracker } from '../constraintTracker';
 import { hasStandardEnumConstruction, transformTypeForEnumMember } from '../enums';
+import { getDisjointBase } from '../evaluatorTypeState';
 import { customMetaclassSupportsMethod } from '../operations';
 import { isScopeContainedWithin } from '../scopeUtils';
 import { getTypedDictMembersForClass } from '../typedDicts';
@@ -1149,8 +1150,8 @@ export function getIsInstanceClassTypes(
             if (
                 leftType &&
                 rightType &&
-                !customMetaclassSupportsMethod(leftType, '__or__') &&
-                !customMetaclassSupportsMethod(rightType, '__ror__')
+                !customMetaclassSupportsMethod(evaluator, leftType, '__or__') &&
+                !customMetaclassSupportsMethod(evaluator, rightType, '__ror__')
             ) {
                 // Match the union evaluator's normalization of None operands to NoneType.
                 const adjustedLeftType = isNoneInstance(leftType)
@@ -1242,7 +1243,7 @@ export function narrowTypeForInstanceOrSubclass(
             return (
                 !isInstantiableClass(concreteFilterType) ||
                 !ClassType.isFinal(concreteFilterType) ||
-                !customMetaclassSupportsMethod(concreteFilterType, '__subclasscheck__')
+                !customMetaclassSupportsMethod(evaluator, concreteFilterType, '__subclasscheck__')
             );
         });
     }
@@ -1435,7 +1436,7 @@ export function narrowTypeForContainerType(
                 isInstantiableClass(tupleEntry.type) &&
                 ClassType.isFinal(tupleEntry.type) &&
                 tupleEntry.type.shared.typeParams.length === 0 &&
-                !lookUpClassMember(tupleEntry.type, '__class_getitem__')
+                !lookUpClassMember(evaluator, tupleEntry.type, '__class_getitem__')
             ) {
                 typesToEliminate.push(tupleEntry.type);
             }
@@ -1523,19 +1524,20 @@ export function getElementTypeForContainerNarrowing(containerType: Type): Type |
     return containerType.priv.typeArgs[0];
 }
 
-function getStringLiteralForStrEnumMember(enumMember: ClassType): ClassType | undefined {
+function getStringLiteralForStrEnumMember(evaluator: TypeEvaluator, enumMember: ClassType): ClassType | undefined {
     const literalValue = enumMember.priv.literalValue;
     if (
         !(literalValue instanceof EnumLiteral) ||
         !ClassType.isEnumClass(enumMember) ||
         !derivesFromStdlibClass(enumMember, 'str') ||
         ClassType.isEnumMemberSetMayBeIncomplete(enumMember) ||
-        !hasStandardEnumConstruction(enumMember)
+        !hasStandardEnumConstruction(evaluator, enumMember)
     ) {
         return undefined;
     }
 
     const equalityMember = lookUpObjectMember(
+        evaluator,
         enumMember,
         '__eq__',
         MemberAccessFlags.SkipObjectBaseClass | MemberAccessFlags.SkipInstanceMembers
@@ -1575,7 +1577,7 @@ export function narrowTypeForContainerElementType(evaluator: TypeEvaluator, refe
                 (referenceSubtype.priv.isExactStringFlow || isLiteralType(referenceSubtype)) &&
                 isClassInstance(elementSubtype)
             ) {
-                const stringLiteral = getStringLiteralForStrEnumMember(elementSubtype);
+                const stringLiteral = getStringLiteralForStrEnumMember(evaluator, elementSubtype);
                 // A broad string type can admit the enum member or another equal string subtype,
                 // so convert to the primitive literal only when the reference is an exact str.
                 if (stringLiteral && evaluator.assignType(referenceSubtype, stringLiteral)) {
@@ -1811,9 +1813,9 @@ export function narrowTypeForDiscriminatedLiteralFieldComparison(
         let memberInfo: ClassMember | undefined;
 
         if (isClassInstance(subtype)) {
-            memberInfo = lookUpObjectMember(subtype, memberName);
+            memberInfo = lookUpObjectMember(evaluator, subtype, memberName);
         } else if (isInstantiableClass(subtype)) {
-            memberInfo = lookUpClassMember(subtype, memberName);
+            memberInfo = lookUpClassMember(evaluator, subtype, memberName);
         }
 
         if (memberInfo && memberInfo.isTypeDeclared) {
@@ -1855,9 +1857,9 @@ export function narrowTypeForDiscriminatedFieldNoneComparison(
     return mapSubtypes(referenceType, (subtype) => {
         let memberInfo: ClassMember | undefined;
         if (isClassInstance(subtype)) {
-            memberInfo = lookUpObjectMember(subtype, memberName);
+            memberInfo = lookUpObjectMember(evaluator, subtype, memberName);
         } else if (isInstantiableClass(subtype)) {
-            memberInfo = lookUpClassMember(subtype, memberName);
+            memberInfo = lookUpClassMember(evaluator, subtype, memberName);
         }
 
         if (memberInfo && memberInfo.isTypeDeclared) {
@@ -1928,7 +1930,7 @@ export function narrowTypeForTypeIs(
         : hasIdentityEqualitySemantics;
     if (
         metaclassEqualityResults &&
-        classTypes.some((classType) => !hasEqualitySemantics(classType, metaclassEqualityResults))
+        classTypes.some((classType) => !hasEqualitySemantics(evaluator, classType, metaclassEqualityResults))
     ) {
         return type;
     }
@@ -1966,7 +1968,7 @@ export function narrowTypeForTypeIs(
                         : ClassType.cloneAsInstantiable(subtype);
                     if (
                         metaclassEqualityResults &&
-                        !hasEqualitySemantics(instantiableSubtype, metaclassEqualityResults)
+                        !hasEqualitySemantics(evaluator, instantiableSubtype, metaclassEqualityResults)
                     ) {
                         return unexpandedSubtype;
                     }
@@ -2068,7 +2070,7 @@ export function narrowTypeForTypeIs(
                             (ClassType.isFinal(classType) ||
                                 isLiteral ||
                                 ClassType.isFinal(instantiableSubtype) ||
-                                areDisjointBasesIncompatible(instantiableSubtype, classType)) &&
+                                areDisjointBasesIncompatible(evaluator, instantiableSubtype, classType)) &&
                             !evaluator.assignType(ClassType.cloneAsInstance(classType), subtype) &&
                             !evaluator.assignType(subtype, ClassType.cloneAsInstance(classType))
                         ) {
@@ -2120,6 +2122,7 @@ function hasUnresolvedMetaclassInMro(classType: ClassType): boolean {
 }
 
 function hasIdentityEqualitySemantics(
+    evaluator: TypeEvaluator,
     classType: ClassType,
     metaclassEqualityResults: Map<ClassDetailsShared, boolean>
 ): boolean {
@@ -2131,10 +2134,11 @@ function hasIdentityEqualitySemantics(
         return false;
     }
 
-    return hasDeclaredIdentityEqualitySemantics(classType, metaclassEqualityResults);
+    return hasDeclaredIdentityEqualitySemantics(evaluator, classType, metaclassEqualityResults);
 }
 
 function hasDeclaredIdentityEqualitySemantics(
+    evaluator: TypeEvaluator,
     classType: ClassType,
     metaclassEqualityResults: Map<ClassDetailsShared, boolean>
 ): boolean {
@@ -2159,7 +2163,8 @@ function hasDeclaredIdentityEqualitySemantics(
     }
 
     const result =
-        !customMetaclassSupportsMethod(classType, '__eq__') && !customMetaclassSupportsMethod(classType, '__ne__');
+        !customMetaclassSupportsMethod(evaluator, classType, '__eq__') &&
+        !customMetaclassSupportsMethod(evaluator, classType, '__ne__');
     metaclassEqualityResults.set(metaclass.shared, result);
     return result;
 }
@@ -2173,7 +2178,7 @@ export function narrowTypeForClassComparison(
 ): Type {
     // Limit reuse to this invocation so results cannot outlive the evaluation that established them.
     const metaclassEqualityResults = isIsOperator ? undefined : new Map<ClassDetailsShared, boolean>();
-    if (metaclassEqualityResults && !hasIdentityEqualitySemantics(classType, metaclassEqualityResults)) {
+    if (metaclassEqualityResults && !hasIdentityEqualitySemantics(evaluator, classType, metaclassEqualityResults)) {
         return referenceType;
     }
 
@@ -2194,7 +2199,7 @@ export function narrowTypeForClassComparison(
         if (
             metaclassEqualityResults &&
             (!isInstantiableClass(concreteSubtype) ||
-                !hasIdentityEqualitySemantics(concreteSubtype, metaclassEqualityResults))
+                !hasIdentityEqualitySemantics(evaluator, concreteSubtype, metaclassEqualityResults))
         ) {
             return subtype;
         }
@@ -2533,9 +2538,13 @@ export function isNameSameScope(evaluator: TypeEvaluator, reference: NameNode, e
     return isScopeContainedWithin(refScope, exprScope);
 }
 
-export function areDisjointBasesIncompatible(classType1: ClassType, classType2: ClassType): boolean {
-    const base1 = ClassType.getDisjointBase(classType1);
-    const base2 = ClassType.getDisjointBase(classType2);
+export function areDisjointBasesIncompatible(
+    evaluator: TypeEvaluator,
+    classType1: ClassType,
+    classType2: ClassType
+): boolean {
+    const base1 = getDisjointBase(evaluator, classType1);
+    const base2 = getDisjointBase(evaluator, classType2);
     return !!base1 && !!base2 && !ClassType.getMostDerivedDisjointBase([base1, base2]);
 }
 

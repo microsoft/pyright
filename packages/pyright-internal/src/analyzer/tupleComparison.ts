@@ -90,7 +90,7 @@ function inferTupleComparison(
     };
     const lookupMethod = (type: Type, name: string, flags?: MemberAccessFlags) => {
         const cls = runtimeClass(type);
-        return cls ? lookUpClassMember(cls, name, flags) : undefined;
+        return cls ? lookUpClassMember(evaluator, cls, name, flags) : undefined;
     };
     const isBuiltinOrderingMethod = (type: Type, name: string): boolean => {
         const member = lookupMethod(type, name);

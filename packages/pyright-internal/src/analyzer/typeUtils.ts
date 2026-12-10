@@ -12,6 +12,12 @@ import { assert } from '../common/debug';
 import { ParamCategory } from '../parser/parseNodes';
 import { ConstraintSolution, ConstraintSolutionSet } from './constraintSolution';
 import { DeclarationType } from './declaration';
+import {
+    EvaluatorTypeState,
+    EvaluatorTypeStateSource,
+    getClassSymbolTable,
+    getEvaluatorTypeState,
+} from './evaluatorTypeState';
 import { Symbol, SymbolFlags, SymbolTable } from './symbol';
 import { isEffectivelyClassVar, isTypedDictMemberAccessedThroughIndex } from './symbolUtils';
 import {
@@ -1375,7 +1381,7 @@ export function isCallableType(type: Type): boolean {
             return true;
         }
 
-        const callMember = lookUpObjectMember(type, '__call__', MemberAccessFlags.SkipInstanceMembers);
+        const callMember = lookUpObjectMemberInternal(type, '__call__', MemberAccessFlags.SkipInstanceMembers);
         return !!callMember;
     }
 
@@ -1404,13 +1410,13 @@ export function isMaybeDescriptorInstance(type: Type, requireSetter = false): bo
     }
 
     // Traverse MRO so descriptor subclasses are detected
-    const getMember = lookUpObjectMember(type, '__get__');
+    const getMember = lookUpObjectMemberInternal(type, '__get__');
     if (!getMember) {
         return false;
     }
 
     if (requireSetter) {
-        const setMember = lookUpObjectMember(type, '__set__');
+        const setMember = lookUpObjectMemberInternal(type, '__set__');
         if (!setMember) {
             return false;
         }
@@ -1437,7 +1443,7 @@ export function isMaybeDescriptorClass(type: Type): boolean {
         return false;
     }
 
-    return !!lookUpClassMember(type, '__get__');
+    return !!lookUpClassMemberInternal(type, '__get__');
 }
 
 export function isTupleGradualForm(type: Type) {
@@ -1661,17 +1667,18 @@ export function transformExpectedType(
 // a set of all the symbols (indexed by symbol name) that are part of
 // that protocol and its protocol parent classes. If a same-named symbol
 // appears in a parent and a child, the child overrides the parent.
-export function getProtocolSymbols(classType: ClassType) {
+export function getProtocolSymbols(evaluator: EvaluatorTypeStateSource, classType: ClassType) {
     const symbolMap = new Map<string, ClassMember>();
 
     if ((classType.shared.flags & ClassTypeFlags.ProtocolClass) !== 0) {
-        getProtocolSymbolsRecursive(classType, symbolMap, ClassTypeFlags.ProtocolClass);
+        getProtocolSymbolsRecursive(evaluator, classType, symbolMap, ClassTypeFlags.ProtocolClass);
     }
 
     return symbolMap;
 }
 
 export function getProtocolSymbolsRecursive(
+    evaluator: EvaluatorTypeStateSource,
     classType: ClassType,
     symbolMap: Map<string, ClassMember>,
     classFlags = ClassTypeFlags.ProtocolClass,
@@ -1691,12 +1698,12 @@ export function getProtocolSymbolsRecursive(
 
     classType.shared.baseClasses.forEach((baseClass) => {
         if (isClass(baseClass) && (baseClass.shared.flags & classFlags) !== 0) {
-            getProtocolSymbolsRecursive(baseClass, symbolMap, classFlags, recursionCount + 1);
+            getProtocolSymbolsRecursive(evaluator, baseClass, symbolMap, classFlags, recursionCount + 1);
         }
     });
 
     if ((classType.shared.flags & classFlags) !== 0) {
-        ClassType.getSymbolTable(classType).forEach((symbol, name) => {
+        getClassSymbolTable(evaluator, classType).forEach((symbol, name) => {
             if (!symbol.isIgnoredForProtocolMatch()) {
                 symbolMap.set(name, {
                     symbol,
@@ -1751,26 +1758,26 @@ export function getContainerDepth(type: Type, recursionCount = 0) {
     return 1 + maxChildDepth;
 }
 
-export function lookUpObjectMember(
+function lookUpObjectMemberInternal(
     objectType: ClassType,
     memberName: string,
     flags = MemberAccessFlags.Default,
-    skipMroClass?: ClassType | undefined
+    skipMroClass?: ClassType | undefined,
+    state?: EvaluatorTypeState
 ): ClassMember | undefined {
     if (isClassInstance(objectType)) {
-        return lookUpClassMember(objectType, memberName, flags, skipMroClass);
+        return lookUpClassMemberInternal(objectType, memberName, flags, skipMroClass, state);
     }
 
     return undefined;
 }
 
-// Looks up a member in a class using the multiple-inheritance rules
-// defined by Python.
-export function lookUpClassMember(
+function lookUpClassMemberInternal(
     classType: ClassType,
     memberName: string,
     flags = MemberAccessFlags.Default,
-    skipMroClass?: ClassType | undefined
+    skipMroClass?: ClassType | undefined,
+    state?: EvaluatorTypeState
 ): ClassMember | undefined {
     // Look in the metaclass first.
     const metaclass = classType.shared.effectiveMetaclass;
@@ -1778,7 +1785,13 @@ export function lookUpClassMember(
     // Skip the "type" class as an optimization because it is known to not
     // define any instance variables, and it's by far the most common metaclass.
     if (metaclass && isClass(metaclass) && !ClassType.isBuiltIn(metaclass, 'type')) {
-        const metaMemberItr = getClassMemberIterator(metaclass, memberName, MemberAccessFlags.SkipClassMembers);
+        const metaMemberItr = getClassMemberIteratorInternal(
+            metaclass,
+            memberName,
+            MemberAccessFlags.SkipClassMembers,
+            undefined,
+            state
+        );
         let metaMember = metaMemberItr.next()?.value;
 
         // type.__dict__ describes class namespaces, not instance dictionaries.
@@ -1802,9 +1815,31 @@ export function lookUpClassMember(
         }
     }
 
-    const memberItr = getClassMemberIterator(classType, memberName, flags, skipMroClass);
+    const memberItr = getClassMemberIteratorInternal(classType, memberName, flags, skipMroClass, state);
 
     return memberItr.next()?.value;
+}
+
+export function lookUpObjectMember(
+    evaluator: EvaluatorTypeStateSource,
+    objectType: ClassType,
+    memberName: string,
+    flags = MemberAccessFlags.Default,
+    skipMroClass?: ClassType | undefined
+): ClassMember | undefined {
+    return lookUpObjectMemberInternal(objectType, memberName, flags, skipMroClass, getEvaluatorTypeState(evaluator));
+}
+
+// Looks up a member in a class using the multiple-inheritance rules
+// defined by Python.
+export function lookUpClassMember(
+    evaluator: EvaluatorTypeStateSource,
+    classType: ClassType,
+    memberName: string,
+    flags = MemberAccessFlags.Default,
+    skipMroClass?: ClassType | undefined
+): ClassMember | undefined {
+    return lookUpClassMemberInternal(classType, memberName, flags, skipMroClass, getEvaluatorTypeState(evaluator));
 }
 
 // Iterates members in a class matching memberName using the multiple-inheritance rules.
@@ -1817,11 +1852,22 @@ export function lookUpClassMember(
 // (self) -> Iterator[str].
 // If skipMroClass is defined, all MRO classes up to and including that class
 // are skipped.
-export function* getClassMemberIterator(
+export function getClassMemberIterator(
+    evaluator: EvaluatorTypeStateSource,
     classType: ClassType | AnyType | UnknownType,
     memberName: string,
     flags = MemberAccessFlags.Default,
     skipMroClass?: ClassType | undefined
+) {
+    return getClassMemberIteratorInternal(classType, memberName, flags, skipMroClass, getEvaluatorTypeState(evaluator));
+}
+
+function* getClassMemberIteratorInternal(
+    classType: ClassType | AnyType | UnknownType,
+    memberName: string,
+    flags = MemberAccessFlags.Default,
+    skipMroClass?: ClassType | undefined,
+    state?: EvaluatorTypeState
 ) {
     const declaredTypesOnly = (flags & MemberAccessFlags.DeclaredTypesOnly) !== 0;
     let skippedUndeclaredType = false;
@@ -1873,10 +1919,12 @@ export function* getClassMemberIterator(
                 continue;
             }
 
-            const memberFields = ClassType.getSymbolTable(specializedMroClass);
+            const memberFields = state
+                ? getClassSymbolTable(state, specializedMroClass)
+                : ClassType.getSymbolTable(specializedMroClass);
             const skipTdEntry =
                 (flags & MemberAccessFlags.SkipTypedDictEntries) !== 0 &&
-                specializedMroClass.shared.typedDictEntries?.knownItems.has(memberName);
+                ClassType.getTypedDictEntries(specializedMroClass)?.knownItems.has(memberName);
 
             // Look at instance members first if requested.
             if ((flags & MemberAccessFlags.SkipInstanceMembers) === 0) {
@@ -2048,7 +2096,11 @@ export function* getClassIterator(classType: Type, flags = ClassIteratorFlags.De
     return undefined;
 }
 
-export function getClassFieldsRecursive(classType: ClassType): Map<string, ClassMember> {
+export function getClassFieldsRecursive(
+    evaluator: EvaluatorTypeStateSource,
+    classType: ClassType
+): Map<string, ClassMember> {
+    const state = getEvaluatorTypeState(evaluator);
     const memberMap = new Map<string, ClassMember>();
 
     // Evaluate the types of members from the end of the MRO to the beginning.
@@ -2056,7 +2108,7 @@ export function getClassFieldsRecursive(classType: ClassType): Map<string, Class
         const specializedMroClass = partiallySpecializeType(mroClass, classType, /* typeClassType */ undefined);
 
         if (isClass(specializedMroClass)) {
-            ClassType.getSymbolTable(specializedMroClass).forEach((symbol, name) => {
+            getClassSymbolTable(state, specializedMroClass).forEach((symbol, name) => {
                 if (!symbol.isIgnoredForProtocolMatch() && symbol.hasTypedDeclarations()) {
                     memberMap.set(name, {
                         classType: specializedMroClass,
@@ -2406,8 +2458,11 @@ export function convertToInstance(type: TypeVarType, includeSubclasses?: boolean
 export function convertToInstance(type: Type, includeSubclasses?: boolean): Type;
 export function convertToInstance(type: Type, includeSubclasses = true): Type {
     // See if we've already performed this conversion and cached it.
-    if (type.cached?.instanceType && includeSubclasses) {
-        return type.cached.instanceType;
+    if (includeSubclasses) {
+        const cachedInstance = TypeBase.getCachedInfo(type)?.instanceType;
+        if (cachedInstance) {
+            return cachedInstance;
+        }
     }
 
     let result = mapSubtypes(
@@ -2481,10 +2536,7 @@ export function convertToInstance(type: Type, includeSubclasses = true): Type {
 
     if (type !== result && includeSubclasses) {
         // Cache the converted value for next time.
-        if (!type.cached) {
-            type.cached = {};
-        }
-        type.cached.instanceType = result;
+        TypeBase.getOrCreateCachedInfo(type).instanceType = result;
     }
 
     return result;
@@ -2492,8 +2544,9 @@ export function convertToInstance(type: Type, includeSubclasses = true): Type {
 
 export function convertToInstantiable(type: Type, includeSubclasses = true): Type {
     // See if we've already performed this conversion and cached it.
-    if (type.cached?.instantiableType) {
-        return type.cached.instantiableType;
+    const cachedInstantiable = TypeBase.getCachedInfo(type)?.instantiableType;
+    if (cachedInstantiable) {
+        return cachedInstantiable;
     }
 
     const result = mapSubtypes(type, (subtype) => {
@@ -2516,21 +2569,24 @@ export function convertToInstantiable(type: Type, includeSubclasses = true): Typ
 
     if (type !== result) {
         // Cache the converted value for next time.
-        if (!type.cached) {
-            type.cached = {};
-        }
-        type.cached.instantiableType = result;
+        TypeBase.getOrCreateCachedInfo(type).instantiableType = result;
     }
 
     return result;
 }
 
-export function getMembersForClass(classType: ClassType, symbolTable: SymbolTable, includeInstanceVars: boolean) {
+export function getMembersForClass(
+    evaluator: EvaluatorTypeStateSource,
+    classType: ClassType,
+    symbolTable: SymbolTable,
+    includeInstanceVars: boolean
+) {
+    const state = getEvaluatorTypeState(evaluator);
     classType.shared.mro.forEach((mroClass) => {
         if (isInstantiableClass(mroClass)) {
             // Add any new member variables from this class.
             const isClassTypedDict = ClassType.isTypedDictClass(mroClass);
-            ClassType.getSymbolTable(mroClass).forEach((symbol, name) => {
+            getClassSymbolTable(state, mroClass).forEach((symbol, name) => {
                 if (
                     symbol.isClassMember() ||
                     symbol.isNamedTupleMemberMember() ||
@@ -2560,7 +2616,7 @@ export function getMembersForClass(classType: ClassType, symbolTable: SymbolTabl
         if (metaclass && isInstantiableClass(metaclass)) {
             for (const mroClass of metaclass.shared.mro) {
                 if (isInstantiableClass(mroClass)) {
-                    ClassType.getSymbolTable(mroClass).forEach((symbol, name) => {
+                    getClassSymbolTable(state, mroClass).forEach((symbol, name) => {
                         const existingSymbol = symbolTable.get(name);
 
                         if (!existingSymbol) {
@@ -2994,17 +3050,17 @@ export function requiresSpecialization(
 
     // Is the answer cached?
     const canUseCache = !options?.ignorePseudoGeneric && !options?.ignoreSelf;
-    if (canUseCache && type.cached?.requiresSpecialization !== undefined) {
-        return type.cached.requiresSpecialization;
+    if (canUseCache) {
+        const cachedValue = TypeBase.getCachedInfo(type)?.requiresSpecialization;
+        if (cachedValue !== undefined) {
+            return cachedValue;
+        }
     }
 
     const result = _requiresSpecialization(type, options, recursionCount);
 
     if (canUseCache) {
-        if (type.cached === undefined) {
-            type.cached = {};
-        }
-        type.cached.requiresSpecialization = result;
+        TypeBase.getOrCreateCachedInfo(type).requiresSpecialization = result;
     }
 
     return result;

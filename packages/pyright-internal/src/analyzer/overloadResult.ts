@@ -164,7 +164,6 @@ export function projectOverloadResultBaseline(
                     const clone = FunctionType.specialize(value, { parameterTypes, parameterDefaultTypes, returnType });
                     clone.priv.strippedFirstParamType = strippedFirstParamType;
                     clone.priv.boundToType = boundToType;
-                    clone.priv.callSiteReturnTypeCache = undefined;
                     if (value.shared.inferredReturnType && inferredReturnType) {
                         clone.shared = {
                             ...clone.shared,

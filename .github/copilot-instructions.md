@@ -95,6 +95,8 @@ Source files are processed through these phases in order:
 
 **Type Evaluator ownership pattern**: `typeEvaluator.ts` keeps evaluator state in the `createTypeEvaluator()` closure. Topic modules in `analyzer/typeEvaluator/` receive narrow private contexts; mutable bindings use live accessors rather than snapshots. Keep the public `TypeEvaluator` API in `typeEvaluatorTypes.ts` unchanged, and do not back-import `typeEvaluator.ts` from extracted modules or `codeFlowEngine.ts`. See the [architecture guide](../docs/type-evaluator-architecture.md). Current upstream implementations supersede historical refactor algorithms.
 
+**Type state ownership & mutation boundaries**: Keep `Type` objects (`analyzer/types.ts`) free of derived read caches, deferred mutation thunks, and lazy AST references; store evaluator-scoped lazy state in `analyzer/evaluatorTypeState.ts` (`EvaluatorTypeState`), keep `types.ts` getters pure, and keep feature rules/queries in their owning domain module (e.g., `typedDicts.ts`). See [type state ownership](../docs/type-state-ownership.md) for invariants, gotchas, and the continuation roadmap.
+
 **Service → Program → SourceFile**: A `Service` manages a `Program`, which tracks `SourceFile` instances. The `Program` coordinates analysis ordering, prioritizing open editor files and their dependencies.
 
 **Typeshed fallback**: `packages/pyright-internal/typeshed-fallback/` contains a bundled copy of typeshed stubs. This provides the Python stdlib type stubs when no external typeshed is available.

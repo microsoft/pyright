@@ -30,6 +30,7 @@ import { ConstraintTracker } from '../constraintTracker';
 import { validateConstructorArgs } from '../constructors';
 import { Declaration, DeclarationType, FunctionDeclaration } from '../declaration';
 import { FunctionDecoratorInfo, getFunctionInfoFromDecorators } from '../decorators';
+import { EvaluatorTypeState, getClassSymbolTable } from '../evaluatorTypeState';
 import * as ParseTreeUtils from '../parseTreeUtils';
 import { Scope } from '../scope';
 import * as ScopeUtils from '../scopeUtils';
@@ -116,6 +117,7 @@ interface Context {
     readonly addDiagnostic: TypeEvaluator['addDiagnostic'];
     readonly assignType: TypeEvaluator['assignType'];
     readonly evaluatorInterface: TypeEvaluator;
+    readonly evaluatorTypeState: EvaluatorTypeState;
     readonly getEffectiveTypeOfSymbol: (symbol: Symbol) => Type;
     readonly getScopeForNode: (node: ParseNode) => Scope | undefined;
     readonly getScopeIdForNode: (node: ParseNode) => string;
@@ -166,6 +168,7 @@ export function createEvaluatorCore(contextDependencies: Context) {
         addDiagnostic,
         assignType,
         evaluatorInterface,
+        evaluatorTypeState,
         getEffectiveTypeOfSymbol,
         getScopeForNode,
         getScopeIdForNode,
@@ -350,10 +353,16 @@ export function createEvaluatorCore(contextDependencies: Context) {
                 let isObjectHashable = true;
 
                 // Have we already computed and cached the hashability?
-                if (subtype.shared.isInstanceHashable !== undefined) {
-                    isObjectHashable = subtype.shared.isInstanceHashable;
+                const cachedHashable = evaluatorTypeState.isInstanceHashable.get(subtype.shared);
+                if (cachedHashable !== undefined) {
+                    isObjectHashable = cachedHashable;
                 } else {
-                    const hashMember = lookUpObjectMember(subtype, '__hash__', MemberAccessFlags.SkipObjectBaseClass);
+                    const hashMember = lookUpObjectMember(
+                        evaluatorTypeState,
+                        subtype,
+                        '__hash__',
+                        MemberAccessFlags.SkipObjectBaseClass
+                    );
 
                     if (hashMember && hashMember.isTypeDeclared) {
                         const decls = hashMember.symbol.getTypedDeclarations();
@@ -375,7 +384,7 @@ export function createEvaluatorCore(contextDependencies: Context) {
                     }
 
                     // Cache the hashability for next time.
-                    subtype.shared.isInstanceHashable = isObjectHashable;
+                    evaluatorTypeState.isInstanceHashable.set(subtype.shared, isObjectHashable);
                 }
 
                 if (!isObjectHashable) {
@@ -780,7 +789,7 @@ export function createEvaluatorCore(contextDependencies: Context) {
     function getAbstractSymbolInfo(classType: ClassType, symbolName: string): AbstractSymbol | undefined {
         const isProtocolClass = ClassType.isProtocolClass(classType);
 
-        const symbol = ClassType.getSymbolTable(classType).get(symbolName);
+        const symbol = getClassSymbolTable(evaluatorTypeState, classType).get(symbolName);
         if (!symbol) {
             return undefined;
         }
@@ -1414,7 +1423,7 @@ export function createEvaluatorCore(contextDependencies: Context) {
             // Does the class have an operator overload for eq?
             const metaclass = leftType.shared.effectiveMetaclass;
             if (metaclass && isClass(metaclass)) {
-                if (lookUpClassMember(metaclass, '__eq__', MemberAccessFlags.SkipObjectBaseClass)) {
+                if (lookUpClassMember(evaluatorTypeState, metaclass, '__eq__', MemberAccessFlags.SkipObjectBaseClass)) {
                     return true;
                 }
             }
@@ -1501,6 +1510,7 @@ export function createEvaluatorCore(contextDependencies: Context) {
 
             // Does the class have an operator overload for eq?
             const eqMethod = lookUpClassMember(
+                evaluatorTypeState,
                 ClassType.cloneAsInstantiable(leftType),
                 '__eq__',
                 MemberAccessFlags.SkipObjectBaseClass

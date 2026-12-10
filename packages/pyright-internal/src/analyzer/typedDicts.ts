@@ -17,6 +17,7 @@ import { TextRange } from '../common/textRange';
 import { LocAddendum, LocMessage } from '../localization/localize';
 import {
     ArgCategory,
+    ArgumentNode,
     ClassNode,
     DictionaryNode,
     ExpressionNode,
@@ -28,7 +29,9 @@ import { KeywordType } from '../parser/tokenizerTypes';
 import { AnalyzerNodeInfoAccessor } from './analyzerNodeInfo';
 import { ConstraintTracker } from './constraintTracker';
 import { DeclarationType, VariableDeclaration } from './declaration';
+import { getTypedDictExtraItemsExpr, setTypedDictExtraItemsExpr } from './evaluatorTypeState';
 import * as ParseTreeUtils from './parseTreeUtils';
+import { evaluateStaticBoolExpression } from './staticExpressions';
 import { Symbol, SymbolFlags, SymbolTable } from './symbol';
 import { getLastTypedDeclarationForSymbol } from './symbolUtils';
 import {
@@ -101,6 +104,264 @@ interface TypedDictAssignmentContext {
 const typedDictAssignmentContexts = new WeakMap<TypeEvaluator, TypedDictAssignmentContext>();
 // Bound specialized comparisons within each nominal source/destination pair.
 const maxTypedDictCompatibilityCacheEntries = 64;
+
+export interface TypedDictOptionState {
+    sawClosedOrExtraItems: boolean;
+}
+
+export function createTypedDictOptionState(): TypedDictOptionState {
+    return { sawClosedOrExtraItems: false };
+}
+
+// Applies a single TypedDict class-header keyword argument (`total`, `closed`, `extra_items`)
+// for class-syntax TypedDict definitions.
+export function applyTypedDictClassKeywordArg(
+    evaluator: TypeEvaluator,
+    classType: ClassType,
+    arg: ArgumentNode,
+    optionState: TypedDictOptionState,
+    nodeInfo: AnalyzerNodeInfoAccessor
+): void {
+    assert(arg.d.name !== undefined);
+    const paramName = arg.d.name.d.value;
+    const fileInfo = nodeInfo.getFileInfo(arg);
+
+    if (paramName === 'total' || paramName === 'closed') {
+        // The "total" and "closed" parameters apply only for TypedDict classes.
+        // PEP 589/728 specifies that the parameter must be either True or False.
+        const constArgValue = evaluateStaticBoolExpression(
+            arg.d.valueExpr,
+            fileInfo.executionEnvironment,
+            fileInfo.definedConstants
+        );
+
+        if (constArgValue === undefined) {
+            evaluator.addDiagnostic(
+                DiagnosticRule.reportGeneralTypeIssues,
+                LocMessage.typedDictBoolParam().format({ name: paramName }),
+                arg.d.valueExpr
+            );
+        } else if (paramName === 'total' && !constArgValue) {
+            classType.shared.flags |= ClassTypeFlags.CanOmitDictValues;
+        } else if (paramName === 'closed') {
+            if (constArgValue) {
+                classType.shared.flags |=
+                    ClassTypeFlags.TypedDictMarkedClosed | ClassTypeFlags.TypedDictEffectivelyClosed;
+
+                const extraItemsExpr = getTypedDictExtraItemsExpr(evaluator, classType);
+                if (extraItemsExpr) {
+                    evaluator.addDiagnostic(
+                        DiagnosticRule.reportGeneralTypeIssues,
+                        LocMessage.typedDictExtraItemsClosed(),
+                        extraItemsExpr
+                    );
+                }
+            } else {
+                // PEP 728: A class that subclasses from a non-open TypedDict
+                // cannot specify closed=False.
+                const nonOpenBase = classType.shared.baseClasses.find(
+                    (base) =>
+                        isInstantiableClass(base) &&
+                        ClassType.isTypedDictClass(base) &&
+                        ClassType.isTypedDictEffectivelyClosed(base)
+                );
+                if (nonOpenBase) {
+                    evaluator.addDiagnostic(
+                        DiagnosticRule.reportGeneralTypeIssues,
+                        LocMessage.typedDictClosedFalseNonOpenBase().format({
+                            name: (nonOpenBase as ClassType).shared.name,
+                        }),
+                        arg.d.valueExpr
+                    );
+                }
+            }
+
+            if (optionState.sawClosedOrExtraItems) {
+                evaluator.addDiagnostic(
+                    DiagnosticRule.reportGeneralTypeIssues,
+                    LocMessage.typedDictExtraItemsClosed(),
+                    arg.d.valueExpr
+                );
+            }
+
+            optionState.sawClosedOrExtraItems = true;
+        }
+    } else if (paramName === 'extra_items') {
+        // Record a reference to the expression in EvaluatorTypeState rather than evaluating
+        // immediately, since it may refer to the class itself.
+        setTypedDictExtraItemsExpr(evaluator, classType, arg.d.valueExpr);
+        classType.shared.flags |= ClassTypeFlags.TypedDictEffectivelyClosed;
+
+        if (ClassType.isTypedDictMarkedClosed(classType)) {
+            evaluator.addDiagnostic(
+                DiagnosticRule.reportGeneralTypeIssues,
+                LocMessage.typedDictExtraItemsClosed(),
+                arg.d.valueExpr
+            );
+        }
+
+        if (optionState.sawClosedOrExtraItems) {
+            evaluator.addDiagnostic(
+                DiagnosticRule.reportGeneralTypeIssues,
+                LocMessage.typedDictExtraItemsClosed(),
+                arg.d.valueExpr
+            );
+        }
+
+        optionState.sawClosedOrExtraItems = true;
+    } else {
+        evaluator.addDiagnostic(
+            DiagnosticRule.reportGeneralTypeIssues,
+            LocMessage.typedDictInitsubclassParameter().format({ name: paramName }),
+            arg
+        );
+    }
+}
+
+// Applies keyword options (`total`, `closed`, `extra_items`) for functional-syntax TypedDict calls.
+function applyTypedDictFunctionalKeywordArgs(
+    evaluator: TypeEvaluator,
+    classType: ClassType,
+    argsToConsider: Arg[],
+    errorNode: ExpressionNode
+): void {
+    const optionState = createTypedDictOptionState();
+
+    for (const arg of argsToConsider) {
+        if (arg.name?.d.value === 'total' || arg.name?.d.value === 'closed') {
+            if (
+                !arg.valueExpression ||
+                arg.valueExpression.nodeType !== ParseNodeType.Constant ||
+                !(
+                    arg.valueExpression.d.constType === KeywordType.False ||
+                    arg.valueExpression.d.constType === KeywordType.True
+                )
+            ) {
+                evaluator.addDiagnostic(
+                    DiagnosticRule.reportGeneralTypeIssues,
+                    LocMessage.typedDictBoolParam().format({ name: arg.name.d.value }),
+                    arg.valueExpression || errorNode
+                );
+            } else if (arg.name.d.value === 'total' && arg.valueExpression.d.constType === KeywordType.False) {
+                classType.shared.flags |= ClassTypeFlags.CanOmitDictValues;
+            } else if (arg.name.d.value === 'closed') {
+                if (arg.valueExpression.d.constType === KeywordType.True) {
+                    classType.shared.flags |=
+                        ClassTypeFlags.TypedDictMarkedClosed | ClassTypeFlags.TypedDictEffectivelyClosed;
+                }
+
+                if (optionState.sawClosedOrExtraItems) {
+                    evaluator.addDiagnostic(
+                        DiagnosticRule.reportGeneralTypeIssues,
+                        LocMessage.typedDictExtraItemsClosed(),
+                        arg.valueExpression || errorNode
+                    );
+                }
+
+                optionState.sawClosedOrExtraItems = true;
+            }
+        } else if (arg.name?.d.value === 'extra_items') {
+            if (arg.valueExpression) {
+                setTypedDictExtraItemsExpr(evaluator, classType, arg.valueExpression);
+            }
+            classType.shared.flags |= ClassTypeFlags.TypedDictEffectivelyClosed;
+
+            if (optionState.sawClosedOrExtraItems) {
+                evaluator.addDiagnostic(
+                    DiagnosticRule.reportGeneralTypeIssues,
+                    LocMessage.typedDictExtraItemsClosed(),
+                    arg.valueExpression || errorNode
+                );
+            }
+
+            optionState.sawClosedOrExtraItems = true;
+        } else {
+            evaluator.addDiagnostic(
+                DiagnosticRule.reportCallIssue,
+                LocMessage.typedDictExtraArgs(),
+                arg.valueExpression || errorNode
+            );
+        }
+    }
+}
+
+// Single-owner finalization for all three TypedDict creation paths (class, functional, inline).
+export function finalizeTypedDictClass(
+    evaluator: TypeEvaluator,
+    node: ClassNode | ExpressionNode,
+    classType: ClassType,
+    nodeInfo: AnalyzerNodeInfoAccessor
+): void {
+    assert(ClassType.isTypedDictClass(classType));
+
+    if (node.nodeType === ParseNodeType.Class) {
+        // TypedDict classes must derive only from other TypedDict classes.
+        let foundInvalidBaseClass = false;
+        const diag = new DiagnosticAddendum();
+
+        classType.shared.baseClasses.forEach((baseClass) => {
+            if (
+                isClass(baseClass) &&
+                !ClassType.isTypedDictClass(baseClass) &&
+                !ClassType.isBuiltIn(baseClass, ['_TypedDict', 'TypedDictFallback', 'Generic'])
+            ) {
+                foundInvalidBaseClass = true;
+                diag.addMessage(LocAddendum.typedDictBaseClass().format({ type: baseClass.shared.name }));
+            }
+        });
+
+        if (foundInvalidBaseClass) {
+            evaluator.addDiagnostic(
+                DiagnosticRule.reportGeneralTypeIssues,
+                LocMessage.typedDictBaseClass() + diag.getString(),
+                node.d.name
+            );
+        }
+    }
+
+    synthesizeTypedDictClassMethods(evaluator, node, classType, nodeInfo);
+}
+
+// Pure read accessors for TypedDict entries (single-owner facade over ClassType.getTypedDictEntries).
+export function getTypedDictCachedEntries(classType: ClassType): TypedDictEntries | undefined {
+    return ClassType.getTypedDictEntries(classType);
+}
+
+export function getTypedDictKnownItem(classType: ClassType, key: string): TypedDictEntry | undefined {
+    return ClassType.getTypedDictEntries(classType)?.knownItems.get(key);
+}
+
+export function getTypedDictKnownItems(
+    classType: ClassType,
+    includeNarrowed = false
+): Map<string, TypedDictEntry> | undefined {
+    if (includeNarrowed && classType.priv.typedDictNarrowedEntries) {
+        return classType.priv.typedDictNarrowedEntries;
+    }
+
+    return ClassType.getTypedDictEntries(classType)?.knownItems;
+}
+
+export function getTypedDictKnownItemNames(classType: ClassType): Iterable<string> {
+    return ClassType.getTypedDictEntries(classType)?.knownItems.keys() ?? [];
+}
+
+export function getTypedDictExtraItemsType(classType: ClassType): Type | undefined {
+    return ClassType.getTypedDictEntries(classType)?.extraItems?.valueType;
+}
+
+export function getTypedDictEntryOrExtraItems(
+    evaluator: TypeEvaluator,
+    classType: ClassType,
+    key: string
+): TypedDictEntry | undefined {
+    const entries = ClassType.getTypedDictEntries(classType);
+    if (!entries) {
+        return undefined;
+    }
+
+    return entries.knownItems.get(key) ?? entries.extraItems ?? getEffectiveExtraItemsEntryType(evaluator, classType);
+}
 
 // Creates a new custom TypedDict "alternate syntax" factory class.
 export function createTypedDictType(
@@ -220,66 +481,10 @@ export function createTypedDictType(
     }
 
     if (usingDictSyntax) {
-        const argsToConsider = argList.slice(2);
-        let sawClosedOrExtraItems = false;
-
-        for (const arg of argsToConsider) {
-            if (arg.name?.d.value === 'total' || arg.name?.d.value === 'closed') {
-                if (
-                    !arg.valueExpression ||
-                    arg.valueExpression.nodeType !== ParseNodeType.Constant ||
-                    !(
-                        arg.valueExpression.d.constType === KeywordType.False ||
-                        arg.valueExpression.d.constType === KeywordType.True
-                    )
-                ) {
-                    evaluator.addDiagnostic(
-                        DiagnosticRule.reportGeneralTypeIssues,
-                        LocMessage.typedDictBoolParam().format({ name: arg.name.d.value }),
-                        arg.valueExpression || errorNode
-                    );
-                } else if (arg.name.d.value === 'total' && arg.valueExpression.d.constType === KeywordType.False) {
-                    classType.shared.flags |= ClassTypeFlags.CanOmitDictValues;
-                } else if (arg.name.d.value === 'closed') {
-                    if (arg.valueExpression.d.constType === KeywordType.True) {
-                        classType.shared.flags |=
-                            ClassTypeFlags.TypedDictMarkedClosed | ClassTypeFlags.TypedDictEffectivelyClosed;
-                    }
-
-                    if (sawClosedOrExtraItems) {
-                        evaluator.addDiagnostic(
-                            DiagnosticRule.reportGeneralTypeIssues,
-                            LocMessage.typedDictExtraItemsClosed(),
-                            arg.valueExpression || errorNode
-                        );
-                    }
-
-                    sawClosedOrExtraItems = true;
-                }
-            } else if (arg.name?.d.value === 'extra_items') {
-                classType.shared.typedDictExtraItemsExpr = arg.valueExpression;
-                classType.shared.flags |= ClassTypeFlags.TypedDictEffectivelyClosed;
-
-                if (sawClosedOrExtraItems) {
-                    evaluator.addDiagnostic(
-                        DiagnosticRule.reportGeneralTypeIssues,
-                        LocMessage.typedDictExtraItemsClosed(),
-                        arg.valueExpression || errorNode
-                    );
-                }
-
-                sawClosedOrExtraItems = true;
-            } else {
-                evaluator.addDiagnostic(
-                    DiagnosticRule.reportCallIssue,
-                    LocMessage.typedDictExtraArgs(),
-                    arg.valueExpression || errorNode
-                );
-            }
-        }
+        applyTypedDictFunctionalKeywordArgs(evaluator, classType, argList.slice(2), errorNode);
     }
 
-    synthesizeTypedDictClassMethods(evaluator, errorNode, classType, nodeInfo);
+    finalizeTypedDictClass(evaluator, errorNode, classType, nodeInfo);
 
     // Validate that the assigned variable name is consistent with the provided name.
     if (errorNode.parent?.nodeType === ParseNodeType.Assignment && className) {
@@ -332,7 +537,7 @@ export function createTypedDictTypeInlined(
         /* isInline */ true,
         nodeInfo
     );
-    synthesizeTypedDictClassMethods(evaluator, dictNode, classType, nodeInfo);
+    finalizeTypedDictClass(evaluator, dictNode, classType, nodeInfo);
 
     return classType;
 }
@@ -862,7 +1067,8 @@ export function getTypedDictMembersForClass(
     keyNames?: readonly string[]
 ): TypedDictEntries {
     // Were the entries already calculated and cached?
-    if (!classType.shared.typedDictEntries) {
+    let cachedEntries = ClassType.getTypedDictEntries(classType);
+    if (!cachedEntries) {
         const entries: TypedDictEntries = {
             knownItems: new Map<string, TypedDictEntry>(),
             extraItems: undefined,
@@ -879,7 +1085,8 @@ export function getTypedDictMembersForClass(
         }
 
         // Cache the entries for next time.
-        classType.shared.typedDictEntries = entries;
+        ClassType.setTypedDictEntries(classType, entries);
+        cachedEntries = entries;
     }
 
     const solution = buildSolutionFromSpecializedClass(classType);
@@ -909,13 +1116,13 @@ export function getTypedDictMembersForClass(
         // Avoid specializing unrelated fields when the caller needs only a few keys.
         keyNames.forEach((key) => {
             const narrowedEntry = allowNarrowed ? classType.priv.typedDictNarrowedEntries?.get(key) : undefined;
-            const entry = narrowedEntry ?? classType.shared.typedDictEntries!.knownItems.get(key);
+            const entry = narrowedEntry ?? cachedEntries.knownItems.get(key);
             if (entry) {
                 addEntry(entry, key, narrowedEntry !== undefined);
             }
         });
     } else {
-        classType.shared.typedDictEntries!.knownItems.forEach((value, key) => addEntry(value, key, false));
+        cachedEntries.knownItems.forEach((value, key) => addEntry(value, key, false));
 
         // Apply narrowed types on top of existing entries if present.
         if (allowNarrowed && classType.priv.typedDictNarrowedEntries) {
@@ -923,7 +1130,7 @@ export function getTypedDictMembersForClass(
         }
     }
 
-    let extraItems = classType.shared.typedDictEntries?.extraItems;
+    let extraItems = cachedEntries.extraItems;
     if (extraItems) {
         extraItems = {
             ...extraItems,
@@ -1116,6 +1323,7 @@ function getTypedDictMembersForClassRecursive(
 
     const solution = buildSolutionFromSpecializedClass(classType);
 
+    const extraItemsExpr = getTypedDictExtraItemsExpr(evaluator, classType);
     if (ClassType.isTypedDictMarkedClosed(classType)) {
         entries.extraItems = {
             valueType: NeverType.createNever(),
@@ -1123,11 +1331,10 @@ function getTypedDictMembersForClassRecursive(
             isRequired: false,
             isProvided: false,
         };
-    } else if (classType.shared.typedDictExtraItemsExpr) {
-        const extraItemsTypeResult = evaluator.getTypeOfExpressionExpectingType(
-            classType.shared.typedDictExtraItemsExpr,
-            { allowReadOnly: true }
-        );
+    } else if (extraItemsExpr) {
+        const extraItemsTypeResult = evaluator.getTypeOfExpressionExpectingType(extraItemsExpr, {
+            allowReadOnly: true,
+        });
 
         entries.extraItems = {
             valueType: applySolvedTypeVars(convertToInstance(extraItemsTypeResult.type), solution),
@@ -1187,8 +1394,9 @@ export function getEffectiveExtraItemsEntryType(evaluator: TypeEvaluator, classT
         };
     }
 
-    if (classType.shared.typedDictEntries?.extraItems) {
-        return classType.shared.typedDictEntries.extraItems;
+    const cachedExtraItems = ClassType.getTypedDictEntries(classType)?.extraItems;
+    if (cachedExtraItems) {
+        return cachedExtraItems;
     }
 
     return {
@@ -1834,11 +2042,12 @@ export function narrowForKeyAssignment(classType: ClassType, key: string) {
     // We should never be called if the classType is not a TypedDict or if typedDictEntries
     // is empty, but this can theoretically happen in the presence of certain circular
     // dependencies.
-    if (!ClassType.isTypedDictClass(classType) || !classType.shared.typedDictEntries) {
+    const cachedEntries = ClassType.getTypedDictEntries(classType);
+    if (!ClassType.isTypedDictClass(classType) || !cachedEntries) {
         return classType;
     }
 
-    const tdEntry = classType.shared.typedDictEntries.knownItems.get(key);
+    const tdEntry = cachedEntries.knownItems.get(key);
     if (!tdEntry || tdEntry.isRequired) {
         return classType;
     }
@@ -1863,7 +2072,8 @@ export function narrowForKeyAssignment(classType: ClassType, key: string) {
 
 // Forget optional-key narrowing for every key that the deletion could remove.
 export function narrowForKeyDeletion(classType: ClassType, keyType: Type) {
-    if (!classType.shared.typedDictEntries || !classType.priv.typedDictNarrowedEntries) {
+    const cachedEntries = ClassType.getTypedDictEntries(classType);
+    if (!cachedEntries || !classType.priv.typedDictNarrowedEntries) {
         return classType;
     }
 
@@ -1883,10 +2093,7 @@ export function narrowForKeyDeletion(classType: ClassType, keyType: Type) {
 
     const narrowedEntries = new Map(classType.priv.typedDictNarrowedEntries);
     narrowedEntries.forEach((_, key) => {
-        if (
-            (mayDeleteAnyKey || deletedKeys.has(key)) &&
-            !classType.shared.typedDictEntries!.knownItems.get(key)?.isRequired
-        ) {
+        if ((mayDeleteAnyKey || deletedKeys.has(key)) && !cachedEntries.knownItems.get(key)?.isRequired) {
             narrowedEntries.delete(key);
         }
     });

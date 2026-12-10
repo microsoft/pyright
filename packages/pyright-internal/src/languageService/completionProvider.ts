@@ -32,6 +32,7 @@ import {
 } from '../analyzer/declaration';
 import { isDefinedInFile } from '../analyzer/declarationUtils';
 import { transformTypeForEnumMember } from '../analyzer/enums';
+import { getClassSymbolTable } from '../analyzer/evaluatorTypeState';
 import { ImportResolver } from '../analyzer/importResolver';
 import { ImportResult } from '../analyzer/importResult';
 import { getParamListDetails, ParamKind } from '../analyzer/parameterUtils';
@@ -42,7 +43,7 @@ import { isStubFile, SourceMapper } from '../analyzer/sourceMapper';
 import { Symbol, SymbolTable } from '../analyzer/symbol';
 import * as SymbolNameUtils from '../analyzer/symbolNameUtils';
 import { getLastTypedDeclarationForSymbol, isVisibleExternally } from '../analyzer/symbolUtils';
-import { getTypedDictMembersForClass } from '../analyzer/typedDicts';
+import { getTypedDictKnownItemNames, getTypedDictMembersForClass } from '../analyzer/typedDicts';
 import { getModuleDocStringFromUris, isBuiltInModule } from '../analyzer/typeDocStringUtils';
 import { CallSignatureInfo, ExpectedTypeResult, TypeEvaluator } from '../analyzer/typeEvaluatorTypes';
 import { isLiteralValueTruncated, printLiteralValue } from '../analyzer/typePrinter';
@@ -571,7 +572,7 @@ export class CompletionProvider {
         for (let i = 1; i < classResults.classType.shared.mro.length; i++) {
             const mroClass = classResults.classType.shared.mro[i];
             if (isInstantiableClass(mroClass)) {
-                getMembersForClass(mroClass, symbolTable, /* includeInstanceVars */ false);
+                getMembersForClass(this.evaluator, mroClass, symbolTable, /* includeInstanceVars */ false);
             }
         }
 
@@ -923,7 +924,7 @@ export class CompletionProvider {
                 }
 
                 const instance = TypeBase.isInstance(resolvedClassSubtype);
-                getMembersForClass(resolvedClassSubtype, symbolTable, instance);
+                getMembersForClass(this.evaluator, resolvedClassSubtype, symbolTable, instance);
 
                 if (ClassType.isEnumClass(resolvedClassSubtype) && instance && !preserveEnumMembers) {
                     // Don't show enum member out of another enum member
@@ -943,12 +944,12 @@ export class CompletionProvider {
             } else if (isFunctionOrOverloaded(subtype)) {
                 const functionClass = this.evaluator.getBuiltInType(leftExprNode, 'function');
                 if (functionClass && isInstantiableClass(functionClass)) {
-                    getMembersForClass(functionClass, symbolTable, /* includeInstanceVars */ true);
+                    getMembersForClass(this.evaluator, functionClass, symbolTable, /* includeInstanceVars */ true);
                 }
             } else if (isNoneInstance(subtype)) {
                 const objectClass = this.evaluator.getBuiltInType(leftExprNode, 'object');
                 if (objectClass && isInstantiableClass(objectClass)) {
-                    getMembersForClass(objectClass, symbolTable, TypeBase.isInstance(subtype));
+                    getMembersForClass(this.evaluator, objectClass, symbolTable, TypeBase.isInstance(subtype));
                 }
             }
 
@@ -1979,6 +1980,7 @@ export class CompletionProvider {
 
         const classVariableName = ((parseNode.parent as TypeAnnotationNode).d.valueExpr as NameNode).d.value;
         const classMember = lookUpClassMember(
+            this.evaluator,
             classResults.classType,
             classVariableName,
             MemberAccessFlags.SkipInstanceMembers | MemberAccessFlags.SkipOriginalClass
@@ -2008,7 +2010,7 @@ export class CompletionProvider {
             }
 
             if (isInstantiableClass(mroClass)) {
-                getMembersForClass(mroClass, symbolTable, /* includeInstanceVars */ false);
+                getMembersForClass(this.evaluator, mroClass, symbolTable, /* includeInstanceVars */ false);
             }
         }
 
@@ -2063,7 +2065,7 @@ export class CompletionProvider {
         const symbolTable = new Map<string, Symbol>();
         for (const mroClass of classResults.classType.shared.mro) {
             if (isInstantiableClass(mroClass)) {
-                getMembersForClass(mroClass, symbolTable, /* includeInstanceVars */ false);
+                getMembersForClass(this.evaluator, mroClass, symbolTable, /* includeInstanceVars */ false);
             }
         }
 
@@ -2149,7 +2151,7 @@ export class CompletionProvider {
                 const symbolTable = new Map<string, Symbol>();
                 for (const mroClass of classResults.classType.shared.mro) {
                     if (isInstantiableClass(mroClass)) {
-                        getMembersForClass(mroClass, symbolTable, /* includeInstanceVars */ false);
+                        getMembersForClass(evaluator, mroClass, symbolTable, /* includeInstanceVars */ false);
                     }
                 }
 
@@ -3104,7 +3106,7 @@ export class CompletionProvider {
 
                 const enumClassType = ClassType.cloneAsInstantiable(subtype);
                 const enumMemberSymbols: SymbolTable = new Map<string, Symbol>();
-                getMembersForClass(enumClassType, enumMemberSymbols, /* includeInstanceVars */ false);
+                getMembersForClass(evaluator, enumClassType, enumMemberSymbols, /* includeInstanceVars */ false);
 
                 enumMemberSymbols.forEach((_, name) => {
                     const enumMemberType = transformTypeForEnumMember(
@@ -3686,9 +3688,7 @@ export class CompletionProvider {
         // Add keys from typed dict outside signatures.
         signatureInfo.signatures.forEach((signature) => {
             if (signature.type.priv.boundToType) {
-                const keys = Array.from(
-                    signature.type.priv.boundToType.shared.typedDictEntries?.knownItems.keys() || []
-                );
+                const keys = Array.from(getTypedDictKnownItemNames(signature.type.priv.boundToType));
                 keys.forEach((key: string) => argNameSet.add(key));
             }
         });
@@ -3781,7 +3781,7 @@ export class CompletionProvider {
                         classType.classType.shared.mro.forEach((baseClass, index) => {
                             if (isInstantiableClass(baseClass)) {
                                 this._addSymbolsForSymbolTable(
-                                    ClassType.getSymbolTable(baseClass),
+                                    getClassSymbolTable(this.evaluator, baseClass),
                                     (symbol, name) => {
                                         if (!symbol.isClassMember()) {
                                             return false;
@@ -3832,7 +3832,9 @@ export class CompletionProvider {
         // declared-vs-inherited check below relies on this distinction, so callers must keep passing the
         // leaf type here even if they iterate per-MRO-class; otherwise inherited members would be
         // mis-bucketed as directly declared.
-        const boundSymbolTable = boundObjectOrClass ? ClassType.getSymbolTable(boundObjectOrClass) : undefined;
+        const boundSymbolTable = boundObjectOrClass
+            ? getClassSymbolTable(this.evaluator, boundObjectOrClass)
+            : undefined;
         symbolTable.forEach((symbol, name) => {
             // If there are no declarations or the symbol is not
             // exported from this scope, don't include it in the

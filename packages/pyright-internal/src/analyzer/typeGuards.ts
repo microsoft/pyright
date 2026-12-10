@@ -1426,13 +1426,18 @@ function narrowTypeForInstance(
                         // Runtime checks can succeed through custom metaclass membership.
                         const filterMetaclass = concreteFilterType.shared.effectiveMetaclass;
                         if (
-                            TypeEvaluatorNarrowing.areDisjointBasesIncompatible(concreteVarType, concreteFilterType) &&
+                            TypeEvaluatorNarrowing.areDisjointBasesIncompatible(
+                                evaluator,
+                                concreteVarType,
+                                concreteFilterType
+                            ) &&
                             (isTypeIsCheck ||
                                 (!concreteFilterType.priv.includeSubclasses &&
                                     filterMetaclass &&
                                     isInstantiableClass(filterMetaclass) &&
                                     !derivesFromAnyOrUnknown(filterMetaclass) &&
                                     !customMetaclassSupportsMethod(
+                                        evaluator,
                                         concreteFilterType,
                                         isInstanceCheck ? '__instancecheck__' : '__subclasscheck__'
                                     ) &&
@@ -1493,6 +1498,7 @@ function narrowTypeForInstance(
                         isCallable = true;
                     } else {
                         isCallable = !!lookUpClassMember(
+                            evaluator,
                             concreteVarType,
                             '__call__',
                             MemberAccessFlags.SkipInstanceMembers

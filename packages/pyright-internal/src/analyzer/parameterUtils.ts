@@ -9,6 +9,7 @@
 import { assert } from '../common/debug';
 import { ParamCategory } from '../parser/parseNodes';
 import { isDunderName } from './symbolNameUtils';
+import { getTypedDictCachedEntries } from './typedDicts';
 import {
     AnyType,
     ClassType,
@@ -34,7 +35,7 @@ export function isTypedKwargs(param: FunctionParam, effectiveParamType: Type): b
         isClassInstance(effectiveParamType) &&
         isUnpackedClass(effectiveParamType) &&
         ClassType.isTypedDictClass(effectiveParamType) &&
-        !!effectiveParamType.shared.typedDictEntries
+        !!getTypedDictCachedEntries(effectiveParamType)
     );
 }
 
@@ -247,13 +248,17 @@ export function getParamListDetails(type: FunctionType, options?: ParamListDetai
             const paramType = FunctionType.getParamType(type, index);
 
             // Is this an unpacked TypedDict? If so, expand the entries.
-            if (isClassInstance(paramType) && isUnpackedClass(paramType) && paramType.shared.typedDictEntries) {
+            const typedDictEntries =
+                isClassInstance(paramType) && isUnpackedClass(paramType)
+                    ? getTypedDictCachedEntries(paramType)
+                    : undefined;
+            if (isClassInstance(paramType) && typedDictEntries) {
                 if (result.firstKeywordOnlyIndex === undefined) {
                     result.firstKeywordOnlyIndex = result.params.length;
                 }
 
                 const typedDictType = paramType;
-                paramType.shared.typedDictEntries.knownItems.forEach((entry, name) => {
+                typedDictEntries.knownItems.forEach((entry, name) => {
                     entry = paramType.priv.typedDictNarrowedEntries?.get(name) ?? entry;
 
                     const specializedParamType = partiallySpecializeType(
@@ -277,7 +282,7 @@ export function getParamListDetails(type: FunctionType, options?: ParamListDetai
                     );
                 });
 
-                const extraItemsType = paramType.shared.typedDictEntries.extraItems?.valueType;
+                const extraItemsType = typedDictEntries.extraItems?.valueType;
 
                 let addKwargsForExtraItems: boolean;
                 if (extraItemsType) {
