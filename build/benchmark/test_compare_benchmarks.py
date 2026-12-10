@@ -77,6 +77,99 @@ def _result(time: float, memory: float, ok: bool = True) -> dict:
 
 
 class CompareBenchmarksTest(unittest.TestCase):
+    def test_missing_candidate_metric_is_reported_instead_of_crashing(self) -> None:
+        baseline = _result(10.0, 100.0)
+        candidate = _result(5.0, 100.0)
+        candidate["results"][0]["metrics"] = {}
+        failures, rows = compare_benchmarks._analyze(baseline, candidate, 10.0)
+        self.assertIn("example/pyright: candidate result failed or is missing", failures)
+        self.assertEqual(rows[0]["status"], "Missing")
+
+    def test_missing_candidate_checker_is_reported_instead_of_crashing(self) -> None:
+        baseline = _result(10.0, 100.0)
+        candidate = _result(5.0, 100.0)
+        candidate["results"][0]["metrics"] = {
+            "mypy": dict(candidate["results"][0]["metrics"]["pyright"])
+        }
+        failures, rows = compare_benchmarks._analyze(baseline, candidate, 10.0)
+        self.assertIn("example/pyright: candidate result failed or is missing", failures)
+        self.assertEqual(rows[0]["status"], "Missing")
+
+    def test_rejects_a_speedup_with_a_smaller_native_file_count(self) -> None:
+        baseline = _result(10.0, 100.0)
+        candidate = _result(5.0, 100.0)
+        baseline["results"][0]["metrics"]["pyright"]["files_selected"] = 2
+        candidate["results"][0]["metrics"]["pyright"]["files_selected"] = 1
+        failures, rows = compare_benchmarks._analyze(baseline, candidate, 10.0)
+        self.assertIn("example/pyright: native source-file count changed", failures)
+        self.assertEqual(
+            rows,
+            [
+                {
+                    "package": "example",
+                    "checker": "pyright",
+                    "execution_time_s": 5.0,
+                    "time_delta": None,
+                    "peak_memory_mb": 100.0,
+                    "memory_delta": None,
+                    "files_checked": 123,
+                    "status": "Scope changed",
+                }
+            ],
+        )
+        report = compare_benchmarks.render_markdown(baseline, candidate, 10.0)
+        self.assertIn(
+            "| example | pyright | 123 | 5.000s | N/A | 100.0 MB | N/A | 🔴 Scope changed |",
+            report,
+        )
+
+    def test_failed_candidate_metric_precedes_native_file_count_comparison(self) -> None:
+        baseline = _result(10.0, 100.0)
+        candidate = _result(0.0, 0.0, ok=False)
+        baseline["results"][0]["metrics"]["pyright"]["files_selected"] = 2
+
+        failures, rows = compare_benchmarks._analyze(baseline, candidate, 10.0)
+
+        self.assertEqual(
+            failures, ["example/pyright: candidate result failed or is missing"]
+        )
+        self.assertEqual(
+            rows,
+            [
+                {
+                    "package": "example",
+                    "checker": "pyright",
+                    "execution_time_s": None,
+                    "time_delta": None,
+                    "peak_memory_mb": None,
+                    "memory_delta": None,
+                    "status": "Failed",
+                }
+            ],
+        )
+        report = compare_benchmarks.render_markdown(baseline, candidate, 10.0)
+        self.assertIn(
+            "| example | pyright | N/A | N/A | N/A | N/A | N/A | 🔴 Failed |",
+            report,
+        )
+
+    def test_rejects_faster_results_with_changed_capability_evidence(self) -> None:
+        baseline = _result(10.0, 100.0)
+        candidate = _result(5.0, 100.0)
+        for result in (baseline, candidate):
+            result["capability_suite"] = {
+                "version": 1, "sha256": "same", "cases": {"returns": "Return inference"},
+                "results": {
+                    "pyright": {"ok": True, "cases": {"returns": {"passed": True}}},
+                },
+            }
+        candidate["capability_suite"]["results"]["pyright"]["cases"]["returns"]["passed"] = False
+        failures, _ = compare_benchmarks._analyze(baseline, candidate, 10.0)
+        self.assertTrue(any("capability outcomes changed" in failure for failure in failures))
+        candidate["capability_suite"]["sha256"] = "different"
+        failures, _ = compare_benchmarks._analyze(baseline, candidate, 10.0)
+        self.assertIn("capability suite changed or was not evaluated", failures)
+
     def test_accepts_changes_within_threshold(self) -> None:
         with redirect_stdout(io.StringIO()):
             failures = compare_benchmarks.compare(
@@ -238,6 +331,18 @@ Regression threshold: `10.0%`
 
         self.assertEqual(failures, [])
 
+    def test_rejects_changed_checker_configuration(self) -> None:
+        candidate = _result(10.0, 100.0)
+        candidate["checker_config_version"] = 2
+        with redirect_stdout(io.StringIO()):
+            failures = compare_benchmarks.compare(
+                _result(10.0, 100.0), candidate, 10.0
+            )
+        self.assertEqual(
+            failures,
+            ["environment mismatch for checker_config_version: None != 2"],
+        )
+
     def test_reports_success_without_failed_baseline(self) -> None:
         baseline = _result(0.0, 0.0, ok=False)
         candidate = _result(12.0, 345.0)
@@ -326,7 +431,7 @@ Regression threshold: `10.0%`
             ],
         )
 
-    def test_allows_uncounted_validation_run_mismatch(self) -> None:
+    def test_rejects_uncounted_validation_run_mismatch(self) -> None:
         candidate = _result(10.0, 100.0)
         candidate["uncounted_validation_runs_per_checker"] = 1
 
@@ -335,7 +440,22 @@ Regression threshold: `10.0%`
                 _result(10.0, 100.0), candidate, 10.0
             )
 
-        self.assertEqual(failures, [])
+        self.assertEqual(
+            failures,
+            ["environment mismatch for uncounted_validation_runs_per_checker: 0 != 1"],
+        )
+
+    def test_rejects_different_source_manifests(self) -> None:
+        baseline = _result(10.0, 100.0)
+        candidate = _result(10.0, 100.0)
+        baseline["results"][0]["source_manifest_sha256"] = "old"
+        candidate["results"][0]["source_manifest_sha256"] = "new"
+        with redirect_stdout(io.StringIO()):
+            failures = compare_benchmarks.compare(baseline, candidate, 10.0)
+        self.assertEqual(
+            failures,
+            ["example/pyright: package source_manifest_sha256 changed from old to new"],
+        )
 
     def test_rejects_package_commit_mismatch(self) -> None:
         candidate = _result(10.0, 100.0)
@@ -502,16 +622,16 @@ Regression threshold: `10.0%`
             [step.get("uses") for step in weekly_benchmark_steps],
             [
                 "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
-                "actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97",
+                "actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
                 None,
                 None,
-                "pnpm/action-setup@f520eceda224fe1a4aed5a2a27a194379a409996",
-                "actions/setup-node@820762786026740c76f36085b0efc47a31fe5020",
+                "pnpm/action-setup@5eea8caf49c844361c1e9ddc1324e179c54b58e9",
+                "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
                 None,
                 "actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
                 None,
                 None,
-                "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a",
+                "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
             ],
         )
         self.assertEqual(
@@ -519,7 +639,7 @@ Regression threshold: `10.0%`
             {
                 "python-version": "${{ env.PYTHON_VERSION }}",
                 "cache": "pip",
-                "cache-dependency-path": "build/benchmark/install_envs.json\n.github/workflows/typecheck_benchmark_weekly.yml\n",
+                "cache-dependency-path": "build/benchmark/install_envs.json\nbuild/benchmark/checker_requirements.txt\n.github/workflows/typecheck_benchmark_weekly.yml\n",
             },
         )
         self.assertEqual(
@@ -548,8 +668,11 @@ Regression threshold: `10.0%`
             },
         )
         self.assertEqual(
-            weekly_benchmark_steps[3]["if"],
-            "${{ matrix.checker != 'pyright' }}",
+            weekly_benchmark_steps[3],
+            {
+                "name": "Install shared checker environment",
+                "run": "python -m pip install -r build/benchmark/checker_requirements.txt",
+            },
         )
         self.assertEqual(
             weekly_benchmark_steps[4]["if"],
@@ -579,16 +702,16 @@ Regression threshold: `10.0%`
         )
         self.assertEqual(
             weekly_benchmark_steps[9]["run"],
-            "checkers=('${{ matrix.checker }}')\nextra_args=()\nif [[ '${{ matrix.checker }}' == 'pyright' ]]; then\n  checkers+=(pyright-threads)\n  extra_args+=(--skip-pyright-build)\nfi\npython build/benchmark/typecheck_benchmark.py \\\n  -c \"${checkers[@]}\" -r 3 -w 1 -t 1800 \\\n  --memory-limit-mb 8192 --os-name linux-x64 \\\n  --output build/benchmark/results \\\n  \"${extra_args[@]}\"\n",
+            "checkers=('${{ matrix.checker }}')\nextra_args=()\nif [[ '${{ matrix.checker }}' == 'pyright' ]]; then\n  checkers+=(pyright-threads)\n  extra_args+=(--skip-pyright-build)\nfi\nif [[ '${{ matrix.checker }}' == 'ty' ]]; then\n  checkers+=(ty-infer)\nfi\npython build/benchmark/typecheck_benchmark.py \\\n  -c \"${checkers[@]}\" -r 3 -w 1 -t 1800 \\\n  --memory-limit-mb 8192 --os-name linux-x64 \\\n  --output build/benchmark/results \\\n  \"${extra_args[@]}\"\n",
         )
         weekly_report_steps = weekly_workflow_data["jobs"]["report"]["steps"]
         self.assertEqual(
             [step.get("uses") for step in weekly_report_steps],
             [
                 "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
-                "actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c",
+                "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333",
                 None,
-                "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a",
+                "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
                 None,
             ],
         )
@@ -716,8 +839,8 @@ Regression threshold: `10.0%`
             [
                 "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
                 "actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3",
-                "actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c",
-                "actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c",
+                "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333",
+                "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333",
                 None,
                 None,
                 "actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d",
@@ -806,10 +929,10 @@ Regression threshold: `10.0%`
             [
                 "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
                 "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
-                "actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97",
-                "pnpm/action-setup@f520eceda224fe1a4aed5a2a27a194379a409996",
-                "pnpm/action-setup@f520eceda224fe1a4aed5a2a27a194379a409996",
-                "actions/setup-node@820762786026740c76f36085b0efc47a31fe5020",
+                "actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+                "pnpm/action-setup@5eea8caf49c844361c1e9ddc1324e179c54b58e9",
+                "pnpm/action-setup@5eea8caf49c844361c1e9ddc1324e179c54b58e9",
+                "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
                 None,
                 "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
                 None,
@@ -819,7 +942,7 @@ Regression threshold: `10.0%`
                 None,
                 None,
                 None,
-                "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a",
+                "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
             ],
         )
         self.assertEqual(
@@ -1881,6 +2004,14 @@ const execute = async (script, eventContext = context) =>
                 "HISTORY_URL": "https://microsoft.github.io/pyright/typecheck-benchmark/pr/${{ inputs.pr_number }}/${{ github.run_id }}/${{ github.run_attempt }}/",
             },
         )
+        self.assertIn(
+            "const history = !process.env.HISTORY_ARTIFACT_URL",
+            post_comment["with"]["script"],
+        )
+        self.assertIn(
+            "Release history charts were not rendered for this run.",
+            post_comment["with"]["script"],
+        )
         packages_job = benchmark_workflow_data["jobs"]["packages"]
         benchmark_job = benchmark_workflow_data["jobs"]["benchmark"]
         aggregate_job = benchmark_workflow_data["jobs"]["aggregate"]
@@ -1959,6 +2090,53 @@ const execute = async (script, eventContext = context) =>
                 / "workflows"
                 / "typecheck_benchmark_comment.yml"
             ).exists()
+        )
+
+    def test_benchmark_comment_posts_without_history_charts(self) -> None:
+        workflow_path = (
+            REPO_ROOT / ".github" / "workflows" / "typecheck_benchmark_pr.yml"
+        )
+        script = r"""
+const assert = require('assert').strict;
+const fs = require('fs');
+const YAML = require('yaml');
+const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+const workflow = YAML.parse(fs.readFileSync(process.argv[1], 'utf8'));
+const comment = workflow.jobs.comment.steps.find((step) =>
+    step.name === 'Post benchmark comment'
+);
+const execute = new AsyncFunction('github', 'context', 'process', 'require', comment.with.script);
+async function run(historyArtifactUrl) {
+    let postedBody;
+    const github = {
+        rest: { issues: { createComment: async ({ body }) => { postedBody = body; } } },
+    };
+    const context = { repo: { owner: 'microsoft', repo: 'pyright' } };
+    const process = { env: {
+        PR_NUMBER: '42',
+        BASE_SHA: 'a'.repeat(40),
+        CANDIDATE_SHA: 'b'.repeat(40),
+        HISTORY_ARTIFACT_URL: historyArtifactUrl,
+        HISTORY_URL: 'https://example.test/history/',
+    } };
+    const mockRequire = (name) =>
+        name === 'fs' ? { readFileSync: () => 'benchmark report' } : require(name);
+    await execute(github, context, process, mockRequire);
+    return postedBody;
+}
+(async () => {
+    const withoutCharts = await run('');
+    assert(withoutCharts.includes('Release history charts were not rendered for this run'));
+    assert(withoutCharts.includes('benchmark report'));
+    assert(!withoutCharts.includes('https://example.test/history/'));
+    assert(!withoutCharts.includes('Download the chart artifact'));
+    const withCharts = await run('https://example.test/artifact');
+    assert(withCharts.includes('https://example.test/history/execution-time.svg'));
+    assert(withCharts.includes('https://example.test/artifact'));
+})().catch((error) => { console.error(error); process.exitCode = 1; });
+"""
+        subprocess.run(
+            ["node", "-e", script, str(workflow_path)], cwd=REPO_ROOT, check=True
         )
 
     def test_pr_workflow_benchmarks_exact_base_and_candidate(self) -> None:
