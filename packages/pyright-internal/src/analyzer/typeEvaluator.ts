@@ -564,6 +564,7 @@ export function createTypeEvaluator(
     let cancellationToken: CancellationToken | undefined;
     let printExpressionSpaceCount = 0;
     let incompleteGenCount = 0;
+    let diagnosticReplayDepth = 0;
     const returnTypeInferenceContextStack: ReturnTypeInferenceContext[] = [];
     let returnTypeInferenceTypeCache: Map<number, TypeCacheEntry> | undefined;
     let returnTypeInferenceTypeFormTypeCache: Map<number, TypeFormTypeCacheEntry[]> | undefined;
@@ -1335,14 +1336,13 @@ export function createTypeEvaluator(
             addExpectedTypeCacheEntry(node, inferenceContext.expectedType);
 
             if (!typeResult.isIncomplete && !typeResult.expectedTypeDiagAddendum) {
-                const diag = new DiagnosticAddendum();
-
                 // Make sure the resulting type is assignable to the expected type.
+                // Defer DiagnosticAddendum creation/formatting to the failure path.
                 if (
                     !assignType(
                         inferenceContext.expectedType,
                         typeResult.type,
-                        diag,
+                        /* diag */ undefined,
                         /* constraints */ undefined,
                         AssignTypeFlags.Default
                     )
@@ -1351,6 +1351,17 @@ export function createTypeEvaluator(
                     // type result because the (non-error) version may already
                     // be cached.
                     typeResult = { ...typeResult, typeErrors: true };
+
+                    const diag = new DiagnosticAddendum();
+                    runForDiagnosticReplay(() => {
+                        assignType(
+                            inferenceContext.expectedType,
+                            typeResult.type,
+                            diag,
+                            /* constraints */ undefined,
+                            AssignTypeFlags.Default
+                        );
+                    });
                     typeResult.expectedTypeDiagAddendum = diag;
                     diag.addTextRange(node);
                 }
@@ -11390,8 +11401,6 @@ export function createTypeEvaluator(
 
         const condition = argType.props?.condition;
 
-        let diag = options?.skipReportError ? undefined : new DiagnosticAddendum();
-
         if (isParamSpec(argParam.paramType)) {
             // Handle the case where we're assigning a *args or **kwargs argument
             // to a *P.args or **P.kwargs parameter.
@@ -11416,7 +11425,9 @@ export function createTypeEvaluator(
             assignTypeFlags |= AssignTypeFlags.ArgAssignmentFirstPass;
         }
 
-        if (!assignType(argParam.paramType, argType, diag?.createAddendum(), constraints, assignTypeFlags)) {
+        const wasConstraintsEmpty = constraints.isEmpty();
+
+        if (!assignType(argParam.paramType, argType, /* diag */ undefined, constraints, assignTypeFlags)) {
             if (!options?.skipReportError) {
                 // Mismatching parameter types are common in untyped code; don't bother spending time
                 // printing types if the diagnostic is disabled.
@@ -11426,6 +11437,25 @@ export function createTypeEvaluator(
                     !canSkipDiagnosticForNode(argParam.errorNode) &&
                     !isTypeIncomplete
                 ) {
+                    let diag: DiagnosticAddendum;
+                    if (expectedTypeDiag) {
+                        // If we have an expected type diagnostic addendum, use that
+                        // instead of the local diagnostic addendum because it will
+                        // be more informative.
+                        diag = expectedTypeDiag;
+                    } else {
+                        diag = new DiagnosticAddendum();
+                        runForDiagnosticReplay(() => {
+                            assignType(
+                                argParam.paramType,
+                                argType,
+                                diag.createAddendum(),
+                                wasConstraintsEmpty ? new ConstraintTracker() : constraints.clone(),
+                                assignTypeFlags
+                            );
+                        });
+                    }
+
                     const argTypeText = printType(argType);
                     const paramTypeText = printType(argParam.paramType);
 
@@ -11460,18 +11490,11 @@ export function createTypeEvaluator(
                         }
                     }
 
-                    // If we have an expected type diagnostic addendum, use that
-                    // instead of the local diagnostic addendum because it will
-                    // be more informative.
-                    if (expectedTypeDiag) {
-                        diag = expectedTypeDiag;
-                    }
-
                     addDiagnostic(
                         DiagnosticRule.reportArgumentType,
-                        message + diag?.getString(),
+                        message + diag.getString(),
                         argParam.errorNode,
-                        diag?.getEffectiveTextRange() ?? argParam.errorNode
+                        diag.getEffectiveTextRange() ?? argParam.errorNode
                     );
                 }
             }
@@ -16548,6 +16571,15 @@ export function createTypeEvaluator(
         }
     }
 
+    function runForDiagnosticReplay<T>(callback: () => T): T {
+        diagnosticReplayDepth++;
+        try {
+            return callback();
+        } finally {
+            diagnosticReplayDepth--;
+        }
+    }
+
     // Indicates whether the specified node is within a context that
     // is currently being evaluated speculative. If node is undefined,
     // returns true if any node is being evaluated speculatively.
@@ -17854,9 +17886,15 @@ export function createTypeEvaluator(
         const evalCount = type.shared.inferredReturnType?.evaluationCount ?? 0;
 
         // If the return type has already been lazily evaluated,
-        // don't bother computing it again.
-        if (type.shared.inferredReturnType && !type.shared.inferredReturnType.isIncomplete) {
+        // don't bother computing it again. During diagnostic-only replays of
+        // a failed assignability check, also reuse an incomplete cached result
+        // so formatting diagnostics does not consume return-type inference attempts.
+        if (
+            type.shared.inferredReturnType &&
+            (!type.shared.inferredReturnType.isIncomplete || diagnosticReplayDepth > 0)
+        ) {
             returnType = type.shared.inferredReturnType.type;
+            isIncomplete = !!type.shared.inferredReturnType.isIncomplete;
         } else if (evalCount > maxReturnTypeInferenceAttempts) {
             // Detect a case where a return type won't converge because of recursion.
             returnType = UnknownType.create();
@@ -19928,6 +19966,7 @@ export function createTypeEvaluator(
         },
         printSrcDestTypes,
         printType,
+        runForDiagnosticReplay,
         solveAndApplyConstraints,
         stripLiteralValue,
         typePromotions,

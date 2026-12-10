@@ -22,6 +22,7 @@ import { Symbol } from './symbol';
 import { getLastTypedDeclarationForSymbol, isEffectivelyClassVar } from './symbolUtils';
 import { AssignTypeFlags, TypeEvaluator } from './typeEvaluatorTypes';
 import {
+    AnyType,
     ClassType,
     combineTypes,
     FunctionParam,
@@ -85,6 +86,9 @@ interface ProtocolCompatibility {
     // to all specializations
     srcType: ClassType | undefined;
 
+    // Whether srcType is instantiable (class object) vs. an instance
+    isSrcInstantiable: boolean;
+
     // Specialized dest type
     destType: ClassType;
 
@@ -99,6 +103,23 @@ interface ProtocolCompatibilityCheckState {
     isOverloadedTypeBindingFailure: boolean;
     isFastRejection: boolean;
     isUniversalCompatibilityCheck: boolean;
+    hasIncompleteMember: boolean;
+}
+
+function isPartiallyEvaluatedMemberType(type: Type): boolean {
+    if (isFunction(type)) {
+        return FunctionType.isPartiallyEvaluated(type);
+    }
+
+    if (isOverloaded(type)) {
+        return OverloadedType.getOverloads(type).some((overload) => FunctionType.isPartiallyEvaluated(overload));
+    }
+
+    if (isClass(type)) {
+        return ClassType.isPartiallyEvaluated(type);
+    }
+
+    return false;
 }
 
 const protocolAssignmentStack: ProtocolAssignmentStackEntry[] = [];
@@ -280,6 +301,7 @@ export function assignClassToProtocol(
         isOverloadedTypeBindingFailure: false,
         isFastRejection: false,
         isUniversalCompatibilityCheck: false,
+        hasIncompleteMember: false,
     };
 
     try {
@@ -303,9 +325,12 @@ export function assignClassToProtocol(
     protocolAssignmentStack.pop();
 
     // Cache the results for next time. A result within a pending check for
-    // every specialization can depend on an assumption that the check fails.
+    // every specialization can depend on an assumption that the check fails,
+    // and a result that observed an incomplete or recursive member type may
+    // change once that member finishes evaluating.
     if (
         universalCompatibilityStack.length === 0 &&
+        !checkState.hasIncompleteMember &&
         (!compat || (compat.isFastRejection && !checkState.isFastRejection))
     ) {
         setProtocolCompatibility(
@@ -562,7 +587,10 @@ function getProtocolCompatibility(
         }
 
         if (entry.srcType === undefined) {
-            if (ClassType.isSameGenericClass(entry.destType, destType)) {
+            if (
+                entry.isSrcInstantiable === TypeBase.isInstantiable(srcType) &&
+                ClassType.isSameGenericClass(entry.destType, destType)
+            ) {
                 return entry;
             }
 
@@ -607,26 +635,47 @@ function setProtocolCompatibility(
 
     // See if the srcType is always incompatible regardless of how it
     // and the destType are specialized.
+    const isSrcInstantiable = TypeBase.isInstantiable(srcType);
     let isAlwaysIncompatible = false;
 
     if (
         !isCompatible &&
         !isFastRejection &&
+        !ClassType.isTupleClass(srcType) &&
+        !ClassType.isTupleClass(destType) &&
+        !srcType.shared.typeParams.some((tp) => isParamSpec(tp) || isTypeVarTuple(tp)) &&
+        !destType.shared.typeParams.some((tp) => isParamSpec(tp) || isTypeVarTuple(tp)) &&
+        (srcType.shared.typeParams.length > 0 || !srcType.priv.typeArgs) &&
+        (destType.shared.typeParams.length > 0 || !destType.priv.typeArgs) &&
         !entries.some(
             (entry) =>
                 !entry.isFastRejection &&
                 entry.flags === flags &&
+                entry.isSrcInstantiable === isSrcInstantiable &&
                 ClassType.isSameGenericClass(entry.destType, destType)
         )
     ) {
-        // Type parameter defaults don't make a class nongeneric. Replace all
-        // specializations before testing for universal incompatibility.
-        const genericDestType = selfSpecializeClass(destType, { overrideTypeArgs: true });
-        const genericSrcType = selfSpecializeClass(srcType, { overrideTypeArgs: true });
+        // Replace all type arguments with Any so universal incompatibility is
+        // only cached when no specialization of srcType or destType can match.
+        const anyDestType =
+            destType.shared.typeParams.length > 0
+                ? ClassType.specialize(
+                      destType,
+                      destType.shared.typeParams.map(() => AnyType.create())
+                  )
+                : destType;
+        const anySrcType =
+            srcType.shared.typeParams.length > 0
+                ? ClassType.specialize(
+                      srcType,
+                      srcType.shared.typeParams.map(() => AnyType.create())
+                  )
+                : srcType;
         const checkState: ProtocolCompatibilityCheckState = {
             isOverloadedTypeBindingFailure: false,
             isFastRejection: false,
             isUniversalCompatibilityCheck: true,
+            hasIncompleteMember: false,
         };
 
         // An overload can use its "self" annotation to filter by specialization,
@@ -634,15 +683,16 @@ function setProtocolCompatibility(
         if (
             !assignToProtocolInternal(
                 evaluator,
-                genericDestType,
-                genericSrcType,
+                anyDestType,
+                anySrcType,
                 /* diag */ undefined,
                 /* constraints */ undefined,
                 flags,
                 recursionCount,
                 checkState
             ) &&
-            !checkState.isOverloadedTypeBindingFailure
+            !checkState.isOverloadedTypeBindingFailure &&
+            !checkState.hasIncompleteMember
         ) {
             isAlwaysIncompatible = true;
         }
@@ -666,6 +716,7 @@ function setProtocolCompatibility(
     const newEntry: ProtocolCompatibility = {
         destType,
         srcType: isAlwaysIncompatible ? undefined : srcType,
+        isSrcInstantiable,
         flags,
         preConstraints,
         postConstraints,
@@ -840,7 +891,13 @@ function assignToProtocolInternal(
 
             let destMemberType = evaluator.getDeclaredTypeOfSymbol(destSymbol)?.type;
             if (!destMemberType) {
+                if (checkState && destSymbol.hasTypedDeclarations()) {
+                    checkState.hasIncompleteMember = true;
+                }
                 return;
+            }
+            if (checkState && isPartiallyEvaluatedMemberType(destMemberType)) {
+                checkState.hasIncompleteMember = true;
             }
 
             let srcMemberType: Type;
@@ -885,7 +942,18 @@ function assignToProtocolInternal(
                 }
 
                 if (isInstantiableClass(srcMemberInfo.classType)) {
-                    const symbolType = evaluator.getEffectiveTypeOfSymbol(srcMemberInfo.symbol);
+                    const symbolTypeResult = evaluator.getEffectiveTypeOfSymbolForUsage(srcMemberInfo.symbol);
+                    const symbolType = symbolTypeResult.type;
+
+                    if (
+                        checkState &&
+                        (symbolTypeResult.isIncomplete ||
+                            symbolTypeResult.includesSpeculativeResult ||
+                            symbolTypeResult.isRecursiveDefinition ||
+                            isPartiallyEvaluatedMemberType(symbolType))
+                    ) {
+                        checkState.hasIncompleteMember = true;
+                    }
 
                     // If this is a function, infer its return type prior to specializing it.
                     if (isFunction(symbolType)) {
@@ -958,7 +1026,17 @@ function assignToProtocolInternal(
                     return;
                 }
 
-                srcMemberType = evaluator.getEffectiveTypeOfSymbol(srcSymbol);
+                const symbolTypeResult = evaluator.getEffectiveTypeOfSymbolForUsage(srcSymbol);
+                if (
+                    checkState &&
+                    (symbolTypeResult.isIncomplete ||
+                        symbolTypeResult.includesSpeculativeResult ||
+                        symbolTypeResult.isRecursiveDefinition ||
+                        isPartiallyEvaluatedMemberType(symbolTypeResult.type))
+                ) {
+                    checkState.hasIncompleteMember = true;
+                }
+                srcMemberType = symbolTypeResult.type;
             }
 
             // Replace any "Self" TypeVar within the dest with the source type.

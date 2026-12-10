@@ -1277,6 +1277,48 @@ test('Protocol56', () => {
     assert.strictEqual(defaultTypeError?.getRule(), DiagnosticRule.reportArgumentType);
 });
 
+test('Protocol57', () => {
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['protocol57.py']);
+
+    TestUtils.validateResults(analysisResults, 4);
+    assert.strictEqual(
+        analysisResults[0].errors.some((error) => error.message.includes('convert_from')),
+        false
+    );
+});
+
+test('DiagnosticReplayInferredReturnType', () => {
+    const state = parseAndGetTestState(`
+// @filename: test.py
+//// from functools import partial
+//// from typing import Any, Callable
+////
+//// class Array: ...
+//// def detrend(data: Array) -> Array: ...
+//// def moveaxis(a: Any, source: int, destination: int) -> Array: ...
+////
+//// def f(detrend_type: str | Callable[[Any], Any] | bool, user_axis: int) -> None:
+////     detrend_func: Any
+////     if isinstance(detrend_type, str):
+////         /*assign*/detrend_func = partial(detrend)
+////     elif callable(detrend_type):
+////         if user_axis != -1:
+////             def detrend_func(d):
+////                 d = moveaxis(d, -1, user_axis)
+////                 d = detrend_type(d)
+////                 return moveaxis(d, user_axis, -1)
+    `).state;
+    state.program.analyze();
+    const sourceFile = state.program.getSourceFile(state.getMarkerByName('assign').fileUri)!;
+    const diagnostics = sourceFile.getDiagnostics(state.configOptions) ?? [];
+    const assignmentError = diagnostics.find((diag) => diag.getRule() === DiagnosticRule.reportAssignmentType);
+    assert.ok(assignmentError);
+    assert.ok(
+        assignmentError.message.includes('declared type "(d: Unknown) -> Array"'),
+        `Unexpected message: ${assignmentError.message}`
+    );
+});
+
 test.each(
     (['source', 'destination'] as const).flatMap((side) =>
         ['Any', 'int'].flatMap((defaultType) =>
