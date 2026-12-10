@@ -238,15 +238,29 @@ export class ConstraintTracker {
     }
 
     isSame(other: ConstraintTracker) {
-        if (other._constraintSets.length !== this._constraintSets.length) {
+        const sets = this._constraintSets;
+        const otherSets = other._constraintSets;
+        if (otherSets.length !== sets.length) {
             return false;
         }
 
-        return this._constraintSets.every((set, index) => set.isSame(other._constraintSets[index]));
+        for (let i = 0; i < sets.length; i++) {
+            if (!sets[i].isSame(otherSets[i])) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     isEmpty() {
-        return this._constraintSets.every((set) => set.isEmpty());
+        const sets = this._constraintSets;
+        for (let i = 0; i < sets.length; i++) {
+            if (!sets[i].isEmpty()) {
+                return false;
+            }
+        }
+        return true;
     }
 
     setBounds(typeVar: TypeVarType, lowerBound: Type | undefined, upperBound?: Type, retainLiterals?: boolean) {

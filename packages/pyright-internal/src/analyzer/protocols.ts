@@ -42,6 +42,7 @@ import {
     OverloadedType,
     Type,
     TypeBase,
+    TypeFlags,
     TypeVarType,
     UnknownType,
     Variance,
@@ -90,6 +91,7 @@ interface ProtocolCompatibility {
 
     flags: AssignTypeFlags;
     preConstraints: ConstraintTracker | undefined;
+    preConstraintsEmpty: boolean;
     postConstraints: ConstraintTracker | undefined;
     isCompatible: boolean;
     isFastRejection: boolean;
@@ -556,12 +558,30 @@ function getProtocolCompatibility(
         return undefined;
     }
 
-    for (const entry of entries) {
+    const destTypeFlags = destType.flags & TypeFlags.TypeCompatibilityMask;
+    const srcTypeFlags = srcType.flags & TypeFlags.TypeCompatibilityMask;
+    const destIsTypeArgExplicit = !!destType.priv.isTypeArgExplicit;
+    const srcIsTypeArgExplicit = !!srcType.priv.isTypeArgExplicit;
+    const destTupleLen = destType.priv.tupleTypeArgs?.length ?? 0;
+    const srcTupleLen = srcType.priv.tupleTypeArgs?.length ?? 0;
+    const destTypeArgs = destType.priv.typeArgs;
+    const srcTypeArgs = srcType.priv.typeArgs;
+    const destTypeArgsLen = destTypeArgs?.length ?? 0;
+    const srcTypeArgsLen = srcTypeArgs?.length ?? 0;
+    const destTypeArg0Cat = destTypeArgsLen > 0 ? destTypeArgs![0].category : -1;
+    const srcTypeArg0Cat = srcTypeArgsLen > 0 ? srcTypeArgs![0].category : -1;
+    const srcHasLiteral = srcType.priv.literalValue !== undefined;
+    const hasConstraints = constraints !== undefined;
+    const constraintsEmpty = constraints ? constraints.isEmpty() : true;
+
+    for (let i = 0; i < entries.length; i++) {
+        const entry = entries[i];
         if (entry.flags !== flags) {
             continue;
         }
 
-        if (entry.srcType === undefined) {
+        const entrySrcType = entry.srcType;
+        if (entrySrcType === undefined) {
             if (ClassType.isSameGenericClass(entry.destType, destType)) {
                 return entry;
             }
@@ -569,9 +589,42 @@ function getProtocolCompatibility(
             continue;
         }
 
+        if (hasConstraints !== (entry.preConstraints !== undefined) || entry.preConstraintsEmpty !== constraintsEmpty) {
+            continue;
+        }
+
+        const entryDestType = entry.destType;
+        if (entryDestType !== destType) {
+            const entryDestTypeArgs = entryDestType.priv.typeArgs;
+            const entryDestTypeArgsLen = entryDestTypeArgs?.length ?? 0;
+            if (
+                (entryDestType.flags & TypeFlags.TypeCompatibilityMask) !== destTypeFlags ||
+                !!entryDestType.priv.isTypeArgExplicit !== destIsTypeArgExplicit ||
+                (entryDestType.priv.tupleTypeArgs?.length ?? 0) !== destTupleLen ||
+                entryDestTypeArgsLen !== destTypeArgsLen ||
+                (destTypeArgsLen > 0 && entryDestTypeArgs![0].category !== destTypeArg0Cat)
+            ) {
+                continue;
+            }
+        }
+
+        if (entrySrcType !== srcType) {
+            const entrySrcTypeArgs = entrySrcType.priv.typeArgs;
+            const entrySrcTypeArgsLen = entrySrcTypeArgs?.length ?? 0;
+            if (
+                (entrySrcType.flags & TypeFlags.TypeCompatibilityMask) !== srcTypeFlags ||
+                !!entrySrcType.priv.isTypeArgExplicit !== srcIsTypeArgExplicit ||
+                (entrySrcType.priv.tupleTypeArgs?.length ?? 0) !== srcTupleLen ||
+                (entrySrcType.priv.literalValue !== undefined) !== srcHasLiteral ||
+                entrySrcTypeArgsLen !== srcTypeArgsLen ||
+                (srcTypeArgsLen > 0 && entrySrcTypeArgs![0].category !== srcTypeArg0Cat)
+            ) {
+                continue;
+            }
+        }
         if (
-            isTypeSame(entry.destType, destType, { honorIsTypeArgExplicit: true, honorTypeForm: true }) &&
-            isTypeSame(entry.srcType, srcType, { honorIsTypeArgExplicit: true, honorTypeForm: true }) &&
+            isTypeSame(entryDestType, destType, { honorIsTypeArgExplicit: true, honorTypeForm: true }) &&
+            isTypeSame(entrySrcType, srcType, { honorIsTypeArgExplicit: true, honorTypeForm: true }) &&
             isConstraintTrackerSame(constraints, entry.preConstraints)
         ) {
             return entry;
@@ -668,6 +721,7 @@ function setProtocolCompatibility(
         srcType: isAlwaysIncompatible ? undefined : srcType,
         flags,
         preConstraints,
+        preConstraintsEmpty: preConstraints ? preConstraints.isEmpty() : true,
         postConstraints,
         isCompatible,
         isFastRejection,
