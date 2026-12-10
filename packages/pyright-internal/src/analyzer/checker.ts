@@ -96,7 +96,13 @@ import { ConstraintSolution } from './constraintSolution';
 import { ConstraintTracker } from './constraintTracker';
 import { getBoundCallMethod, getBoundInitMethod, getBoundNewMethod } from './constructors';
 import { addInheritedDataClassEntries } from './dataClasses';
-import { Declaration, DeclarationType, isAliasDeclaration, isVariableDeclaration } from './declaration';
+import {
+    Declaration,
+    DeclarationType,
+    VariableDeclaration,
+    isAliasDeclaration,
+    isVariableDeclaration,
+} from './declaration';
 import { getNameNodeForDeclaration } from './declarationUtils';
 import { deprecatedAliases, deprecatedSpecialForms } from './deprecatedSymbols';
 import { getEnumDeclaredValueType, isEnumClassWithMembers, transformTypeForEnumMember } from './enums';
@@ -109,7 +115,7 @@ import { ParseTreeWalker } from './parseTreeWalker';
 import { validateClassPattern } from './patternMatching';
 import { isMethodOnlyProtocol, validateProtocolUnsafeOverlap } from './protocols';
 import { Scope, ScopeType } from './scope';
-import { getScopeForNode } from './scopeUtils';
+import { getScopeForNode, getScopeHierarchy } from './scopeUtils';
 import { IPythonMode } from './sourceFile';
 import { isStubFile } from './sourceMapper';
 import { evaluateStaticBoolExpression } from './staticExpressions';
@@ -180,6 +186,7 @@ import {
     derivesFromClassRecursive,
     doForEachSubtype,
     getClassFieldsRecursive,
+    getClassMemberIterator,
     getDeclaredGeneratorReturnType,
     getGeneratorTypeArgs,
     getProtocolSymbolsRecursive,
@@ -5428,10 +5435,10 @@ export class Checker extends ParseTreeWalker {
             getProtocolSymbolsRecursive(classType, abstractSymbols, ClassTypeFlags.SupportsAbstractMethods);
         }
 
-        // If this is a dataclass, get all of the entries so we can tell which
-        // ones are initialized by the synthesized __init__ method.
+        // Include inherited dataclass fields even when the final subclass
+        // isn't itself a dataclass, so init=False fields remain visible.
         const dataClassEntries: DataClassEntry[] = [];
-        if (ClassType.isDataClass(classType)) {
+        if (ClassType.isDataClass(classType) || ClassType.isFinal(classType)) {
             addInheritedDataClassEntries(classType, dataClassEntries);
         }
 
@@ -5507,10 +5514,34 @@ export class Checker extends ParseTreeWalker {
             );
         });
 
+        // Only the initializer selected by the final class's MRO can initialize
+        // inherited dataclass fields. A custom or disabled initializer does not.
+        const initializedDataClassEntries: DataClassEntry[] = [];
+        if (abstractSymbols.size > 0 && dataClassEntries.length > 0) {
+            const initMember = lookUpClassMember(classType, '__init__');
+            if (initMember && isClass(initMember.classType) && ClassType.isDataClass(initMember.classType)) {
+                const initType = this._evaluator.getEffectiveTypeOfSymbol(initMember.symbol);
+                if (isFunction(initType) && FunctionType.isSynthesizedMethod(initType)) {
+                    addInheritedDataClassEntries(initMember.classType, initializedDataClassEntries);
+                }
+            }
+        }
+
         // See if there are any variables from abstract base classes
         // that are not initialized.
         const diagAddendum = new DiagnosticAddendum();
         abstractSymbols.forEach((member, name) => {
+            // KW_ONLY pseudo-fields do not hide real members in the final class's MRO.
+            if (this._isDataClassKeywordOnlyMember(member)) {
+                const inheritedMember = Array.from(
+                    getClassMemberIterator(classType, name, MemberAccessFlags.SkipOriginalClass)
+                ).find((candidate) => !this._isDataClassKeywordOnlyMember(candidate));
+                if (!inheritedMember?.isInstanceMember) {
+                    return;
+                }
+                member = inheritedMember;
+            }
+
             const decls = member.symbol.getDeclarations();
 
             if (decls.length === 0 || !isClass(member.classType)) {
@@ -5521,11 +5552,21 @@ export class Checker extends ParseTreeWalker {
                 return;
             }
 
-            // Dataclass fields are typically exempted from this check because
-            // they have synthesized __init__ methods that initialize these variables.
-            const dcEntry = dataClassEntries?.find((entry) => entry.name === name);
+            const dcEntry = dataClassEntries.find((entry) => entry.name === name);
             if (dcEntry) {
-                if (dcEntry.includeInInit) {
+                // A non-slotted ordinary default is available through the class even
+                // if no generated initializer runs. Default factories are different.
+                if (
+                    dcEntry.hasDefault &&
+                    !dcEntry.isDefaultFactory &&
+                    !member.isSlotsMember &&
+                    !ClassType.isDataClassGenerateSlots(dcEntry.classType)
+                ) {
+                    return;
+                }
+
+                const initializedEntry = initializedDataClassEntries.find((entry) => entry.name === name);
+                if (initializedEntry && (initializedEntry.includeInInit || initializedEntry.hasDefault)) {
                     return;
                 }
             } else {
@@ -5551,6 +5592,45 @@ export class Checker extends ParseTreeWalker {
                 node.d.name
             );
         }
+    }
+
+    private _isDataClassKeywordOnlyMember(member: ClassMember): boolean {
+        if (!isClass(member.classType) || !ClassType.isDataClass(member.classType)) {
+            return false;
+        }
+
+        const annotationDecl = member.symbol
+            .getDeclarations()
+            .find((decl): decl is VariableDeclaration => isVariableDeclaration(decl) && !!decl.typeAnnotationNode);
+        if (!annotationDecl?.typeAnnotationNode) {
+            return false;
+        }
+
+        // Resolve the annotation rather than requiring the binder flag: assignment
+        // aliases can also refer to the sentinel. Unwrap quoted annotations for
+        // the scope check so a shadowing class isn't mistaken for the import.
+        const annotationNode = annotationDecl.typeAnnotationNode;
+        const resolvedNode =
+            annotationNode.nodeType === ParseNodeType.StringList
+                ? this._nodeInfo.getStringAnnotation(annotationNode)
+                : annotationNode;
+        const nameNode =
+            resolvedNode?.nodeType === ParseNodeType.Index ? resolvedNode.d.items[0]?.d.valueExpr : resolvedNode;
+        if (nameNode?.nodeType === ParseNodeType.Name) {
+            const visibleSymbol = getScopeHierarchy(annotationNode, undefined, this._nodeInfo)
+                ?.map((scope) => scope.lookUpSymbol(nameNode.d.value))
+                .find((symbol) => !!symbol);
+            if (visibleSymbol?.getDeclarations().some((decl) => decl.type === DeclarationType.Class)) {
+                return false;
+            }
+        }
+
+        const annotationType = this._evaluator.getTypeOfAnnotation(annotationNode, {
+            varTypeAnnotation: true,
+            allowFinal: true,
+            allowClassVar: true,
+        });
+        return isClassInstance(annotationType) && ClassType.isBuiltIn(annotationType, 'KW_ONLY');
     }
 
     // Validates that the type variables used in a generic protocol class have
