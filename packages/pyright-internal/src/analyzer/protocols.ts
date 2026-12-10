@@ -102,6 +102,23 @@ interface ProtocolCompatibilityCheckState {
     isOverloadedTypeBindingFailure: boolean;
     isFastRejection: boolean;
     isUniversalCompatibilityCheck: boolean;
+    hasIncompleteMember: boolean;
+}
+
+function isPartiallyEvaluatedMemberType(type: Type): boolean {
+    if (isFunction(type)) {
+        return FunctionType.isPartiallyEvaluated(type);
+    }
+
+    if (isOverloaded(type)) {
+        return OverloadedType.getOverloads(type).some((overload) => FunctionType.isPartiallyEvaluated(overload));
+    }
+
+    if (isClass(type)) {
+        return ClassType.isPartiallyEvaluated(type);
+    }
+
+    return false;
 }
 
 const protocolAssignmentStack: ProtocolAssignmentStackEntry[] = [];
@@ -283,6 +300,7 @@ export function assignClassToProtocol(
         isOverloadedTypeBindingFailure: false,
         isFastRejection: false,
         isUniversalCompatibilityCheck: false,
+        hasIncompleteMember: false,
     };
 
     try {
@@ -306,9 +324,12 @@ export function assignClassToProtocol(
     protocolAssignmentStack.pop();
 
     // Cache the results for next time. A result within a pending check for
-    // every specialization can depend on an assumption that the check fails.
+    // every specialization can depend on an assumption that the check fails,
+    // and a result that observed an incomplete or recursive member type may
+    // change once that member finishes evaluating.
     if (
         universalCompatibilityStack.length === 0 &&
+        !checkState.hasIncompleteMember &&
         (!compat || (compat.isFastRejection && !checkState.isFastRejection))
     ) {
         setProtocolCompatibility(
@@ -653,6 +674,7 @@ function setProtocolCompatibility(
             isOverloadedTypeBindingFailure: false,
             isFastRejection: false,
             isUniversalCompatibilityCheck: true,
+            hasIncompleteMember: false,
         };
 
         // An overload can use its "self" annotation to filter by specialization,
@@ -668,7 +690,8 @@ function setProtocolCompatibility(
                 recursionCount,
                 checkState
             ) &&
-            !checkState.isOverloadedTypeBindingFailure
+            !checkState.isOverloadedTypeBindingFailure &&
+            !checkState.hasIncompleteMember
         ) {
             isAlwaysIncompatible = true;
         }
@@ -867,7 +890,13 @@ function assignToProtocolInternal(
 
             let destMemberType = evaluator.getDeclaredTypeOfSymbol(destSymbol)?.type;
             if (!destMemberType) {
+                if (checkState && destSymbol.hasTypedDeclarations()) {
+                    checkState.hasIncompleteMember = true;
+                }
                 return;
+            }
+            if (checkState && isPartiallyEvaluatedMemberType(destMemberType)) {
+                checkState.hasIncompleteMember = true;
             }
 
             let srcMemberType: Type;
@@ -912,7 +941,18 @@ function assignToProtocolInternal(
                 }
 
                 if (isInstantiableClass(srcMemberInfo.classType)) {
-                    const symbolType = evaluator.getEffectiveTypeOfSymbol(srcMemberInfo.symbol);
+                    const symbolTypeResult = evaluator.getEffectiveTypeOfSymbolForUsage(srcMemberInfo.symbol);
+                    const symbolType = symbolTypeResult.type;
+
+                    if (
+                        checkState &&
+                        (symbolTypeResult.isIncomplete ||
+                            symbolTypeResult.includesSpeculativeResult ||
+                            symbolTypeResult.isRecursiveDefinition ||
+                            isPartiallyEvaluatedMemberType(symbolType))
+                    ) {
+                        checkState.hasIncompleteMember = true;
+                    }
 
                     // If this is a function, infer its return type prior to specializing it.
                     if (isFunction(symbolType)) {
@@ -985,7 +1025,17 @@ function assignToProtocolInternal(
                     return;
                 }
 
-                srcMemberType = evaluator.getEffectiveTypeOfSymbol(srcSymbol);
+                const symbolTypeResult = evaluator.getEffectiveTypeOfSymbolForUsage(srcSymbol);
+                if (
+                    checkState &&
+                    (symbolTypeResult.isIncomplete ||
+                        symbolTypeResult.includesSpeculativeResult ||
+                        symbolTypeResult.isRecursiveDefinition ||
+                        isPartiallyEvaluatedMemberType(symbolTypeResult.type))
+                ) {
+                    checkState.hasIncompleteMember = true;
+                }
+                srcMemberType = symbolTypeResult.type;
             }
 
             // Replace any "Self" TypeVar within the dest with the source type.

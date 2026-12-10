@@ -127,6 +127,7 @@ interface Context {
         options?: PrintTypeOptions
     ) => { sourceType: string; destType: string };
     readonly printType: TypeEvaluator['printType'];
+    readonly runForDiagnosticReplay: <T>(callback: () => T) => T;
     readonly solveAndApplyConstraints: (
         type: Type,
         constraints: ConstraintTracker,
@@ -151,6 +152,7 @@ export function createTypeCompatibility(context: Context) {
         makeTopLevelTypeVarsConcrete,
         printSrcDestTypes,
         printType,
+        runForDiagnosticReplay,
         solveAndApplyConstraints,
         stripLiteralValue,
         typePromotions,
@@ -984,21 +986,9 @@ export function createTypeCompatibility(context: Context) {
         if (!foundMatch) {
             if (diag) {
                 const diagAddendum = new DiagnosticAddendum();
-                if (!requiresSpecialization(destType)) {
-                    for (const subtype of destType.priv.subtypes) {
-                        assignType(
-                            subtype,
-                            srcType,
-                            diagAddendum.createAddendum(),
-                            constraints?.clone(),
-                            flags,
-                            recursionCount
-                        );
-                    }
-                } else {
-                    doForEachSubtype(
-                        destType,
-                        (subtype) => {
+                runForDiagnosticReplay(() => {
+                    if (!requiresSpecialization(destType)) {
+                        for (const subtype of destType.priv.subtypes) {
                             assignType(
                                 subtype,
                                 srcType,
@@ -1007,21 +997,35 @@ export function createTypeCompatibility(context: Context) {
                                 flags,
                                 recursionCount
                             );
-                        },
-                        /* sortSubtypes */ true
-                    );
-                }
+                        }
+                    } else {
+                        doForEachSubtype(
+                            destType,
+                            (subtype) => {
+                                assignType(
+                                    subtype,
+                                    srcType,
+                                    diagAddendum.createAddendum(),
+                                    constraints?.clone(),
+                                    flags,
+                                    recursionCount
+                                );
+                            },
+                            /* sortSubtypes */ true
+                        );
+                    }
 
-                if (isTypeVar(srcType) && TypeVarType.hasConstraints(srcType)) {
-                    assignType(
-                        destType,
-                        makeTopLevelTypeVarsConcrete(srcType),
-                        diagAddendum.createAddendum(),
-                        constraints?.clone(),
-                        flags,
-                        recursionCount
-                    );
-                }
+                    if (isTypeVar(srcType) && TypeVarType.hasConstraints(srcType)) {
+                        assignType(
+                            destType,
+                            makeTopLevelTypeVarsConcrete(srcType),
+                            diagAddendum.createAddendum(),
+                            constraints?.clone(),
+                            flags,
+                            recursionCount
+                        );
+                    }
+                });
 
                 diag.addMessage(LocAddendum.typeAssignmentMismatch().format(printSrcDestTypes(srcType, destType)));
                 diag.addAddendum(diagAddendum);

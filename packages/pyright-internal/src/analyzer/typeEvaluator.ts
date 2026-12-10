@@ -565,6 +565,7 @@ export function createTypeEvaluator(
     let cancellationToken: CancellationToken | undefined;
     let printExpressionSpaceCount = 0;
     let incompleteGenCount = 0;
+    let diagnosticReplayDepth = 0;
     const returnTypeInferenceContextStack: ReturnTypeInferenceContext[] = [];
     let returnTypeInferenceTypeCache: Map<number, TypeCacheEntry> | undefined;
     let returnTypeInferenceTypeFormTypeCache: Map<number, TypeFormTypeCacheEntry[]> | undefined;
@@ -1353,13 +1354,15 @@ export function createTypeEvaluator(
                     typeResult = { ...typeResult, typeErrors: true };
 
                     const diag = new DiagnosticAddendum();
-                    assignType(
-                        inferenceContext.expectedType,
-                        typeResult.type,
-                        diag,
-                        /* constraints */ undefined,
-                        AssignTypeFlags.Default
-                    );
+                    runForDiagnosticReplay(() => {
+                        assignType(
+                            inferenceContext.expectedType,
+                            typeResult.type,
+                            diag,
+                            /* constraints */ undefined,
+                            AssignTypeFlags.Default
+                        );
+                    });
                     typeResult.expectedTypeDiagAddendum = diag;
                     diag.addTextRange(node);
                 }
@@ -10742,13 +10745,15 @@ export function createTypeEvaluator(
                         diag = expectedTypeDiag;
                     } else {
                         diag = new DiagnosticAddendum();
-                        assignType(
-                            argParam.paramType,
-                            argType,
-                            diag.createAddendum(),
-                            wasConstraintsEmpty ? new ConstraintTracker() : constraints.clone(),
-                            assignTypeFlags
-                        );
+                        runForDiagnosticReplay(() => {
+                            assignType(
+                                argParam.paramType,
+                                argType,
+                                diag.createAddendum(),
+                                wasConstraintsEmpty ? new ConstraintTracker() : constraints.clone(),
+                                assignTypeFlags
+                            );
+                        });
                     }
 
                     const argTypeText = printType(argType);
@@ -15866,6 +15871,15 @@ export function createTypeEvaluator(
         }
     }
 
+    function runForDiagnosticReplay<T>(callback: () => T): T {
+        diagnosticReplayDepth++;
+        try {
+            return callback();
+        } finally {
+            diagnosticReplayDepth--;
+        }
+    }
+
     // Indicates whether the specified node is within a context that
     // is currently being evaluated speculative. If node is undefined,
     // returns true if any node is being evaluated speculatively.
@@ -17172,9 +17186,15 @@ export function createTypeEvaluator(
         const evalCount = type.shared.inferredReturnType?.evaluationCount ?? 0;
 
         // If the return type has already been lazily evaluated,
-        // don't bother computing it again.
-        if (type.shared.inferredReturnType && !type.shared.inferredReturnType.isIncomplete) {
+        // don't bother computing it again. During diagnostic-only replays of
+        // a failed assignability check, also reuse an incomplete cached result
+        // so formatting diagnostics does not consume return-type inference attempts.
+        if (
+            type.shared.inferredReturnType &&
+            (!type.shared.inferredReturnType.isIncomplete || diagnosticReplayDepth > 0)
+        ) {
             returnType = type.shared.inferredReturnType.type;
+            isIncomplete = !!type.shared.inferredReturnType.isIncomplete;
         } else if (evalCount > maxReturnTypeInferenceAttempts) {
             // Detect a case where a return type won't converge because of recursion.
             returnType = UnknownType.create();
@@ -19293,6 +19313,7 @@ export function createTypeEvaluator(
         },
         printSrcDestTypes,
         printType,
+        runForDiagnosticReplay,
         solveAndApplyConstraints,
         stripLiteralValue,
         typePromotions,
