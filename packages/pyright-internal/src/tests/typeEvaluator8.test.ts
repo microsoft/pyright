@@ -1068,6 +1068,20 @@ test('Descriptor7', () => {
     );
 });
 
+test('Descriptor8', () => {
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['descriptor8.py']);
+
+    TestUtils.validateResults(analysisResults, 3);
+    assert.deepStrictEqual(
+        analysisResults[0].errors.map((diagnostic) => [diagnostic.range.start.line + 1, diagnostic.getRule()]),
+        [
+            [37, DiagnosticRule.reportAttributeAccessIssue],
+            [154, DiagnosticRule.reportGeneralTypeIssues],
+            [155, DiagnosticRule.reportGeneralTypeIssues],
+        ]
+    );
+});
+
 test('MethodDescriptor1', () => {
     const analysisResults = TestUtils.typeAnalyzeSampleFiles(['methodDescriptor1.py']);
 

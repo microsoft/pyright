@@ -108,6 +108,9 @@ export interface ClassMember {
     // True if member lookup skipped an undeclared (inferred) type
     // in a subclass before finding a declared type in a base class
     skippedUndeclaredType: boolean;
+
+    // True if lookUpClassMember found the member on the metaclass
+    isMetaclassMember?: boolean;
 }
 
 export const enum MemberAccessFlags {
@@ -1419,6 +1422,31 @@ export function isMaybeDescriptorInstance(type: Type, requireSetter = false): bo
     return true;
 }
 
+// A data descriptor defines __set__ or __delete__. It takes precedence over an attribute
+// of the same name for reads only if it also defines __get__.
+export function isDataDescriptorInstance(type: Type, requireGetter: boolean): boolean {
+    if (isUnion(type)) {
+        return type.priv.subtypes.every((subtype) => isDataDescriptorInstance(subtype, requireGetter));
+    }
+
+    if (!isClassInstance(type)) {
+        return false;
+    }
+
+    if (ClassType.isPropertyClass(type)) {
+        return true;
+    }
+
+    if (requireGetter && !lookUpObjectMember(type, '__get__', MemberAccessFlags.SkipInstanceMembers)) {
+        return false;
+    }
+
+    return (
+        !!lookUpObjectMember(type, '__set__', MemberAccessFlags.SkipInstanceMembers) ||
+        !!lookUpObjectMember(type, '__delete__', MemberAccessFlags.SkipInstanceMembers)
+    );
+}
+
 // Checks whether an instantiable class type (i.e. the class itself, not an instance of it)
 // is a descriptor class — one that defines __get__. This is the counterpart to
 // isMaybeDescriptorInstance: that function handles declared types in instance form
@@ -1798,6 +1826,7 @@ export function lookUpClassMember(
             // Set the isClassMember to true because it's a class member from the
             // perspective of the classType.
             metaMember.isClassMember = true;
+            metaMember.isMetaclassMember = true;
             return metaMember;
         }
     }

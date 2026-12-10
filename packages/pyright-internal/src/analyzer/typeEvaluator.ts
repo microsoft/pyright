@@ -309,6 +309,7 @@ import {
     getUnknownForTypeVar,
     InferenceContext,
     invertVariance,
+    isDataDescriptorInstance,
     isDescriptorInstance,
     isEffectivelyInstantiable,
     isEllipsisType,
@@ -4957,7 +4958,13 @@ export function createTypeEvaluator(
                 }
             }
 
-            const typeResult = getTypeOfMemberInternal(errorNode, memberInfo, selfClass, flags);
+            // A class-level lookup of a member that is also assigned through `self`. A member
+            // found on the metaclass is accessed through an instance of the metaclass instead.
+            const isClassAccess =
+                memberInfo.isInstanceMember &&
+                (flags & MemberAccessFlags.SkipInstanceMembers) !== 0 &&
+                !memberInfo.isMetaclassMember;
+            const typeResult = getTypeOfMemberInternal(errorNode, memberInfo, selfClass, flags, isClassAccess);
 
             type = typeResult?.type ?? UnknownType.create();
             if (typeResult?.isIncomplete) {
@@ -17298,7 +17305,8 @@ export function createTypeEvaluator(
     function getEffectiveTypeOfSymbolForUsage(
         symbol: Symbol,
         usageNode?: NameNode,
-        useLastDecl = false
+        useLastDecl = false,
+        isClassAccess = false
     ): EffectiveTypeResult {
         let declaredTypeInfo: DeclaredSymbolTypeInfo | undefined;
 
@@ -17342,7 +17350,7 @@ export function createTypeEvaluator(
             }
         }
 
-        return inferTypeOfSymbolForUsage(symbol, usageNode, useLastDecl);
+        return inferTypeOfSymbolForUsage(symbol, usageNode, useLastDecl, isClassAccess);
     }
 
     // Determines whether the set of declarations includes a variable declaration
@@ -17351,13 +17359,18 @@ export function createTypeEvaluator(
         return memberResolution.includesVariableTypeDecl(decls);
     }
 
-    function inferTypeOfSymbolForUsage(symbol: Symbol, usageNode?: NameNode, useLastDecl = false): EffectiveTypeResult {
+    function inferTypeOfSymbolForUsage(
+        symbol: Symbol,
+        usageNode?: NameNode,
+        useLastDecl = false,
+        isClassAccess = false
+    ): EffectiveTypeResult {
         // Look in the inferred type cache to see if we've computed this already.
         let cacheEntries = effectiveTypeCache.get(symbol.id);
         const usageNodeId = usageNode ? usageNode.id : undefined;
         const effectiveTypeCacheKey = `${usageNodeId === undefined ? '.' : usageNodeId.toString()}${
             useLastDecl ? '*' : ''
-        }`;
+        }${isClassAccess ? '^' : ''}`;
         const cacheEntry = cacheEntries?.get(effectiveTypeCacheKey);
 
         if (cacheEntry && !cacheEntry.isIncomplete) {
@@ -17509,7 +17522,28 @@ export function createTypeEvaluator(
             declsToConsider.splice(0);
         }
 
-        const result = getTypeOfSymbolForDecls(symbol, declsToConsider, effectiveTypeCacheKey);
+        let result: EffectiveTypeResult | undefined;
+
+        // A data descriptor intercepts `self.x = ...`, so those assignments can't
+        // replace the class attribute and are omitted when it is accessed through
+        // the class. A non-data descriptor doesn't, so they are kept.
+        if (isClassAccess) {
+            const classDecls = declsToConsider.filter(
+                (decl) => !isVariableDeclaration(decl) || !decl.isDefinedByInstanceMemberAccess
+            );
+
+            if (classDecls.length > 0 && classDecls.length < declsToConsider.length) {
+                const classResult = getTypeOfSymbolForDecls(symbol, classDecls, effectiveTypeCacheKey);
+                if (
+                    !classResult.isIncomplete &&
+                    isDataDescriptorInstance(classResult.type, /* requireGetter */ false)
+                ) {
+                    result = { ...classResult, isClassDataDescriptor: true };
+                }
+            }
+        }
+
+        result ??= getTypeOfSymbolForDecls(symbol, declsToConsider, effectiveTypeCacheKey);
         result.includesVariableDecl = includesVariableDecl;
         result.includesIllegalTypeAliasDecl = includesIllegalTypeAliasDecl;
 
@@ -18005,9 +18039,10 @@ export function createTypeEvaluator(
         errorNode: ExpressionNode | undefined,
         member: ClassMember,
         selfClass: ClassType | TypeVarType | undefined,
-        flags: MemberAccessFlags
+        flags: MemberAccessFlags,
+        isClassAccess = false
     ): TypeResult | undefined {
-        return memberResolution.getTypeOfMemberInternal(errorNode, member, selfClass, flags);
+        return memberResolution.getTypeOfMemberInternal(errorNode, member, selfClass, flags, isClassAccess);
     }
 
     function assignClass(

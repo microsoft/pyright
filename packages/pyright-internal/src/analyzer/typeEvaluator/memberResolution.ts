@@ -138,7 +138,8 @@ interface Context {
     readonly getEffectiveTypeOfSymbolForUsage: (
         symbol: Symbol,
         usageNode?: NameNode,
-        useLastDecl?: boolean
+        useLastDecl?: boolean,
+        isClassAccess?: boolean
     ) => EffectiveTypeResult;
     readonly getExpectedType: (node: ExpressionNode) => ExpectedTypeResult | undefined;
     readonly getInferredTypeOfDeclaration: (symbol: Symbol, decl: Declaration) => Type | undefined;
@@ -334,7 +335,8 @@ export function createMemberResolution(context: Context) {
         errorNode: ExpressionNode | undefined,
         member: ClassMember,
         selfClass: ClassType | TypeVarType | undefined,
-        flags: MemberAccessFlags
+        flags: MemberAccessFlags,
+        isClassAccess = false
     ): TypeResult | undefined {
         if (isAnyOrUnknown(member.classType)) {
             return {
@@ -347,7 +349,12 @@ export function createMemberResolution(context: Context) {
             return undefined;
         }
 
-        const typeResult = getEffectiveTypeOfSymbolForUsage(member.symbol);
+        const typeResult = getEffectiveTypeOfSymbolForUsage(
+            member.symbol,
+            /* usageNode */ undefined,
+            /* useLastDecl */ false,
+            isClassAccess
+        );
 
         if (!typeResult) {
             return undefined;
@@ -367,7 +374,8 @@ export function createMemberResolution(context: Context) {
         // prior to specializing.
         inferReturnTypeIfNecessary(typeResult.type);
 
-        // Check for ambiguous accesses to attributes with generic types?
+        // Check for ambiguous accesses to attributes with generic types? A class-level
+        // data descriptor that is also assigned through `self` is not an instance variable.
         if (
             errorNode &&
             selfClass &&
@@ -375,7 +383,8 @@ export function createMemberResolution(context: Context) {
             member.isInstanceMember &&
             isClass(member.unspecializedClassType) &&
             (flags & MemberAccessFlags.DisallowGenericInstanceVariableAccess) !== 0 &&
-            requiresSpecialization(typeResult.type, { ignoreSelf: true, ignoreImplicitTypeArgs: true })
+            requiresSpecialization(typeResult.type, { ignoreSelf: true, ignoreImplicitTypeArgs: true }) &&
+            !typeResult.isClassDataDescriptor
         ) {
             const specializedType = partiallySpecializeType(
                 typeResult.type,

@@ -401,6 +401,10 @@ export interface EffectiveTypeResult {
     includesSpeculativeResult?: boolean;
     isRecursiveDefinition?: boolean;
     evaluationAttempts?: number;
+
+    // Set for a class-level access whose class-level declarations are a data
+    // descriptor, so `self.x = ...` declarations were left out.
+    isClassDataDescriptor?: boolean;
 }
 
 export interface ValidateArgTypeParams {
