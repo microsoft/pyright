@@ -537,6 +537,8 @@ function makeProtocolCompatibilityCacheClassKey(classType: ClassType): string {
     return `${classType.shared.fullName}.${classType.shared.typeSourceId}`;
 }
 
+const protocolCacheCompareOptions = { honorIsTypeArgExplicit: true, honorTypeForm: true };
+
 // Looks up the protocol compatibility in the cache. If it's not found,
 // return undefined.
 function getProtocolCompatibility(
@@ -556,23 +558,36 @@ function getProtocolCompatibility(
         return undefined;
     }
 
-    for (const entry of entries) {
+    const hasConstraints = constraints !== undefined;
+    const constraintsEmpty = constraints ? constraints.isEmpty() : true;
+
+    for (let i = 0; i < entries.length; i++) {
+        const entry = entries[i];
         if (entry.flags !== flags) {
             continue;
         }
 
-        if (entry.srcType === undefined) {
-            if (ClassType.isSameGenericClass(entry.destType, destType)) {
+        const entrySrc = entry.srcType;
+        if (entrySrc === undefined) {
+            if (entry.destType === destType || ClassType.isSameGenericClass(entry.destType, destType)) {
                 return entry;
             }
 
             continue;
         }
 
+        if (hasConstraints !== (entry.preConstraints !== undefined)) {
+            continue;
+        }
+
+        if (hasConstraints && entry.preConstraints!.isEmpty() !== constraintsEmpty) {
+            continue;
+        }
+
         if (
-            isTypeSame(entry.destType, destType, { honorIsTypeArgExplicit: true, honorTypeForm: true }) &&
-            isTypeSame(entry.srcType, srcType, { honorIsTypeArgExplicit: true, honorTypeForm: true }) &&
-            isConstraintTrackerSame(constraints, entry.preConstraints)
+            (entry.destType === destType || isTypeSame(entry.destType, destType, protocolCacheCompareOptions)) &&
+            (entrySrc === srcType || isTypeSame(entrySrc, srcType, protocolCacheCompareOptions)) &&
+            (constraints === entry.preConstraints || isConstraintTrackerSame(constraints, entry.preConstraints))
         ) {
             return entry;
         }
