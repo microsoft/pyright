@@ -114,6 +114,7 @@ import {
     getGeneratorYieldType,
     getSpecializedTupleType,
     getTypeCondition,
+    getUnboundedTupleUnpackItemTypes,
     InferenceContext,
     isLiteralType,
     isMetaclassInstance,
@@ -1261,7 +1262,22 @@ export function createExpressionEvaluation(context: Context) {
             const index0Expr = node.d.items[0].d.valueExpr;
             const valueType = getTypeOfExpression(index0Expr).type;
 
+            // Skip this if a subclass overrides the tuple's __getitem__ method.
+            const isTupleGetItem = () => {
+                const getItemMember = lookUpObjectMember(
+                    baseType,
+                    '__getitem__',
+                    MemberAccessFlags.SkipInstanceMembers
+                );
+                return (
+                    !getItemMember ||
+                    (isInstantiableClass(getItemMember.classType) &&
+                        ClassType.isBuiltIn(getItemMember.classType, 'tuple'))
+                );
+            };
+
             if (
+                usage.method === 'get' &&
                 isClassInstance(valueType) &&
                 ClassType.isBuiltIn(valueType, 'int') &&
                 isLiteralType(valueType) &&
@@ -1270,8 +1286,17 @@ export function createExpressionEvaluation(context: Context) {
                 const indexValue = valueType.priv.literalValue;
                 const tupleType = getSpecializedTupleType(baseType);
 
-                if (tupleType && tupleType.priv.tupleTypeArgs) {
+                if (tupleType && tupleType.priv.tupleTypeArgs && isTupleGetItem()) {
                     const tupleTypeArgs = expandUnpackedTypeVarsInTupleArgs(tupleType.priv.tupleTypeArgs);
+
+                    // Index as if unpacking into "x0, ..., xi, *rest" or "*rest, x1, ..., xi".
+                    const unpackItemTypes =
+                        indexValue >= 0
+                            ? getUnboundedTupleUnpackItemTypes(tupleTypeArgs, indexValue + 2, indexValue + 1)
+                            : getUnboundedTupleUnpackItemTypes(tupleTypeArgs, 1 - indexValue, 0);
+                    if (unpackItemTypes) {
+                        return { type: unpackItemTypes[indexValue >= 0 ? indexValue : 1] };
+                    }
 
                     if (isTupleIndexUnambiguous(tupleTypeArgs, indexValue)) {
                         if (indexValue >= 0 && indexValue < tupleTypeArgs.length) {
@@ -1289,23 +1314,10 @@ export function createExpressionEvaluation(context: Context) {
             ) {
                 const tupleType = getSpecializedTupleType(baseType);
 
-                if (tupleType) {
-                    // Skip this if a subclass overrides the tuple's __getitem__ method.
-                    const getItemMember = lookUpObjectMember(
-                        baseType,
-                        '__getitem__',
-                        MemberAccessFlags.SkipInstanceMembers
-                    );
-                    const isTupleGetItem =
-                        !getItemMember ||
-                        (isInstantiableClass(getItemMember.classType) &&
-                            ClassType.isBuiltIn(getItemMember.classType, 'tuple'));
-
-                    if (isTupleGetItem) {
-                        const slicedTupleType = getSlicedTupleType(evaluatorInterface, tupleType, index0Expr);
-                        if (slicedTupleType) {
-                            return { type: slicedTupleType };
-                        }
+                if (tupleType && isTupleGetItem()) {
+                    const slicedTupleType = getSlicedTupleType(evaluatorInterface, tupleType, index0Expr);
+                    if (slicedTupleType) {
+                        return { type: slicedTupleType };
                     }
                 }
             }

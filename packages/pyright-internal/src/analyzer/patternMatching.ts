@@ -77,6 +77,7 @@ import {
     getSpecializedTupleType,
     getTypeCondition,
     getTypeVarScopeIds,
+    getUnboundedTupleUnpackItemTypes,
     getUnknownForTypeVar,
     getUnknownTypeForCallable,
     isLiteralType,
@@ -1732,6 +1733,41 @@ function getSequencePatternInfo(
                     const typeArgs = specializedSequence.priv.tupleTypeArgs
                         ? expandUnpackedTypeVarsInTupleArgs(specializedSequence.priv.tupleTypeArgs)
                         : [{ type: UnknownType.create(), isUnbounded: true }];
+
+                    const unpackItemTypes =
+                        patternStarEntryIndex !== undefined
+                            ? getUnboundedTupleUnpackItemTypes(typeArgs, patternEntryCount, patternStarEntryIndex)
+                            : undefined;
+
+                    if (unpackItemTypes) {
+                        const isDefiniteNoMatch = pattern.d.entries.some(
+                            (subPattern, index) =>
+                                index !== patternStarEntryIndex &&
+                                isNever(
+                                    narrowTypeBasedOnPattern(
+                                        evaluator,
+                                        unpackItemTypes[index],
+                                        subPattern,
+                                        /* isPositiveTest */ true,
+                                        nodeInfo
+                                    )
+                                )
+                        );
+
+                        // The tuple can be too short for the pattern only if the pattern has
+                        // more entries than the tuple, counting neither the starred name
+                        // nor the unbounded entry.
+                        sequenceInfo.push({
+                            subtype,
+                            entryTypes: isDefiniteNoMatch ? [] : unpackItemTypes,
+                            isIndeterminateLength: false,
+                            isTuple: true,
+                            isUnboundedTuple: true,
+                            isDefiniteNoMatch,
+                            isPotentialNoMatch: patternEntryCount > typeArgs.length,
+                        });
+                        return;
+                    }
 
                     let tupleIndeterminateIndex = typeArgs.findIndex(
                         (t) => t.isUnbounded || isUnpackedTypeVarTuple(t.type) || isUnpackedTypeVar(t.type)

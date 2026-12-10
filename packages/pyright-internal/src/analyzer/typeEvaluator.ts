@@ -308,6 +308,7 @@ import {
     getTypeVarArgsRecursive,
     getTypeVarScopeId,
     getTypeVarScopeIds,
+    getUnboundedTupleUnpackItemTypes,
     getUnknownForTypeVar,
     InferenceContext,
     invertVariance,
@@ -2809,6 +2810,24 @@ export function createTypeEvaluator(
                 const sourceEntryTypes = tupleTypeArgs.map((t) =>
                     addConditionToType(t.type, getTypeCondition(subtype), { skipSelfCondition: true })
                 );
+
+                const unpackItemTypes =
+                    targetUnpackIndex >= 0
+                        ? getUnboundedTupleUnpackItemTypes(tupleTypeArgs, targetTypes.length, targetUnpackIndex)
+                        : undefined;
+
+                if (unpackItemTypes) {
+                    unpackItemTypes.forEach((itemType, targetIndex) => {
+                        if (targetIndex === targetUnpackIndex && target.nodeType === ParseNodeType.List) {
+                            itemType = stripLiteralValue(itemType);
+                        }
+
+                        targetTypes[targetIndex].push(
+                            addConditionToType(itemType, getTypeCondition(subtype), { skipSelfCondition: true })
+                        );
+                    });
+                    return;
+                }
 
                 const unboundedIndex = tupleTypeArgs.findIndex((t) => t.isUnbounded);
 

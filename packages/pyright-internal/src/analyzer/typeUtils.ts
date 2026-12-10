@@ -1509,6 +1509,58 @@ export function isTupleIndexUnambiguous(tupleTypeArgs: TupleTypeArg[], index: nu
     return index < upperIndexLimit;
 }
 
+// Unpacks a tuple with an unbounded entry into itemCount items, where the item
+// at unpackIndex uses the iterable unpacking operator. Returns the type each
+// item receives from the tuple's entries, or undefined if the tuple has no
+// unbounded entry.
+export function getUnboundedTupleUnpackItemTypes(
+    tupleTypeArgs: TupleTypeArg[],
+    itemCount: number,
+    unpackIndex: number
+): Type[] | undefined {
+    const unboundedIndex = tupleTypeArgs.findIndex((t) => t.isUnbounded);
+    if (unboundedIndex < 0) {
+        return undefined;
+    }
+
+    // The unbounded entry holds at least the elements the items need beyond the
+    // other entries, and any number more. So an item that receives an element
+    // of the unbounded entry can also receive an entry on its far side.
+    const minUnboundedCount = Math.max(0, itemCount - tupleTypeArgs.length);
+    const combineTupleTypeArgs = (start: number, end: number) =>
+        combineTypes(tupleTypeArgs.slice(Math.max(0, start), end).map((t) => t.type));
+    const itemTypes: Type[] = [];
+
+    for (let itemIndex = 0; itemIndex < itemCount; itemIndex++) {
+        if (itemIndex < unpackIndex) {
+            if (itemIndex < unboundedIndex) {
+                itemTypes.push(tupleTypeArgs[itemIndex].type);
+            } else {
+                const reachCount = Math.max(0, itemIndex - unboundedIndex - minUnboundedCount + 1);
+                itemTypes.push(combineTupleTypeArgs(unboundedIndex, unboundedIndex + reachCount + 1));
+            }
+        } else if (itemIndex === unpackIndex) {
+            const afterUnpackCount = itemCount - unpackIndex - 1;
+            itemTypes.push(
+                combineTupleTypeArgs(
+                    Math.min(unpackIndex, unboundedIndex),
+                    Math.max(unboundedIndex + 1, tupleTypeArgs.length - afterUnpackCount)
+                )
+            );
+        } else {
+            const tupleIndex = tupleTypeArgs.length - (itemCount - itemIndex);
+            if (tupleIndex > unboundedIndex) {
+                itemTypes.push(tupleTypeArgs[tupleIndex].type);
+            } else {
+                const reachCount = Math.max(0, unboundedIndex - tupleIndex - minUnboundedCount + 1);
+                itemTypes.push(combineTupleTypeArgs(unboundedIndex - reachCount, unboundedIndex + 1));
+            }
+        }
+    }
+
+    return itemTypes;
+}
+
 // Partially specializes a type within the context of a specified
 // (presumably specialized) class. Optionally specializes the `Self`
 // type variables, replacing them with selfClass.

@@ -66,7 +66,7 @@ def func4(t: tuple[bytes, *U], u: tuple[int, *V, int]):
 def func5(t: tuple[bytes, *U], u: tuple[int, *V, int], w: tuple[int, *E]):
     reveal_type(t[1], expected_text="int")
     reveal_type(t[-1], expected_text="str")
-    reveal_type(u[1], expected_text="int | object")
+    reveal_type(u[1], expected_text="object | int")
     reveal_type(u[-1], expected_text="int")
     reveal_type(w[0], expected_text="int")
 
@@ -356,3 +356,17 @@ def func38[S: tuple[int, ...]](t: tuple[int, *S]) -> S: ...
 def func39(t: tuple[int, ...]):
     # This should generate an error.
     func38(t)
+
+
+def func40[S: tuple[int, *tuple[str, ...]]](t: tuple[*S]):
+    *prefix, last = t
+    reveal_type(prefix, expected_text="list[int | str]")
+    reveal_type(last, expected_text="int | str")
+    reveal_type(t[-1], expected_text="int | str")
+
+
+def func41[S: tuple[str, ...]](t: tuple[*S, int]):
+    match t:
+        case [first, *suffix]:
+            reveal_type(first, expected_text="str | int")
+            reveal_type(suffix, expected_text="list[str | int]")
