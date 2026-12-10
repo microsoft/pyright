@@ -698,6 +698,11 @@ export const enum AssignTypeFlags {
     // return types, and the constraint solver sets it for its nested bound
     // checks whenever a constraint tracker is present.
     RejectCyclicLowerBound = 1 << 18,
+
+    // Protocol matching skips members that the source class doesn't declare.
+    // The source is the class object of an unbound TypeVar, whose solution
+    // can declare them.
+    AllowMissingProtocolMembers = 1 << 19,
 }
 
 export interface TypeEvaluator {
