@@ -1063,6 +1063,22 @@ test('Lambda19', () => {
     );
 });
 
+test('Lambda20', () => {
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['lambda20.py']);
+
+    TestUtils.validateResults(analysisResults, 2);
+    assert.deepStrictEqual(
+        analysisResults[0].errors
+            .slice()
+            .sort((left, right) => left.range.start.line - right.range.start.line)
+            .map((diagnostic) => [diagnostic.range.start.line + 1, diagnostic.getRule()]),
+        [
+            [37, DiagnosticRule.reportArgumentType],
+            [40, DiagnosticRule.reportAssignmentType],
+        ]
+    );
+});
+
 test('Call1', () => {
     const analysisResults = TestUtils.typeAnalyzeSampleFiles(['call1.py']);
 
