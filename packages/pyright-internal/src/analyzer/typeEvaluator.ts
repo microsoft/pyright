@@ -661,13 +661,25 @@ export function createTypeEvaluator(
     }
 
     function readTypeFormTypeCacheEntry(node: ParseNode, expectedType: Type | undefined) {
-        return findContextualTypeCacheEntry(getTypeFormTypeCache(node).get(node.id), expectedType);
+        const cache = getTypeFormTypeCache(node);
+        if (cache.size === 0) {
+            return undefined;
+        }
+
+        return findContextualTypeCacheEntry(cache.get(node.id), expectedType);
     }
 
     // Contextual reads consult expectedTypeCache and prefer a matching TypeForm result.
     // Runtime-only consumers must use readTypeCacheEntry so this precedence is not
     // accidentally applied where an ordinary runtime type is required.
     function readContextualTypeCacheEntryForNode(node: ParseNode) {
+        if (
+            typeFormTypeCache.size === 0 &&
+            (!returnTypeInferenceTypeFormTypeCache || returnTypeInferenceTypeFormTypeCache.size === 0)
+        ) {
+            return readTypeCacheEntry(node);
+        }
+
         const expectedType = expectedTypeCache.get(node.id)?.type;
         if (expectedType && expectedTypeWantsTypeForm(expectedType)) {
             return (
@@ -782,8 +794,12 @@ export function createTypeEvaluator(
                 ? returnTypeInferenceTypeCache
                 : typeCache;
 
-        const oldValue = typeCacheToUse.get(node.id);
-        updateIncompleteGenerationCount(typeResult, oldValue?.typeResult);
+        if (!typeResult.isIncomplete) {
+            incompleteGenCount++;
+        } else {
+            const oldValue = typeCacheToUse.get(node.id);
+            updateIncompleteGenerationCount(typeResult, oldValue?.typeResult);
+        }
 
         typeCacheToUse.set(node.id, { typeResult, flags, incompleteGenCount });
 

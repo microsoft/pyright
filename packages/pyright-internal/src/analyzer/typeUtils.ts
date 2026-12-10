@@ -1778,8 +1778,7 @@ export function lookUpClassMember(
     // Skip the "type" class as an optimization because it is known to not
     // define any instance variables, and it's by far the most common metaclass.
     if (metaclass && isClass(metaclass) && !ClassType.isBuiltIn(metaclass, 'type')) {
-        const metaMemberItr = getClassMemberIterator(metaclass, memberName, MemberAccessFlags.SkipClassMembers);
-        let metaMember = metaMemberItr.next()?.value;
+        let metaMember = findFirstClassMember(metaclass, memberName, MemberAccessFlags.SkipClassMembers);
 
         // type.__dict__ describes class namespaces, not instance dictionaries.
         if (
@@ -1802,9 +1801,203 @@ export function lookUpClassMember(
         }
     }
 
-    const memberItr = getClassMemberIterator(classType, memberName, flags, skipMroClass);
+    return findFirstClassMember(classType, memberName, flags, skipMroClass);
+}
 
-    return memberItr.next()?.value;
+function createUnknownClassMember(mroClass: Type): ClassMember {
+    const classType = isAnyOrUnknown(mroClass) ? mroClass : UnknownType.create();
+    return {
+        symbol: Symbol.createWithType(SymbolFlags.None, mroClass),
+        isInstanceMember: false,
+        isClassMember: true,
+        isClassVar: false,
+        isSlotsMember: false,
+        classType,
+        unspecializedClassType: classType,
+        isReadOnly: false,
+        isTypeDeclared: false,
+        skippedUndeclaredType: false,
+    };
+}
+
+function createInstanceMemberInfo(
+    symbol: Symbol,
+    mroClass: ClassType,
+    specializedMroClass: ClassType,
+    memberName: string,
+    hasDeclaredType: boolean,
+    skippedUndeclaredType: boolean
+): ClassMember {
+    return {
+        symbol,
+        isInstanceMember: true,
+        isClassMember: symbol.isClassMember(),
+        isSlotsMember: symbol.isSlotsMember(),
+        isClassVar: isEffectivelyClassVar(symbol, ClassType.isDataClass(specializedMroClass)),
+        classType: specializedMroClass,
+        unspecializedClassType: mroClass,
+        isReadOnly: isMemberReadOnly(specializedMroClass, memberName),
+        isTypeDeclared: hasDeclaredType,
+        skippedUndeclaredType,
+    };
+}
+
+function createClassMemberInfo(
+    classType: ClassType,
+    symbol: Symbol,
+    mroClass: ClassType,
+    specializedMroClass: ClassType,
+    memberName: string,
+    hasDeclaredType: boolean,
+    skippedUndeclaredType: boolean
+): ClassMember {
+    let isInstanceMember = symbol.isInstanceMember();
+    let isClassMember = true;
+
+    // For data classes and typed dicts, variables that are declared
+    // within the class are treated as instance variables. This distinction
+    // is important in cases where a variable is a callable type because
+    // we don't want to bind it to the instance like we would for a
+    // class member.
+    const isDataclass = ClassType.isDataClass(specializedMroClass);
+    const isTypedDict = ClassType.isTypedDictClass(specializedMroClass);
+    if (hasDeclaredType && (isDataclass || isTypedDict)) {
+        const decls = symbol.getDeclarations();
+        if (decls.length > 0 && decls[0].type === DeclarationType.Variable) {
+            isInstanceMember = true;
+            isClassMember = isDataclass;
+        }
+    }
+
+    // Handle the special case of a __call__ class member in a partial class.
+    if (
+        memberName === '__call__' &&
+        classType.priv.partialCallType &&
+        ClassType.isSameGenericClass(
+            TypeBase.isInstance(classType) ? ClassType.cloneAsInstantiable(classType) : classType,
+            specializedMroClass
+        )
+    ) {
+        symbol = Symbol.createWithType(SymbolFlags.ClassMember, classType.priv.partialCallType);
+    }
+
+    return {
+        symbol,
+        isInstanceMember,
+        isClassMember,
+        isSlotsMember: symbol.isSlotsMember(),
+        isClassVar: isEffectivelyClassVar(symbol, isDataclass),
+        classType: specializedMroClass,
+        unspecializedClassType: mroClass,
+        isReadOnly: false,
+        isTypeDeclared: hasDeclaredType,
+        skippedUndeclaredType,
+    };
+}
+
+// Non-generator fast path for lookUpClassMember: avoids allocating nested
+// generators and defers partiallySpecializeType until memberName is found.
+function findFirstClassMember(
+    classType: ClassType,
+    memberName: string,
+    flags: MemberAccessFlags,
+    skipMroClass?: ClassType | undefined
+): ClassMember | undefined {
+    const declaredTypesOnly = (flags & MemberAccessFlags.DeclaredTypesOnly) !== 0;
+    const skipInstanceMembers = (flags & MemberAccessFlags.SkipInstanceMembers) !== 0;
+    const skipClassMembers = (flags & MemberAccessFlags.SkipClassMembers) !== 0;
+    const skipBaseClasses = (flags & MemberAccessFlags.SkipBaseClasses) !== 0;
+    const skipObjectBase = (flags & MemberAccessFlags.SkipObjectBaseClass) !== 0;
+    const skipTypeBase = (flags & MemberAccessFlags.SkipTypeBaseClass) !== 0;
+    const skipTypedDictEntries = (flags & MemberAccessFlags.SkipTypedDictEntries) !== 0;
+
+    if (flags & MemberAccessFlags.SkipOriginalClass) {
+        skipMroClass = isClassInstance(classType) ? ClassType.cloneAsInstantiable(classType) : classType;
+    }
+
+    let skippedUndeclaredType = false;
+    let foundSkipMroClass = skipMroClass === undefined;
+    const mro = classType.shared.mro;
+
+    for (let i = 0; i < mro.length; i++) {
+        const mroClass = mro[i];
+
+        if (!foundSkipMroClass && skipMroClass) {
+            if (!isClass(mroClass)) {
+                foundSkipMroClass = true;
+            } else if (ClassType.isSameGenericClass(mroClass, skipMroClass)) {
+                foundSkipMroClass = true;
+                continue;
+            } else {
+                continue;
+            }
+        }
+
+        if (!isInstantiableClass(mroClass)) {
+            if (!declaredTypesOnly) {
+                return createUnknownClassMember(mroClass);
+            }
+            if (skipBaseClasses) {
+                break;
+            }
+            continue;
+        }
+
+        if (skipObjectBase && ClassType.isBuiltIn(mroClass, 'object')) {
+            break;
+        }
+
+        if (skipTypeBase && ClassType.isBuiltIn(mroClass, 'type')) {
+            break;
+        }
+
+        const symbol = ClassType.getSymbolTable(mroClass).get(memberName);
+        if (symbol && (!skipTypedDictEntries || !mroClass.shared.typedDictEntries?.knownItems.has(memberName))) {
+            const wantInstance = !skipInstanceMembers && symbol.isInstanceMember();
+            const wantClass = !skipClassMembers && symbol.isClassMember();
+
+            if (wantInstance || wantClass) {
+                const hasDeclaredType = symbol.hasTypedDeclarations();
+                if (!declaredTypesOnly || hasDeclaredType) {
+                    const specializedMroClass = partiallySpecializeType(
+                        mroClass,
+                        classType,
+                        /* typeClassType */ undefined
+                    );
+                    if (isInstantiableClass(specializedMroClass)) {
+                        if (wantInstance) {
+                            return createInstanceMemberInfo(
+                                symbol,
+                                mroClass,
+                                specializedMroClass,
+                                memberName,
+                                hasDeclaredType,
+                                skippedUndeclaredType
+                            );
+                        }
+
+                        return createClassMemberInfo(
+                            classType,
+                            symbol,
+                            mroClass,
+                            specializedMroClass,
+                            memberName,
+                            hasDeclaredType,
+                            skippedUndeclaredType
+                        );
+                    }
+                } else {
+                    skippedUndeclaredType = true;
+                }
+            }
+        }
+
+        if (skipBaseClasses) {
+            break;
+        }
+    }
+
+    return undefined;
 }
 
 // Iterates members in a class matching memberName using the multiple-inheritance rules.
@@ -1827,155 +2020,103 @@ export function* getClassMemberIterator(
     let skippedUndeclaredType = false;
 
     if (isClass(classType)) {
-        let classFlags = ClassIteratorFlags.Default;
+        const skipInstanceMembers = (flags & MemberAccessFlags.SkipInstanceMembers) !== 0;
+        const skipClassMembers = (flags & MemberAccessFlags.SkipClassMembers) !== 0;
+        const skipBaseClasses = (flags & MemberAccessFlags.SkipBaseClasses) !== 0;
+        const skipObjectBase = (flags & MemberAccessFlags.SkipObjectBaseClass) !== 0;
+        const skipTypeBase = (flags & MemberAccessFlags.SkipTypeBaseClass) !== 0;
+        const skipTypedDictEntries = (flags & MemberAccessFlags.SkipTypedDictEntries) !== 0;
+
         if (flags & MemberAccessFlags.SkipOriginalClass) {
-            if (isClass(classType)) {
-                skipMroClass = isClassInstance(classType) ? ClassType.cloneAsInstantiable(classType) : classType;
+            skipMroClass = isClassInstance(classType) ? ClassType.cloneAsInstantiable(classType) : classType;
+        }
+
+        let foundSkipMroClass = skipMroClass === undefined;
+        const mro = classType.shared.mro;
+
+        for (let i = 0; i < mro.length; i++) {
+            const mroClass = mro[i];
+
+            if (!foundSkipMroClass && skipMroClass) {
+                if (!isClass(mroClass)) {
+                    foundSkipMroClass = true;
+                } else if (ClassType.isSameGenericClass(mroClass, skipMroClass)) {
+                    foundSkipMroClass = true;
+                    continue;
+                } else {
+                    continue;
+                }
             }
-        }
-        if (flags & MemberAccessFlags.SkipBaseClasses) {
-            classFlags = classFlags | ClassIteratorFlags.SkipBaseClasses;
-        }
-        if (flags & MemberAccessFlags.SkipObjectBaseClass) {
-            classFlags = classFlags | ClassIteratorFlags.SkipObjectBaseClass;
-        }
-        if (flags & MemberAccessFlags.SkipTypeBaseClass) {
-            classFlags = classFlags | ClassIteratorFlags.SkipTypeBaseClass;
-        }
 
-        const classItr = getClassIterator(classType, classFlags, skipMroClass);
-
-        for (const [mroClass, specializedMroClass] of classItr) {
             if (!isInstantiableClass(mroClass)) {
                 if (!declaredTypesOnly) {
-                    const classType = isAnyOrUnknown(mroClass) ? mroClass : UnknownType.create();
-
-                    // The class derives from an unknown type, so all bets are off
-                    // when trying to find a member. Return an unknown symbol.
-                    const cm: ClassMember = {
-                        symbol: Symbol.createWithType(SymbolFlags.None, mroClass),
-                        isInstanceMember: false,
-                        isClassMember: true,
-                        isClassVar: false,
-                        isSlotsMember: false,
-                        classType,
-                        unspecializedClassType: classType,
-                        isReadOnly: false,
-                        isTypeDeclared: false,
-                        skippedUndeclaredType: false,
-                    };
-                    yield cm;
+                    yield createUnknownClassMember(mroClass);
+                }
+                if (skipBaseClasses) {
+                    break;
                 }
                 continue;
             }
 
-            if (!isInstantiableClass(specializedMroClass)) {
-                continue;
+            if (skipObjectBase && ClassType.isBuiltIn(mroClass, 'object')) {
+                break;
             }
 
-            const memberFields = ClassType.getSymbolTable(specializedMroClass);
-            const skipTdEntry =
-                (flags & MemberAccessFlags.SkipTypedDictEntries) !== 0 &&
-                specializedMroClass.shared.typedDictEntries?.knownItems.has(memberName);
-
-            // Look at instance members first if requested.
-            if ((flags & MemberAccessFlags.SkipInstanceMembers) === 0) {
-                const symbol = memberFields.get(memberName);
-
-                if (symbol && symbol.isInstanceMember() && !skipTdEntry) {
-                    const hasDeclaredType = symbol.hasTypedDeclarations();
-                    if (!declaredTypesOnly || hasDeclaredType) {
-                        const cm: ClassMember = {
-                            symbol,
-                            isInstanceMember: true,
-                            isClassMember: symbol.isClassMember(),
-                            isSlotsMember: symbol.isSlotsMember(),
-                            isClassVar: isEffectivelyClassVar(symbol, ClassType.isDataClass(specializedMroClass)),
-                            classType: specializedMroClass,
-                            unspecializedClassType: mroClass,
-                            isReadOnly: isMemberReadOnly(specializedMroClass, memberName),
-                            isTypeDeclared: hasDeclaredType,
-                            skippedUndeclaredType,
-                        };
-                        yield cm;
-                    } else {
-                        skippedUndeclaredType = true;
-                    }
-                }
+            if (skipTypeBase && ClassType.isBuiltIn(mroClass, 'type')) {
+                break;
             }
 
-            // Next look at class members.
-            if ((flags & MemberAccessFlags.SkipClassMembers) === 0) {
-                let symbol = memberFields.get(memberName);
+            const symbol = ClassType.getSymbolTable(mroClass).get(memberName);
+            if (symbol && (!skipTypedDictEntries || !mroClass.shared.typedDictEntries?.knownItems.has(memberName))) {
+                const wantInstance = !skipInstanceMembers && symbol.isInstanceMember();
+                const wantClass = !skipClassMembers && symbol.isClassMember();
 
-                if (symbol && symbol.isClassMember() && !skipTdEntry) {
+                if (wantInstance || wantClass) {
                     const hasDeclaredType = symbol.hasTypedDeclarations();
                     if (!declaredTypesOnly || hasDeclaredType) {
-                        let isInstanceMember = symbol.isInstanceMember();
-                        let isClassMember = true;
+                        const specializedMroClass = partiallySpecializeType(
+                            mroClass,
+                            classType,
+                            /* typeClassType */ undefined
+                        );
+                        if (isInstantiableClass(specializedMroClass)) {
+                            if (wantInstance) {
+                                yield createInstanceMemberInfo(
+                                    symbol,
+                                    mroClass,
+                                    specializedMroClass,
+                                    memberName,
+                                    hasDeclaredType,
+                                    skippedUndeclaredType
+                                );
+                            }
 
-                        // For data classes and typed dicts, variables that are declared
-                        // within the class are treated as instance variables. This distinction
-                        // is important in cases where a variable is a callable type because
-                        // we don't want to bind it to the instance like we would for a
-                        // class member.
-                        const isDataclass = ClassType.isDataClass(specializedMroClass);
-                        const isTypedDict = ClassType.isTypedDictClass(specializedMroClass);
-                        if (hasDeclaredType && (isDataclass || isTypedDict)) {
-                            const decls = symbol.getDeclarations();
-                            if (decls.length > 0 && decls[0].type === DeclarationType.Variable) {
-                                isInstanceMember = true;
-                                isClassMember = isDataclass;
+                            if (wantClass) {
+                                yield createClassMemberInfo(
+                                    classType,
+                                    symbol,
+                                    mroClass,
+                                    specializedMroClass,
+                                    memberName,
+                                    hasDeclaredType,
+                                    skippedUndeclaredType
+                                );
                             }
                         }
-
-                        // Handle the special case of a __call__ class member in a partial class.
-                        if (
-                            memberName === '__call__' &&
-                            classType.priv.partialCallType &&
-                            ClassType.isSameGenericClass(
-                                TypeBase.isInstance(classType) ? ClassType.cloneAsInstantiable(classType) : classType,
-                                specializedMroClass
-                            )
-                        ) {
-                            symbol = Symbol.createWithType(SymbolFlags.ClassMember, classType.priv.partialCallType);
-                        }
-
-                        const cm: ClassMember = {
-                            symbol,
-                            isInstanceMember,
-                            isClassMember,
-                            isSlotsMember: symbol.isSlotsMember(),
-                            isClassVar: isEffectivelyClassVar(symbol, isDataclass),
-                            classType: specializedMroClass,
-                            unspecializedClassType: mroClass,
-                            isReadOnly: false,
-                            isTypeDeclared: hasDeclaredType,
-                            skippedUndeclaredType,
-                        };
-                        yield cm;
                     } else {
                         skippedUndeclaredType = true;
                     }
                 }
+            }
+
+            if (skipBaseClasses) {
+                break;
             }
         }
     } else if (isAnyOrUnknown(classType)) {
         // The class derives from an unknown type, so all bets are off
         // when trying to find a member. Return an Any or Unknown symbol.
-        const cm: ClassMember = {
-            symbol: Symbol.createWithType(SymbolFlags.None, classType),
-            isInstanceMember: false,
-            isClassMember: true,
-            isSlotsMember: false,
-            isClassVar: false,
-            classType,
-            unspecializedClassType: classType,
-            isReadOnly: false,
-            isTypeDeclared: false,
-            skippedUndeclaredType: false,
-        };
-        yield cm;
+        yield createUnknownClassMember(classType);
     }
 
     return undefined;
