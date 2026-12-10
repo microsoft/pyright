@@ -7178,10 +7178,38 @@ export class Checker extends ParseTreeWalker {
             }
 
             let diagAddendum = new DiagnosticAddendum();
+            // Compare the exposed types for wrapped methods. A regular method of
+            // the same kind can also satisfy the wrapper's callable protocol.
+            const nameNode = getNameNodeForDeclaration(lastDecl);
+            let baseTypeForComparison: Type = baseType;
+            let overrideTypeForComparison: Type = overrideType;
+            if (nameNode && isClassInstance(baseType) && baseType.priv.decoratedCallableType) {
+                const isSameMethodKind = ClassType.isBuiltIn(baseType, 'classmethod')
+                    ? FunctionType.isClassMethod
+                    : FunctionType.isStaticMethod;
+                const compareExposedTypes =
+                    (isClassInstance(overrideType) && overrideType.priv.decoratedCallableType) ||
+                    (isFunction(overrideType) && isSameMethodKind(overrideType)) ||
+                    (isOverloaded(overrideType) && OverloadedType.getOverloads(overrideType).every(isSameMethodKind));
+                if (compareExposedTypes) {
+                    this._evaluator.suppressDiagnostics(nameNode, () => {
+                        const baseMember = this._evaluator.getTypeOfBoundMember(nameNode, baseClassSelf, memberName);
+                        const overrideMember = this._evaluator.getTypeOfBoundMember(
+                            nameNode,
+                            childClassSelf,
+                            memberName
+                        );
+                        if (baseMember && overrideMember && !baseMember.typeErrors && !overrideMember.typeErrors) {
+                            baseTypeForComparison = baseMember.type;
+                            overrideTypeForComparison = overrideMember.type;
+                        }
+                    });
+                }
+            }
             if (
                 !this._evaluator.assignType(
-                    baseType,
-                    overrideType,
+                    baseTypeForComparison,
+                    overrideTypeForComparison,
                     diagAddendum,
                     /* constraints */ undefined,
                     isInvariant ? AssignTypeFlags.Invariant : AssignTypeFlags.Default

@@ -922,6 +922,15 @@ export interface ClassDetailsPriv {
 
     // Special-case fields for partial class.
     partialCallType?: Type | undefined;
+
+    // The callable object wrapped by a built-in method decorator.
+    decoratedCallableType?: ClassType | undefined;
+
+    // The original object for attributes forwarded by a bound classmethod.
+    classMethodWrapper?: ClassType | undefined;
+
+    // Additional classmethod layers that replace the owner with its metaclass in Python 3.9.
+    classMethodNestingDepth?: number | undefined;
 }
 
 export interface ClassType extends TypeBase<TypeCategory.Class> {
@@ -3613,6 +3622,17 @@ export function isTypeSame(type1: Type, type2: Type, options: TypeSameOptions = 
                 return false;
             }
 
+            // These instances can have the same nominal type but different call signatures.
+            const callType1 = type1.priv.partialCallType;
+            const callType2 = classType2.priv.partialCallType;
+            if (
+                (type1.priv.classMethodWrapper || classType2.priv.classMethodWrapper) &&
+                callType1 !== callType2 &&
+                (!callType1 || !callType2 || !isTypeSame(callType1, callType2, recursiveOptions, recursionCount))
+            ) {
+                return false;
+            }
+
             if (!options.ignorePseudoGeneric || !ClassType.isPseudoGenericClass(type1)) {
                 // Make sure the type args match.
                 const type1TupleTypeArgs = type1.priv.tupleTypeArgs;
@@ -3661,6 +3681,19 @@ export function isTypeSame(type1: Type, type2: Type, options: TypeSameOptions = 
                         }
                     }
                 }
+            }
+
+            // The stub type can be the same even when two descriptors wrap
+            // different callable objects that become visible after binding.
+            const wrappedType1 = type1.priv.decoratedCallableType;
+            const wrappedType2 = classType2.priv.decoratedCallableType;
+            if (
+                wrappedType1 !== wrappedType2 &&
+                (!wrappedType1 ||
+                    !wrappedType2 ||
+                    !isTypeSame(wrappedType1, wrappedType2, recursiveOptions, recursionCount))
+            ) {
+                return false;
             }
 
             if (!ClassType.isLiteralValueSame(type1, classType2)) {

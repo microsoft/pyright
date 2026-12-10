@@ -254,7 +254,10 @@ export function assignClassToProtocol(
     }
 
     // See if we've already determined that this class is compatible with this protocol.
-    const compat = getProtocolCompatibility(destType, srcType, flags, constraints);
+    // Instances with a specialized __call__ can share the same generic
+    // class and type arguments while exposing different call signatures.
+    const canCache = !destType.priv.partialCallType && !srcType.priv.partialCallType;
+    const compat = canCache ? getProtocolCompatibility(destType, srcType, flags, constraints) : undefined;
 
     if (compat !== undefined) {
         if (compat.isCompatible) {
@@ -305,6 +308,7 @@ export function assignClassToProtocol(
     // Cache the results for next time. A result within a pending check for
     // every specialization can depend on an assumption that the check fails.
     if (
+        canCache &&
         universalCompatibilityStack.length === 0 &&
         (!compat || (compat.isFastRejection && !checkState.isFastRejection))
     ) {
@@ -838,7 +842,8 @@ function assignToProtocolInternal(
             // be checked again even if it is declared by a subclass.
             checkedSymbolSet.add(name);
 
-            let destMemberType = evaluator.getDeclaredTypeOfSymbol(destSymbol)?.type;
+            const partialCallType = name === '__call__' ? destType.priv.partialCallType : undefined;
+            let destMemberType = partialCallType ?? evaluator.getDeclaredTypeOfSymbol(destSymbol)?.type;
             if (!destMemberType) {
                 return;
             }
@@ -885,7 +890,18 @@ function assignToProtocolInternal(
                 }
 
                 if (isInstantiableClass(srcMemberInfo.classType)) {
-                    const symbolType = evaluator.getEffectiveTypeOfSymbol(srcMemberInfo.symbol);
+                    let symbolType = evaluator.getEffectiveTypeOfSymbol(srcMemberInfo.symbol);
+
+                    if (
+                        !srcMemberInfo.isInstanceMember &&
+                        isClassInstance(symbolType) &&
+                        ClassType.isBuiltIn(symbolType, 'staticmethod') &&
+                        symbolType.priv.decoratedCallableType
+                    ) {
+                        // Accessing a staticmethod descriptor returns the original callable.
+                        // Its overloads may have been lost in the descriptor's type arguments.
+                        symbolType = symbolType.priv.decoratedCallableType;
+                    }
 
                     // If this is a function, infer its return type prior to specializing it.
                     if (isFunction(symbolType)) {
@@ -965,7 +981,13 @@ function assignToProtocolInternal(
             destMemberType = applySolvedTypeVars(destMemberType, selfSolution);
 
             // If the dest is a method, bind it.
-            if (!destSymbol.isInstanceMember() && isFunctionOrOverloaded(destMemberType)) {
+            if (partialCallType) {
+                // The specialized call signature already has its receiver bound.
+                isDestReadOnly = true;
+                if (isFunctionOrOverloaded(destMemberType)) {
+                    destMemberType = makeFunctionTypeVarsBound(destMemberType);
+                }
+            } else if (!destSymbol.isInstanceMember() && isFunctionOrOverloaded(destMemberType)) {
                 let boundDeclaredType: FunctionType | OverloadedType | undefined;
 
                 // Functions are considered read-only.
