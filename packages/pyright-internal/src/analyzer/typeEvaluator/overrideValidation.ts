@@ -224,7 +224,7 @@ export function createOverrideValidation(context: Context) {
 
         let canOverride = true;
 
-        if (!FunctionType.isGradualCallableForm(baseMethod) && !FunctionType.isGradualCallableForm(overrideMethod)) {
+        if (!FunctionType.isGradual(baseMethod) && !FunctionType.isGradual(overrideMethod)) {
             // Verify that we're not overriding a static, class or instance method with
             // an incompatible type.
             if (FunctionType.isStaticMethod(baseMethod)) {

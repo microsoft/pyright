@@ -1160,7 +1160,10 @@ export function getUnknownForTypeVarTuple(tupleClassType: ClassType): Type {
 
 // Returns the equivalent of "Callable[..., Unknown]".
 export function getUnknownTypeForCallable(): FunctionType {
-    const newFunction = FunctionType.createSynthesizedInstance('', FunctionTypeFlags.GradualCallableForm);
+    const newFunction = FunctionType.createSynthesizedInstance(
+        '',
+        FunctionTypeFlags.Gradual | FunctionTypeFlags.CallableForm
+    );
     FunctionType.addDefaultParams(newFunction);
     newFunction.shared.declaredReturnType = UnknownType.create();
     return newFunction;
@@ -2654,7 +2657,7 @@ export function containsAnyOrUnknown(type: Type, recurse: boolean): AnyType | Un
         override visitFunction(type: FunctionType) {
             if (this._recurse) {
                 // A function with a "..." type is effectively an "Any".
-                if (FunctionType.isGradualCallableForm(type)) {
+                if (FunctionType.isGradual(type)) {
                     this.anyOrUnknownType = this.anyOrUnknownType
                         ? preserveUnknown(this.anyOrUnknownType, AnyType.create())
                         : AnyType.create();

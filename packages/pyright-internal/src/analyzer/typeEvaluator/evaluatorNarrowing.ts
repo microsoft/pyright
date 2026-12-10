@@ -13,11 +13,13 @@ import {
     combineTypes,
     EnumLiteral,
     findSubtype,
+    FunctionType,
     getInferredTupleLiteralBase,
     isClass,
     isClassInstance,
     isFunction,
     isFunctionOrOverloaded,
+    isInstantiableClass,
     isNever,
     isTypeSame,
     isUnion,
@@ -33,6 +35,7 @@ import {
 } from '../types';
 import {
     ClassMember,
+    doForEachSubtype,
     isIncompleteUnknown,
     isLiteralType,
     isNoneInstance,
@@ -41,6 +44,7 @@ import {
     isUnboundedTupleClass,
     lookUpObjectMember,
     mapSubtypes,
+    MemberAccessFlags,
 } from '../typeUtils';
 
 interface Context {
@@ -52,6 +56,12 @@ interface Context {
         makeParamSpecsConcrete?: boolean,
         conditionFilter?: TypeCondition[]
     ) => Type;
+}
+
+const enum LenValueFlags {
+    None = 0,
+    Zero = 1 << 0,
+    Positive = 1 << 1,
 }
 
 // Applies truthiness and assignment narrowing; conditional/type-guard dispatch is a separate layer.
@@ -81,7 +91,10 @@ export function createEvaluatorNarrowing(context: Context) {
                 return findSubtype(type, (subtype) => canBeFalsy(subtype, recursionCount)) !== undefined;
             }
 
-            case TypeCategory.Function:
+            case TypeCategory.Function: {
+                return FunctionType.isCallableForm(type);
+            }
+
             case TypeCategory.Overloaded:
             case TypeCategory.Module:
             case TypeCategory.TypeVar: {
@@ -89,8 +102,14 @@ export function createEvaluatorNarrowing(context: Context) {
             }
 
             case TypeCategory.Class: {
+                // The truthiness of a class object is determined by its metaclass.
                 if (TypeBase.isInstantiable(type)) {
-                    return false;
+                    const metaclass = type.shared.effectiveMetaclass;
+                    return (
+                        !!metaclass &&
+                        isInstantiableClass(metaclass) &&
+                        canBeFalsy(ClassType.cloneAsInstance(metaclass), recursionCount)
+                    );
                 }
 
                 // Sentinels are always truthy.
@@ -103,10 +122,18 @@ export function createEvaluatorNarrowing(context: Context) {
                     return isUnboundedTupleClass(type) || type.priv.tupleTypeArgs.length === 0;
                 }
 
-                // Handle subclasses of tuple, such as NamedTuple.
+                // Handle subclasses of tuple.
                 const tupleBaseClass = type.shared.mro.find((mroClass) => !isClass(mroClass) || isTupleClass(mroClass));
-                if (tupleBaseClass && isClass(tupleBaseClass) && tupleBaseClass.priv.tupleTypeArgs) {
-                    return isUnboundedTupleClass(tupleBaseClass) || tupleBaseClass.priv.tupleTypeArgs.length === 0;
+                if (
+                    tupleBaseClass &&
+                    isClass(tupleBaseClass) &&
+                    tupleBaseClass.priv.tupleTypeArgs &&
+                    !lookUpObjectMember(type, '__bool__', MemberAccessFlags.SkipInstanceMembers)
+                ) {
+                    const lenMethod = lookUpObjectMember(type, '__len__', MemberAccessFlags.SkipInstanceMembers);
+                    if (lenMethod && isClass(lenMethod.classType) && isTupleClass(lenMethod.classType)) {
+                        return isUnboundedTupleClass(tupleBaseClass) || tupleBaseClass.priv.tupleTypeArgs.length === 0;
+                    }
                 }
 
                 // Handle TypedDicts specially. If one or more entries are required
@@ -144,12 +171,7 @@ export function createEvaluatorNarrowing(context: Context) {
                     return true;
                 }
 
-                const lenMethod = lookUpObjectMember(type, '__len__');
-                if (lenMethod) {
-                    return true;
-                }
-
-                const boolMethod = lookUpObjectMember(type, '__bool__');
+                const boolMethod = lookUpObjectMember(type, '__bool__', MemberAccessFlags.SkipInstanceMembers);
                 if (boolMethod) {
                     const boolMethodType = getTypeOfMember(boolMethod);
 
@@ -166,6 +188,12 @@ export function createEvaluatorNarrowing(context: Context) {
                     }
 
                     return true;
+                }
+
+                // Truthiness falls back to __len__ only if __bool__ isn't defined.
+                const lenMethod = lookUpObjectMember(type, '__len__', MemberAccessFlags.SkipInstanceMembers);
+                if (lenMethod) {
+                    return (getLenValueFlags(lenMethod) & LenValueFlags.Zero) !== 0;
                 }
 
                 // If the class is not final, it's possible that it could be overridden
@@ -210,8 +238,14 @@ export function createEvaluatorNarrowing(context: Context) {
             }
 
             case TypeCategory.Class: {
+                // The truthiness of a class object is determined by its metaclass.
                 if (TypeBase.isInstantiable(type)) {
-                    return true;
+                    const metaclass = type.shared.effectiveMetaclass;
+                    return (
+                        !metaclass ||
+                        !isInstantiableClass(metaclass) ||
+                        canBeTruthy(ClassType.cloneAsInstance(metaclass), recursionCount)
+                    );
                 }
 
                 if (isNoneInstance(type)) {
@@ -245,7 +279,7 @@ export function createEvaluatorNarrowing(context: Context) {
                     return true;
                 }
 
-                const boolMethod = lookUpObjectMember(type, '__bool__');
+                const boolMethod = lookUpObjectMember(type, '__bool__', MemberAccessFlags.SkipInstanceMembers);
                 if (boolMethod) {
                     const boolMethodType = getTypeOfMember(boolMethod);
 
@@ -260,11 +294,44 @@ export function createEvaluatorNarrowing(context: Context) {
                             return false;
                         }
                     }
+
+                    return true;
+                }
+
+                // Truthiness falls back to __len__ only if __bool__ isn't defined.
+                const lenMethod = lookUpObjectMember(type, '__len__', MemberAccessFlags.SkipInstanceMembers);
+                if (lenMethod) {
+                    return (getLenValueFlags(lenMethod) & LenValueFlags.Positive) !== 0;
                 }
 
                 return true;
             }
         }
+    }
+
+    // Only int literals in the declared return type of __len__ rule out a value.
+    function getLenValueFlags(lenMethod: ClassMember): LenValueFlags {
+        const lenMethodType = getTypeOfMember(lenMethod);
+        if (!isFunction(lenMethodType) || !lenMethodType.shared.declaredReturnType) {
+            return LenValueFlags.Zero | LenValueFlags.Positive;
+        }
+
+        let flags = LenValueFlags.None;
+        doForEachSubtype(lenMethodType.shared.declaredReturnType, (subtype) => {
+            if (
+                !isClassInstance(subtype) ||
+                !ClassType.isBuiltIn(subtype, ['int', 'bool']) ||
+                subtype.priv.literalValue === undefined
+            ) {
+                flags |= LenValueFlags.Zero | LenValueFlags.Positive;
+            } else if (!subtype.priv.literalValue || subtype.priv.literalValue === BigInt(0)) {
+                flags |= LenValueFlags.Zero;
+            } else {
+                flags |= LenValueFlags.Positive;
+            }
+        });
+
+        return flags;
     }
 
     function removeTruthinessFromType(type: Type): Type {

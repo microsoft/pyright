@@ -420,7 +420,7 @@ export function createSpecialFormCreation(context: Context) {
         typeArgs: TypeResultWithNode[] | undefined,
         errorNode: ParseNode
     ): FunctionType {
-        let functionType = FunctionType.createInstantiable(FunctionTypeFlags.None);
+        let functionType = FunctionType.createInstantiable(FunctionTypeFlags.CallableForm);
         let paramSpec: ParamSpecType | undefined;
         let isValidTypeForm = true;
 
@@ -492,7 +492,7 @@ export function createSpecialFormCreation(context: Context) {
                 }
             } else if (isEllipsisType(typeArgs[0].type)) {
                 FunctionType.addDefaultParams(functionType);
-                functionType.shared.flags |= FunctionTypeFlags.GradualCallableForm;
+                functionType.shared.flags |= FunctionTypeFlags.Gradual;
             } else if (isParamSpec(typeArgs[0].type)) {
                 paramSpec = typeArgs[0].type;
             } else {
@@ -507,7 +507,7 @@ export function createSpecialFormCreation(context: Context) {
                                     paramSpec = typeArg;
                                 } else if (isEllipsisType(typeArg)) {
                                     FunctionType.addDefaultParams(functionType);
-                                    functionType.shared.flags |= FunctionTypeFlags.GradualCallableForm;
+                                    functionType.shared.flags |= FunctionTypeFlags.Gradual;
                                 }
                             } else {
                                 FunctionType.addParam(
@@ -551,7 +551,7 @@ export function createSpecialFormCreation(context: Context) {
             }
         } else {
             FunctionType.addDefaultParams(functionType, /* useUnknown */ true);
-            functionType.shared.flags |= FunctionTypeFlags.GradualCallableForm;
+            functionType.shared.flags |= FunctionTypeFlags.Gradual;
 
             if (typeArgs && typeArgs.length === 0) {
                 isValidTypeForm = false;
@@ -2028,7 +2028,7 @@ export function createSpecialFormCreation(context: Context) {
 
                     if (isEllipsisType(typeArg.type)) {
                         FunctionType.addDefaultParams(functionType);
-                        functionType.shared.flags |= FunctionTypeFlags.GradualCallableForm;
+                        functionType.shared.flags |= FunctionTypeFlags.Gradual;
                         typeArgTypes.push(functionType);
                         constraints.setBounds(typeParam, functionType);
                         return;
@@ -2065,7 +2065,7 @@ export function createSpecialFormCreation(context: Context) {
                                         FunctionType.addParamSpecVariadics(functionType, typeArg);
                                     } else if (isEllipsisType(typeArg)) {
                                         FunctionType.addDefaultParams(functionType);
-                                        functionType.shared.flags |= FunctionTypeFlags.GradualCallableForm;
+                                        functionType.shared.flags |= FunctionTypeFlags.Gradual;
                                     }
                                 } else {
                                     FunctionType.addParam(

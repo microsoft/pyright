@@ -86,7 +86,7 @@ import {
     YieldFromNode,
     YieldNode,
 } from '../parser/parseNodes';
-import { OperatorType } from '../parser/tokenizerTypes';
+import { KeywordType, OperatorType } from '../parser/tokenizerTypes';
 import { AnalyzerFileInfo, ImportLookup, isAnnotationEvaluationPostponed } from './analyzerFileInfo';
 import * as AnalyzerNodeInfo from './analyzerNodeInfo';
 import { FlowNodeTypeOptions, FlowNodeTypeResult, getCodeFlowEngine } from './codeFlowEngine';
@@ -1476,7 +1476,7 @@ export function createTypeEvaluator(
             }
 
             case ParseNodeType.Ternary: {
-                typeResult = getTypeOfTernaryOperation(evaluatorInterface, node, flags, inferenceContext, nodeInfo);
+                typeResult = getTypeOfTernaryOperation(evaluatorInterface, node, flags, inferenceContext);
                 break;
             }
 
@@ -1577,6 +1577,31 @@ export function createTypeEvaluator(
             validateTypeIsInstantiable(typeResult, flags, node);
         }
 
+        // If this is a constant boolean expression, assign it a literal type.
+        if (
+            (node.nodeType === ParseNodeType.Name ||
+                node.nodeType === ParseNodeType.MemberAccess ||
+                node.nodeType === ParseNodeType.UnaryOperation ||
+                node.nodeType === ParseNodeType.BinaryOperation) &&
+            (flags & EvalFlags.TypeExpression) === 0 &&
+            isClassInstance(typeResult.type) &&
+            ClassType.isBuiltIn(typeResult.type, 'bool') &&
+            (typeResult.type.priv.literalValue === undefined ||
+                (node.nodeType === ParseNodeType.Name && node.d.value === 'TYPE_CHECKING')) &&
+            areTypeCheckingNamesValid(node)
+        ) {
+            const fileInfo = nodeInfo.getFileInfo(node);
+            const constExprValue = evaluateStaticBoolExpression(
+                node,
+                fileInfo.executionEnvironment,
+                fileInfo.definedConstants
+            );
+
+            if (constExprValue !== undefined) {
+                typeResult = { ...typeResult, type: ClassType.cloneWithLiteral(typeResult.type, constExprValue) };
+            }
+        }
+
         // If this is a PEP 695 type alias, remove the special form so the type
         // printer prints it as its aliased type rather than TypeAliasType.
         if ((flags & EvalFlags.TypeExpression) !== 0 && typeResult.type.props?.typeForm === undefined) {
@@ -1587,6 +1612,55 @@ export function createTypeEvaluator(
         }
 
         return typeResult;
+    }
+
+    // Determines whether each name spelled TYPE_CHECKING within a static condition
+    // refers to typing's TYPE_CHECKING or to a variable assigned False.
+    function areTypeCheckingNamesValid(node: ExpressionNode): boolean {
+        switch (node.nodeType) {
+            case ParseNodeType.Name: {
+                if (node.d.value !== 'TYPE_CHECKING') {
+                    return true;
+                }
+
+                const decls =
+                    lookUpSymbolRecursive(node, node.d.value, /* honorCodeFlow */ false)?.symbol.getDeclarations() ??
+                    [];
+
+                return (
+                    decls.length > 0 &&
+                    decls.every((decl) => {
+                        const resolvedDecl = resolveAliasDeclaration(decl, /* resolveLocalNames */ true);
+                        if (resolvedDecl?.type !== DeclarationType.Variable) {
+                            return false;
+                        }
+
+                        if (resolvedDecl.moduleName === 'typing') {
+                            return true;
+                        }
+
+                        const source = resolvedDecl.inferredTypeSource;
+                        return source?.nodeType === ParseNodeType.Constant && source.d.constType === KeywordType.False;
+                    })
+                );
+            }
+
+            case ParseNodeType.AssignmentExpression: {
+                return areTypeCheckingNamesValid(node.d.rightExpr);
+            }
+
+            case ParseNodeType.UnaryOperation: {
+                return areTypeCheckingNamesValid(node.d.expr);
+            }
+
+            case ParseNodeType.BinaryOperation: {
+                return areTypeCheckingNamesValid(node.d.leftExpr) && areTypeCheckingNamesValid(node.d.rightExpr);
+            }
+
+            default: {
+                return true;
+            }
+        }
     }
 
     // Reports the case where a function or class has been decorated with
@@ -2127,7 +2201,7 @@ export function createTypeEvaluator(
                             // to filter out these signatures if they add nothing of value.
                             const filteredSignatures = signatures.filter(
                                 (sig) =>
-                                    !FunctionType.isGradualCallableForm(sig.type) ||
+                                    !FunctionType.isGradual(sig.type) ||
                                     sig.type.shared.parameters.length > 2 ||
                                     sig.type.shared.docString ||
                                     sig.type.shared.deprecatedMessage
@@ -2290,6 +2364,10 @@ export function createTypeEvaluator(
     }
 
     function getFunctionClassType(type: FunctionType | OverloadedType): ClassType | undefined {
+        if (isFunction(type) && FunctionType.isCallableForm(type)) {
+            return undefined;
+        }
+
         const classType = isMethodType(type) ? prefetched?.methodClass : prefetched?.functionClass;
         return classType && isInstantiableClass(classType) ? classType : undefined;
     }
@@ -4715,6 +4793,14 @@ export function createTypeEvaluator(
                     }
 
                     type = functionType?.priv.boundToType;
+                } else if (isFunction(baseType) && FunctionType.isCallableForm(baseType)) {
+                    // A Callable is any object with a __call__ method, so only the
+                    // members of object and __call__ itself are known.
+                    if (memberName === '__call__' && usage.method === 'get') {
+                        type = baseType;
+                    } else {
+                        type = getTypeOfMemberAccessWithBaseType(node, { type: getObjectType() }, usage, flags).type;
+                    }
                 } else {
                     const altType = hasSelf ? prefetched?.methodClass : prefetched?.functionClass;
                     type = getTypeOfMemberAccessWithBaseType(
@@ -5806,7 +5892,7 @@ export function createTypeEvaluator(
                                     FunctionType.addParamSpecVariadics(functionType, typeArg);
                                 } else if (isEllipsisType(typeArg)) {
                                     FunctionType.addDefaultParams(functionType);
-                                    functionType.shared.flags |= FunctionTypeFlags.GradualCallableForm;
+                                    functionType.shared.flags |= FunctionTypeFlags.Gradual;
                                 }
                             } else {
                                 FunctionType.addParam(
@@ -5833,7 +5919,7 @@ export function createTypeEvaluator(
                 } else if (isEllipsisType(typeArgType)) {
                     const functionType = FunctionType.createSynthesizedInstance(
                         '',
-                        FunctionTypeFlags.ParamSpecValue | FunctionTypeFlags.GradualCallableForm
+                        FunctionTypeFlags.ParamSpecValue | FunctionTypeFlags.Gradual
                     );
                     FunctionType.addDefaultParams(functionType);
                     assignTypeVar(evaluatorInterface, param, functionType, diag, constraints);
@@ -11651,7 +11737,7 @@ export function createTypeEvaluator(
 
         if (node.nodeType === ParseNodeType.Ellipsis) {
             FunctionType.addDefaultParams(functionType);
-            functionType.shared.flags |= FunctionTypeFlags.GradualCallableForm;
+            functionType.shared.flags |= FunctionTypeFlags.Gradual;
             return functionType;
         }
 
@@ -12902,20 +12988,6 @@ export function createTypeEvaluator(
                 // can be specialized.
                 typeAliasPlaceholder.shared.recursiveAlias!.typeParams =
                     rightHandType.props?.typeAliasInfo?.shared.typeParams;
-            } else {
-                // If the RHS is a constant boolean expression, assign it a literal type.
-                const constExprValue = evaluateStaticBoolExpression(
-                    node.d.rightExpr,
-                    fileInfo.executionEnvironment,
-                    fileInfo.definedConstants
-                );
-
-                if (constExprValue !== undefined) {
-                    const boolType = getBuiltInObject(node, 'bool');
-                    if (isClassInstance(boolType)) {
-                        rightHandType = ClassType.cloneWithLiteral(boolType, constExprValue);
-                    }
-                }
             }
         }
 
@@ -13872,8 +13944,7 @@ export function createTypeEvaluator(
                     node.d.name,
                     classType,
                     initSubclassArgs,
-                    dataClassBehaviors,
-                    nodeInfo
+                    dataClassBehaviors
                 );
             }
 
@@ -14773,7 +14844,7 @@ export function createTypeEvaluator(
                     isParamSpec(paramType2) &&
                     paramType2.priv.paramSpecAccess === 'kwargs'
                 ) {
-                    functionType.shared.flags |= FunctionTypeFlags.GradualCallableForm;
+                    functionType.shared.flags |= FunctionTypeFlags.Gradual;
                 }
             }
 
@@ -14787,7 +14858,7 @@ export function createTypeEvaluator(
                     isAnyOrUnknown(FunctionType.getParamType(functionType, index))
             );
             if (variadicsWithAnyType.length >= 2) {
-                functionType.shared.flags |= FunctionTypeFlags.GradualCallableForm;
+                functionType.shared.flags |= FunctionTypeFlags.Gradual;
             }
 
             // If there was a defined return type, analyze that first so when we
@@ -18648,7 +18719,7 @@ export function createTypeEvaluator(
                 if (
                     isParamSpec(srcType) &&
                     isFunction(destType) &&
-                    FunctionType.isGradualCallableForm(destType) &&
+                    FunctionType.isGradual(destType) &&
                     destType.shared.parameters.length <= 2
                 ) {
                     return true;
@@ -18951,10 +19022,27 @@ export function createTypeEvaluator(
 
                 return true;
             } else if (isFunctionOrOverloaded(concreteSrcType)) {
+                const isCallableForm = isFunction(concreteSrcType) && FunctionType.isCallableForm(concreteSrcType);
+                const callbackDiag = new DiagnosticAddendum();
+
                 // Is the destination a callback protocol (defined in PEP 544)?
-                const destCallbackType = getCallbackProtocolType(destType, recursionCount);
+                const destCallbackType = getCallbackProtocolType(
+                    destType,
+                    recursionCount,
+                    isCallableForm,
+                    callbackDiag
+                );
                 if (destCallbackType) {
                     return assignType(destCallbackType, concreteSrcType, diag, constraints, flags, recursionCount);
+                }
+
+                if (isCallableForm) {
+                    if (ClassType.isProtocolClass(destType) && lookUpClassMember(destType, '__call__')) {
+                        diag?.addAddendum(callbackDiag);
+                        return false;
+                    }
+
+                    return assignType(destType, getObjectType(), diag, constraints, flags, recursionCount);
                 }
 
                 // All functions are considered instances of "types.FunctionType" or "types.MethodType".
@@ -19375,9 +19463,11 @@ export function createTypeEvaluator(
     // undefined.
     function getCallbackProtocolType(
         objType: ClassType,
-        recursionCount = 0
+        recursionCount = 0,
+        isCallableForm = false,
+        diag?: DiagnosticAddendum
     ): FunctionType | OverloadedType | undefined {
-        return memberResolution.getCallbackProtocolType(objType, recursionCount);
+        return memberResolution.getCallbackProtocolType(objType, recursionCount, isCallableForm, diag);
     }
 
     function assignParam(

@@ -1394,7 +1394,7 @@ function printFunctionPartsInternal(
         }
 
         // If this is a (...) signature, replace the *args, **kwargs with "...".
-        if (FunctionType.isGradualCallableForm(type) && !isParamSpecArgsKwargsParam) {
+        if (FunctionType.isGradual(type) && !isParamSpecArgsKwargsParam) {
             if (param.category === ParamCategory.ArgsList) {
                 paramString = '...';
             } else if (param.category === ParamCategory.KwargsDict) {
