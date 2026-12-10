@@ -138,6 +138,7 @@ export interface CodeFlowEngine {
         callName: string,
         logger: ConsoleInterface
     ) => void;
+    clearCache: () => void;
 }
 
 export interface IncompleteSubtypeInfo {
@@ -2351,11 +2352,19 @@ export function getCodeFlowEngine(
         logger.log(formatControlFlowGraph(flowNode, nodeInfo));
     }
 
+    function clearCache() {
+        isReachableRecursionSet.clear();
+        reachabilityCache.clear();
+        callIsNoReturnCache.clear();
+        isExceptionContextManagerCache.clear();
+    }
+
     return {
         createCodeFlowAnalyzer,
         getFlowNodeReachability,
         narrowConstrainedTypeVar,
         isKeyPresentInTypedDict,
         printControlFlowGraph,
+        clearCache,
     };
 }

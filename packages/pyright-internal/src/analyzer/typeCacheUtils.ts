@@ -178,6 +178,12 @@ export class SpeculativeTypeTracker {
         nodeIds.forEach((id) => this._speculativeTypeCache.delete(id));
     }
 
+    clearCache() {
+        this._speculativeContextStack = [];
+        this._speculativeTypeCache.clear();
+        this._activeDependentTypes = [];
+    }
+
     canUseNodeCacheIsolation(root: ParseNode) {
         return this._speculativeContextStack.every(
             (context) =>
