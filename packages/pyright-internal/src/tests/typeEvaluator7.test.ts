@@ -2040,7 +2040,7 @@ test('TypedDict16', () => {
 test('TypedDict17', () => {
     const analysisResults = TestUtils.typeAnalyzeSampleFiles(['typedDict17.py']);
 
-    TestUtils.validateResults(analysisResults, 2);
+    TestUtils.validateResults(analysisResults, 12);
 });
 
 test('TypedDict18', () => {
