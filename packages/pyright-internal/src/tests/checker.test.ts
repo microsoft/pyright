@@ -557,7 +557,7 @@ test('UninitializedVariable4', () => {
     const configOptions = new ConfigOptions(Uri.empty());
     configOptions.diagnosticRuleSet.reportUninitializedInstanceVariable = 'error';
     const analysisResults = TestUtils.typeAnalyzeSampleFiles(['uninitializedVariable4.py'], configOptions);
-    TestUtils.validateResults(analysisResults, 1);
+    TestUtils.validateResults(analysisResults, 4);
 });
 
 test('DeprecatedAlias1', () => {

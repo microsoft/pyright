@@ -142,12 +142,6 @@ interface MemberAccessInfo {
     isInstanceMember: boolean;
 }
 
-interface NewMethodInstanceAnalysis {
-    instanceAssignment: AssignmentNode | undefined;
-    writeCount: number;
-    returnedInstanceNodes: ReturnNode[];
-}
-
 interface DeferredBindingTask {
     scope: Scope;
     codeFlowExpressions: Set<string>;
@@ -324,8 +318,6 @@ export class Binder extends ParseTreeWalker {
 
     // List of string nodes associated with the "__all__" symbol.
     private _dunderAllStringNodes: StringNode[] = [];
-
-    private _newMethodInstanceAnalysisCache = new WeakMap<FunctionNode, Map<string, NewMethodInstanceAnalysis>>();
 
     // One or more statements are manipulating __all__ in a manner that a
     // static analyzer doesn't understand.
@@ -4078,6 +4070,8 @@ export class Binder extends ParseTreeWalker {
                         docString: this._getVariableDocString(target),
                     };
                     symbol.addDeclaration(declaration);
+                } else {
+                    this._tryBindNewMethodSlotAssignment(target, source);
                 }
                 break;
             }
@@ -4458,11 +4452,6 @@ export class Binder extends ParseTreeWalker {
 
         if (leftSymbolName === className) {
             isInstanceMember = false;
-        } else if (
-            leftSymbolName !== firstParamName &&
-            this._isConcreteInstanceNameInNewMethod(node, methodNode, leftSymbolName, firstParamName)
-        ) {
-            isInstanceMember = true;
         } else {
             if (leftSymbolName !== firstParamName) {
                 return undefined;
@@ -4516,17 +4505,38 @@ export class Binder extends ParseTreeWalker {
         };
     }
 
-    private _isConcreteInstanceNameInNewMethod(
-        node: MemberAccessNode,
-        methodNode: FunctionNode,
-        instanceName: string,
-        classParamName: string
-    ) {
-        if (methodNode.d.name.d.value !== '__new__') {
-            return false;
+    private _tryBindNewMethodSlotAssignment(target: MemberAccessNode, source: ParseNode) {
+        if (target.d.leftExpr.nodeType !== ParseNodeType.Name) {
+            return;
         }
 
-        let memberAssignment: ParseNode | undefined = node;
+        const methodNode = ParseTreeUtils.getEnclosingFunction(target);
+        if (!methodNode || methodNode.d.name.d.value !== '__new__') {
+            return;
+        }
+
+        const classNode = ParseTreeUtils.getEnclosingClass(methodNode, /* stopAtFunction */ true);
+        if (!classNode || methodNode.d.params.length < 1 || !methodNode.d.params[0].d.name) {
+            return;
+        }
+
+        const leftSymbolName = target.d.leftExpr.d.value;
+        const className = classNode.d.name.d.value;
+        const firstParamName = methodNode.d.params[0].d.name.d.value;
+        if (leftSymbolName === className || leftSymbolName === firstParamName) {
+            return;
+        }
+
+        const classScope = this._nodeInfo.getScope(classNode);
+        const name = target.d.member;
+        const symbol = classScope?.lookUpSymbol(name.d.value);
+        if (!symbol || !symbol.isSlotsMember()) {
+            return;
+        }
+
+        // Only consider top-level assignments in __new__ so conditional initialization
+        // stays conservative (matching reportUninitializedInstanceVariable expectations).
+        let memberAssignment: ParseNode | undefined = target;
         while (memberAssignment && memberAssignment.nodeType !== ParseNodeType.Assignment) {
             memberAssignment = memberAssignment.parent;
         }
@@ -4536,100 +4546,67 @@ export class Binder extends ParseTreeWalker {
             memberAssignment.parent?.nodeType !== ParseNodeType.StatementList ||
             memberAssignment.parent.parent !== methodNode.d.suite
         ) {
-            return false;
+            return;
         }
 
-        const analysis = this._getNewMethodInstanceAnalysis(methodNode, instanceName);
+        if (!this._hasValidNewMethodReturnOrder(methodNode, leftSymbolName, memberAssignment.start)) {
+            return;
+        }
 
         if (
-            analysis.writeCount !== 1 ||
-            !analysis.instanceAssignment ||
-            analysis.instanceAssignment.parent?.nodeType !== ParseNodeType.StatementList ||
-            analysis.instanceAssignment.parent.parent !== methodNode.d.suite ||
-            analysis.instanceAssignment.start >= memberAssignment.start ||
-            !this._isConcreteInstanceCreationCall(analysis.instanceAssignment.d.rightExpr, classParamName)
+            !symbol.isClassMember() ||
+            !symbol.getDeclarations().some((decl) => decl.type === DeclarationType.Function && decl.isMethod)
         ) {
-            return false;
+            symbol.setIsInstanceMember();
         }
 
-        return (
-            analysis.returnedInstanceNodes.length > 0 &&
-            analysis.returnedInstanceNodes.every((returnNode) => returnNode.start > memberAssignment.start) &&
-            analysis.returnedInstanceNodes.some(
-                (returnNode) =>
-                    returnNode.parent?.nodeType === ParseNodeType.StatementList &&
-                    returnNode.parent.parent === methodNode.d.suite
-            )
-        );
-    }
-
-    private _getNewMethodInstanceAnalysis(methodNode: FunctionNode, instanceName: string) {
-        let methodCache = this._newMethodInstanceAnalysisCache.get(methodNode);
-        if (methodCache) {
-            return (
-                methodCache.get(instanceName) ?? {
-                    instanceAssignment: undefined,
-                    writeCount: 0,
-                    returnedInstanceNodes: [],
-                }
-            );
-        }
-
-        methodCache = this._analyzeNewMethodInstanceNames(methodNode);
-        this._newMethodInstanceAnalysisCache.set(methodNode, methodCache);
-        return (
-            methodCache.get(instanceName) ?? {
-                instanceAssignment: undefined,
-                writeCount: 0,
-                returnedInstanceNodes: [],
-            }
-        );
-    }
-
-    private _analyzeNewMethodInstanceNames(methodNode: FunctionNode) {
-        const analysisByName = new Map<string, NewMethodInstanceAnalysis>();
-
-        const getAnalysis = (name: string) => {
-            let analysis = analysisByName.get(name);
-            if (!analysis) {
-                analysis = {
-                    instanceAssignment: undefined,
-                    writeCount: 0,
-                    returnedInstanceNodes: [],
-                };
-                analysisByName.set(name, analysis);
-            }
-            return analysis;
+        const declaration: VariableDeclaration = {
+            type: DeclarationType.Variable,
+            node: name,
+            isConstant: isConstantName(name.d.value),
+            inferredTypeSource: source,
+            isDefinedByMemberAccess: true,
+            isDefinedByNewMemberAccess: true,
+            uri: this._fileInfo.fileUri,
+            range: convertTextRangeToRange(name, this._fileInfo.lines),
+            moduleName: this._fileInfo.moduleName,
+            isInExceptSuite: this._isInExceptSuite,
+            docString: this._getVariableDocString(target),
         };
+        symbol.addDeclaration(declaration);
+    }
+
+    private _hasValidNewMethodReturnOrder(
+        methodNode: FunctionNode,
+        instanceName: string,
+        assignmentStart: number
+    ): boolean {
+        let hasEarlyReturn = false;
+        let hasSubsequentInstanceReturn = false;
 
         const visitNode = (curNode: ParseNode) => {
-            if (
-                curNode !== methodNode &&
-                (curNode.nodeType === ParseNodeType.Function ||
-                    curNode.nodeType === ParseNodeType.Class ||
-                    curNode.nodeType === ParseNodeType.Lambda)
-            ) {
+            if (hasEarlyReturn) {
                 return;
             }
 
             if (
-                curNode.nodeType === ParseNodeType.Name &&
-                !(curNode.parent?.nodeType === ParseNodeType.MemberAccess && curNode.parent.d.member === curNode) &&
-                ParseTreeUtils.isWriteAccess(curNode)
+                curNode.nodeType === ParseNodeType.Function ||
+                curNode.nodeType === ParseNodeType.Class ||
+                curNode.nodeType === ParseNodeType.Lambda
             ) {
-                const analysis = getAnalysis(curNode.d.value);
-                analysis.writeCount++;
+                return;
+            }
 
-                let assignmentNode: ParseNode | undefined = curNode;
-                while (assignmentNode && assignmentNode.nodeType !== ParseNodeType.Assignment) {
-                    assignmentNode = assignmentNode.parent;
+            if (curNode.nodeType === ParseNodeType.Return) {
+                if (curNode.start < assignmentStart) {
+                    hasEarlyReturn = true;
+                    return;
                 }
 
-                if (assignmentNode?.nodeType === ParseNodeType.Assignment) {
-                    analysis.instanceAssignment = assignmentNode;
+                if (curNode.d.expr?.nodeType === ParseNodeType.Name && curNode.d.expr.d.value === instanceName) {
+                    hasSubsequentInstanceReturn = true;
                 }
-            } else if (curNode.nodeType === ParseNodeType.Return && curNode.d.expr?.nodeType === ParseNodeType.Name) {
-                getAnalysis(curNode.d.expr.d.value).returnedInstanceNodes.push(curNode);
+                return;
             }
 
             getChildNodes(curNode).forEach((child) => {
@@ -4639,34 +4616,8 @@ export class Binder extends ParseTreeWalker {
             });
         };
 
-        visitNode(methodNode);
-        return analysisByName;
-    }
-
-    private _isConcreteInstanceCreationCall(node: ExpressionNode, classParamName: string) {
-        if (
-            node.nodeType !== ParseNodeType.Call ||
-            node.d.args.length !== 1 ||
-            node.d.args[0].d.argCategory !== ArgCategory.Simple ||
-            node.d.args[0].d.name ||
-            node.d.args[0].d.valueExpr.nodeType !== ParseNodeType.Name ||
-            node.d.args[0].d.valueExpr.d.value !== classParamName ||
-            node.d.leftExpr.nodeType !== ParseNodeType.MemberAccess ||
-            node.d.leftExpr.d.member.d.value !== '__new__'
-        ) {
-            return false;
-        }
-
-        const newBaseExpr = node.d.leftExpr.d.leftExpr;
-        if (newBaseExpr.nodeType === ParseNodeType.Name) {
-            return newBaseExpr.d.value === 'object';
-        }
-
-        return (
-            newBaseExpr.nodeType === ParseNodeType.Call &&
-            newBaseExpr.d.leftExpr.nodeType === ParseNodeType.Name &&
-            newBaseExpr.d.leftExpr.d.value === 'super'
-        );
+        visitNode(methodNode.d.suite);
+        return !hasEarlyReturn && hasSubsequentInstanceReturn;
     }
 
     private _addImplicitImportsToLoaderActions(importResult: ImportResult, loaderActions: ModuleLoaderActions) {

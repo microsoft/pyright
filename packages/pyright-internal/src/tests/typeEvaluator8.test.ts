@@ -715,7 +715,7 @@ test('Slots4', () => {
 test('Slots5', () => {
     const analysisResults = TestUtils.typeAnalyzeSampleFiles(['slots5.py']);
 
-    TestUtils.validateResults(analysisResults, 4);
+    TestUtils.validateResults(analysisResults, 5);
 });
 
 test('Parameters1', () => {

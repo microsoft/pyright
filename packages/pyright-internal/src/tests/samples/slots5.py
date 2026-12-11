@@ -118,3 +118,140 @@ class NormalInit:
 
     def use(self):
         reveal_type(self.value, expected_text="float")
+
+
+class IntSubclass(int):
+    __slots__ = ("tag",)
+
+    def __new__(cls, x: int, tag: str) -> Self:
+        self = super().__new__(cls, x)
+        self.tag = tag
+        return self
+
+    def use(self):
+        reveal_type(self.tag, expected_text="str")
+
+
+class WithContextAndChained:
+    __slots__ = ("a", "b")
+
+    def __new__(cls, value: int, cm: AbstractContextManager[None]) -> Self:
+        self = super().__new__(cls)
+        with cm:
+            pass
+        self.a = self.b = value
+        try:
+            return self
+        finally:
+            pass
+
+    def use(self):
+        reveal_type(self.a, expected_text="int")
+        reveal_type(self.b, expected_text="int")
+
+
+class Foreign:
+    value: int = 0
+
+
+class ForeignParent:
+    def __new__(cls) -> Foreign:
+        return Foreign()
+
+
+class ForeignReturnSlotted(ForeignParent):
+    __slots__ = ("value",)
+
+    def __new__(cls) -> Foreign:
+        local = super().__new__(cls)
+        local.value = 1
+        return local
+
+    def use(self):
+        reveal_type(self.value, expected_text="Unbound")
+
+
+class ForeignReturnNonSlotted(ForeignParent):
+    def __new__(cls) -> Foreign:
+        local = super().__new__(cls)
+        local.value = 1
+        return local
+
+    def use(self):
+        return self.value  # This should generate an error
+
+
+class ReboundByMatch:
+    __slots__ = ("value",)
+
+    def __new__(cls, other: Foreign) -> object:
+        local = object.__new__(cls)
+        match other:
+            case local:
+                pass
+        local.value = 1
+        return local
+
+    def use(self):
+        reveal_type(self.value, expected_text="Unbound")
+
+
+class ReboundByDefaultWalrus:
+    __slots__ = ("value",)
+
+    def __new__(cls) -> object:
+        local = object.__new__(cls)
+
+        def inner(x: Foreign = (local := Foreign())) -> Foreign:
+            return x
+
+        local.value = 1
+        return local
+
+    def use(self):
+        reveal_type(self.value, expected_text="Unbound")
+
+
+class ReboundByNonlocal:
+    __slots__ = ("value",)
+
+    def __new__(cls) -> object:
+        local = object.__new__(cls)
+
+        def inner() -> None:
+            nonlocal local
+            local = Foreign()
+
+        inner()
+        local.value = 1
+        return local
+
+    def use(self):
+        reveal_type(self.value, expected_text="Unbound")
+
+
+class EarlyOtherReturn:
+    __slots__ = ("value",)
+
+    def __new__(cls, skip: bool) -> Self:
+        self = object.__new__(cls)
+        if skip:
+            return object.__new__(cls)
+        self.value = 1
+        return self
+
+    def use(self):
+        reveal_type(self.value, expected_text="Unbound")
+
+
+class SelfRefSlot:
+    __slots__ = ("value",)
+
+    def __new__(cls) -> Self:
+        self = super().__new__(cls)
+        alias = self.value
+        alias.value = 1
+        return self
+
+    def use(self):
+        reveal_type(self.value, expected_text="Unbound")
