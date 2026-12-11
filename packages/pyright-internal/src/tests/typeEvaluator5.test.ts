@@ -321,7 +321,7 @@ test('TypeVarDefaultFunction4', () => {
     configOptions.defaultPythonVersion = pythonVersion3_13;
 
     const analysisResults = TestUtils.typeAnalyzeSampleFiles(['typeVarDefaultFunction4.py'], configOptions);
-    TestUtils.validateResults(analysisResults, 5);
+    TestUtils.validateResults(analysisResults, 9);
 });
 
 test('FutureImport1', () => {

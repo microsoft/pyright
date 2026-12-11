@@ -137,3 +137,68 @@ def check_bound_paramspec[**P](func: Callable[P, None], *args: P.args, **kwargs:
     forward(func, 1)
 
 
+class ForwardDep[**P, **Q = P]:
+    def __init__(
+        self,
+        source: Callable[P, None],
+        callbacks: Sequence[Callable[Q, None]],
+        *args: Q.args,
+        **kwargs: Q.kwargs,
+    ) -> None:
+        for callback in callbacks:
+            callback(*args, **kwargs)
+
+
+def forward_chained_ps[**P = [int], **Q = P](
+    a: Sequence[Callable[P, None]],
+    b: Sequence[Callable[Q, None]],
+    *args: Q.args,
+    **kwargs: Q.kwargs,
+) -> None:
+    for callback in b:
+        callback(*args, **kwargs)
+
+
+def forward_dep_tv[T, **P = [T]](
+    seed: T,
+    callbacks: Sequence[Callable[P, None]],
+    *args: P.args,
+    **kwargs: P.kwargs,
+) -> tuple[T, Callable[P, None]]:
+    for callback in callbacks:
+        callback(*args, **kwargs)
+    raise NotImplementedError
+
+
+def forward_chained_tv[T = int, **P = [T]](
+    seeds: Sequence[list[T]],
+    callbacks: Sequence[Callable[P, None]],
+    *args: P.args,
+    **kwargs: P.kwargs,
+) -> tuple[list[T], Callable[P, None]]:
+    for callback in callbacks:
+        callback(*args, **kwargs)
+    raise NotImplementedError
+
+
+def check_dependent_paramspec_defaults() -> None:
+    ForwardDep(take_int, (), 1)
+    # This should generate an error because Q defaults to P = (x: int).
+    ForwardDep(take_int, (), "bad")
+
+    forward_chained_ps((), (), 1)
+    # This should generate an error because Q defaults to P = [int].
+    forward_chained_ps((), (), "bad")
+
+    r1 = forward_dep_tv(1, (), 2)
+    reveal_type(r1, expected_text="tuple[int, (int) -> None]")
+    # This should generate an error because P defaults to [T] = [int].
+    forward_dep_tv(1, (), "bad")
+
+    r2 = forward_chained_tv((), (), 2)
+    reveal_type(r2, expected_text="tuple[list[int], (int) -> None]")
+    # This should generate an error because P defaults to [T] = [int].
+    forward_chained_tv((), (), "bad")
+
+
+
