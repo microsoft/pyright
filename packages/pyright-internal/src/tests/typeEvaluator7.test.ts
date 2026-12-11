@@ -2080,7 +2080,7 @@ test('ClassVar4', () => {
 test('ClassVar5', () => {
     const analysisResults = TestUtils.typeAnalyzeSampleFiles(['classVar5.py']);
 
-    TestUtils.validateResults(analysisResults, 2);
+    TestUtils.validateResults(analysisResults, 4);
 });
 
 test('ClassVar6', () => {
