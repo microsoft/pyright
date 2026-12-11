@@ -698,6 +698,10 @@ export const enum AssignTypeFlags {
     // return types, and the constraint solver sets it for its nested bound
     // checks whenever a constraint tracker is present.
     RejectCyclicLowerBound = 1 << 18,
+
+    // When validating an overload implementation, ensure that an unbounded
+    // *args parameter doesn't mask a required implementation parameter.
+    EnforceOverloadImplCallDomain = 1 << 19,
 }
 
 export interface TypeEvaluator {
