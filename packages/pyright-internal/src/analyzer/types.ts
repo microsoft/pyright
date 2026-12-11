@@ -4255,6 +4255,156 @@ export function combineTypes(subtypes: Type[], options?: CombineTypesOptions): T
     return retainInferredTupleLiterals(_combineTypes(subtypes, options), baseType);
 }
 
+// Test-only override to compare indexed vs unindexed union combination.
+let useNominalUnionIndex = true;
+
+const nominalUnionIndexThreshold = 48;
+const emptyCandidateIndices: readonly number[] = [];
+
+export function withNominalUnionIndex<T>(callback: () => T, enabled = true): T {
+    const previous = useNominalUnionIndex;
+    useNominalUnionIndex = enabled;
+    try {
+        return callback();
+    } finally {
+        useNominalUnionIndex = previous;
+    }
+}
+
+function _isLiteralMapCandidate(unionType: UnionType, subtype: UnionableType): boolean {
+    if (!isClass(subtype) || subtype.props?.condition || subtype.priv.literalValue === undefined) {
+        return false;
+    }
+
+    const literalMaps = isClassInstance(subtype) ? unionType.priv.literalInstances : unionType.priv.literalClasses;
+    return (
+        (ClassType.isBuiltIn(subtype, 'str') && literalMaps.literalStrMap !== undefined) ||
+        (ClassType.isBuiltIn(subtype, 'int') && literalMaps.literalIntMap !== undefined) ||
+        (ClassType.isEnumClass(subtype) && literalMaps.literalEnumMap !== undefined)
+    );
+}
+
+function _recordNominalUnionSubtype(
+    subtype: Type,
+    position: number,
+    classByName: Map<string, number | number[]>,
+    builtInClassIndices: number[],
+    nonClassIndices: number[]
+) {
+    if (isClass(subtype)) {
+        const name = subtype.shared.fullName;
+        const existing = classByName.get(name);
+        if (existing === undefined) {
+            classByName.set(name, position);
+        } else if (typeof existing === 'number') {
+            classByName.set(name, [existing, position]);
+        } else {
+            existing.push(position);
+        }
+
+        if (ClassType.isBuiltIn(subtype)) {
+            builtInClassIndices.push(position);
+        }
+    } else {
+        nonClassIndices.push(position);
+    }
+}
+
+function _combineWideTypes(
+    newUnionType: UnionType,
+    expandedTypes: Type[],
+    elideRedundantLiterals: boolean,
+    maxSubtypeCount: number | undefined
+): Type {
+    // Lazily partition existing subtype indices once the combined union grows
+    // to nominalUnionIndexThreshold (48) and encounters a subtype that cannot
+    // take the O(1) literal-map fast path. This avoids allocation overhead on
+    // wide Literal[...] unions and duplicate-heavy inputs with few unique
+    // subtypes while eliminating O(N^2) scans on wide nominal unions.
+    let classByName: Map<string, number | number[]> | undefined;
+    let builtInClassIndices: number[] | undefined;
+    let nonClassIndices: number[] | undefined;
+    let hitMaxSubtypeCount = false;
+
+    for (let index = 0; index < expandedTypes.length; index++) {
+        const subtype = expandedTypes[index] as UnionableType;
+        const oldLength = newUnionType.priv.subtypes.length;
+        if (index === 0) {
+            UnionType.addType(newUnionType, subtype);
+        } else if (maxSubtypeCount === undefined || oldLength < maxSubtypeCount) {
+            if (
+                classByName === undefined &&
+                oldLength >= nominalUnionIndexThreshold &&
+                !_isLiteralMapCandidate(newUnionType, subtype)
+            ) {
+                classByName = new Map<string, number | number[]>();
+                builtInClassIndices = [];
+                nonClassIndices = [];
+                for (let k = 0; k < oldLength; k++) {
+                    _recordNominalUnionSubtype(
+                        newUnionType.priv.subtypes[k],
+                        k,
+                        classByName,
+                        builtInClassIndices,
+                        nonClassIndices
+                    );
+                }
+            }
+
+            if (classByName !== undefined) {
+                let candidates: number | readonly number[] | undefined;
+                if (isClass(subtype)) {
+                    if (ClassType.isBuiltIn(subtype)) {
+                        const sameName = classByName.get(subtype.shared.fullName);
+                        let hasNonBuiltInCollision = false;
+                        if (typeof sameName === 'number') {
+                            hasNonBuiltInCollision = !ClassType.isBuiltIn(
+                                newUnionType.priv.subtypes[sameName] as ClassType
+                            );
+                        } else if (sameName !== undefined) {
+                            for (let k = 0; k < sameName.length; k++) {
+                                if (!ClassType.isBuiltIn(newUnionType.priv.subtypes[sameName[k]] as ClassType)) {
+                                    hasNonBuiltInCollision = true;
+                                    break;
+                                }
+                            }
+                        }
+                        candidates = hasNonBuiltInCollision ? undefined : builtInClassIndices;
+                    } else {
+                        candidates = classByName.get(subtype.shared.fullName) ?? emptyCandidateIndices;
+                    }
+                } else {
+                    candidates = nonClassIndices;
+                }
+
+                if (candidates === undefined) {
+                    _addTypeIfUnique(newUnionType, subtype, elideRedundantLiterals);
+                } else {
+                    _addTypeIfUniqueIndexed(newUnionType, subtype, elideRedundantLiterals, candidates);
+                }
+            } else {
+                _addTypeIfUnique(newUnionType, subtype, elideRedundantLiterals);
+            }
+        } else {
+            hitMaxSubtypeCount = true;
+        }
+
+        if (classByName !== undefined && newUnionType.priv.subtypes.length > oldLength) {
+            _recordNominalUnionSubtype(subtype, oldLength, classByName, builtInClassIndices!, nonClassIndices!);
+        }
+    }
+
+    if (hitMaxSubtypeCount) {
+        return AnyType.create();
+    }
+
+    if (newUnionType.priv.subtypes.length === 1) {
+        return newUnionType.priv.subtypes[0];
+    }
+
+    return newUnionType;
+}
+
 function _combineTypes(subtypes: Type[], options?: CombineTypesOptions): Type {
     let neverTypes: NeverType[];
 
@@ -4343,19 +4493,26 @@ function _combineTypes(subtypes: Type[], options?: CombineTypesOptions): Type {
         newUnionType.priv.typeAliasSources = typeAliasSources;
     }
 
+    const elideRedundantLiterals = !options?.skipElideRedundantLiterals;
+    if (useNominalUnionIndex && expandedTypes.length >= nominalUnionIndexThreshold) {
+        return _combineWideTypes(newUnionType, expandedTypes, elideRedundantLiterals, options?.maxSubtypeCount);
+    }
+
     let hitMaxSubtypeCount = false;
 
-    expandedTypes.forEach((subtype, index) => {
+    for (let index = 0; index < expandedTypes.length; index++) {
+        const subtype = expandedTypes[index] as UnionableType;
         if (index === 0) {
-            UnionType.addType(newUnionType, subtype as UnionableType);
+            UnionType.addType(newUnionType, subtype);
+        } else if (
+            options?.maxSubtypeCount === undefined ||
+            newUnionType.priv.subtypes.length < options.maxSubtypeCount
+        ) {
+            _addTypeIfUnique(newUnionType, subtype, elideRedundantLiterals);
         } else {
-            if (options?.maxSubtypeCount === undefined || newUnionType.priv.subtypes.length < options.maxSubtypeCount) {
-                _addTypeIfUnique(newUnionType, subtype as UnionableType, !options?.skipElideRedundantLiterals);
-            } else {
-                hitMaxSubtypeCount = true;
-            }
+            hitMaxSubtypeCount = true;
         }
-    });
+    }
 
     if (hitMaxSubtypeCount) {
         return AnyType.create();
@@ -4439,6 +4596,8 @@ function _addTypeIfUnique(unionType: UnionType, typeToAdd: UnionableType, elideR
 
     const isPseudoGeneric = isClass(typeToAdd) && ClassType.isPseudoGenericClass(typeToAdd);
 
+    // Keep the unindexed loop inline so V8 avoids per-subtype call overhead
+    // on the common narrow-union path.
     for (let i = 0; i < unionType.priv.subtypes.length; i++) {
         const type = unionType.priv.subtypes[i];
 
@@ -4468,12 +4627,6 @@ function _addTypeIfUnique(unionType: UnionType, typeToAdd: UnionableType, elideR
             return;
         }
 
-        // Handle the case where pseudo-generic classes with different
-        // type arguments are being combined. Rather than add multiple
-        // specialized types, we will replace them with a single specialized
-        // type that is specialized with Unknowns. This is important because
-        // we can hit recursive cases (where a pseudo-generic class is
-        // parameterized with its own class) ad infinitum.
         if (isPseudoGeneric) {
             if (isTypeSame(type, typeToAdd, { ignorePseudoGeneric: true, honorTypeForm: true })) {
                 unionType.priv.subtypes[i] = ClassType.specialize(
@@ -4485,16 +4638,12 @@ function _addTypeIfUnique(unionType: UnionType, typeToAdd: UnionableType, elideR
         }
 
         if (isClassInstance(type) && isClassInstance(typeToAdd)) {
-            // If the typeToAdd is a literal value and there's already
-            // a non-literal type that matches, don't add the literal value.
             if (elideRedundantLiterals && isSameWithoutLiteralValue(type, typeToAdd)) {
                 if (type.priv.literalValue === undefined) {
                     return;
                 }
             }
 
-            // If we're adding Literal[False] or Literal[True] to its
-            // opposite, combine them into a non-literal 'bool' type.
             if (
                 ClassType.isBuiltIn(type, 'bool') &&
                 !type.props?.condition &&
@@ -4510,10 +4659,7 @@ function _addTypeIfUnique(unionType: UnionType, typeToAdd: UnionableType, elideR
                 }
             }
 
-            // If the typeToAdd is a TypedDict that is the same class as the
-            // existing type, see if one of them is a proper subset of the other.
             if (ClassType.isTypedDictClass(type) && ClassType.isSameGenericClass(type, typeToAdd)) {
-                // Do not proceed if the TypedDicts are generic and have different type arguments.
                 if (!type.priv.typeArgs && !typeToAdd.priv.typeArgs) {
                     if (ClassType.isTypedDictNarrower(typeToAdd, type)) {
                         return;
@@ -4521,9 +4667,6 @@ function _addTypeIfUnique(unionType: UnionType, typeToAdd: UnionableType, elideR
                         unionType.priv.subtypes[i] = typeToAdd;
                         return;
                     } else {
-                        // If neither narrowed form subsumes the other, retain
-                        // the un-narrowed TypedDict shape rather than exposing
-                        // a union of incompatible presence states.
                         unionType.priv.subtypes[i] = ClassType.cloneForNarrowedTypedDictEntries(type, undefined);
                         return;
                     }
@@ -4531,8 +4674,6 @@ function _addTypeIfUnique(unionType: UnionType, typeToAdd: UnionableType, elideR
             }
         }
 
-        // If the typeToAdd is an empty container and there's already
-        // non-empty container of the same type, don't add the empty container.
         if (isClassInstance(typeToAdd) && typeToAdd.priv.isEmptyContainer) {
             if (isClassInstance(type) && ClassType.isSameGenericClass(type, typeToAdd)) {
                 return;
@@ -4541,6 +4682,188 @@ function _addTypeIfUnique(unionType: UnionType, typeToAdd: UnionableType, elideR
     }
 
     UnionType.addType(unionType, typeToAdd);
+}
+
+function _addTypeIfUniqueIndexed(
+    unionType: UnionType,
+    typeToAdd: UnionableType,
+    elideRedundantLiterals: boolean,
+    candidateIndices: number | readonly number[]
+) {
+    if (isClass(typeToAdd) && !typeToAdd.props?.condition) {
+        const literalMaps = isClassInstance(typeToAdd)
+            ? unionType.priv.literalInstances
+            : unionType.priv.literalClasses;
+
+        if (
+            ClassType.isBuiltIn(typeToAdd, 'str') &&
+            typeToAdd.priv.literalValue !== undefined &&
+            literalMaps.literalStrMap !== undefined
+        ) {
+            _addLiteralTypeIfUnique(
+                unionType,
+                literalMaps.literalStrMap,
+                typeToAdd.priv.literalValue as string,
+                typeToAdd
+            );
+            return;
+        } else if (
+            ClassType.isBuiltIn(typeToAdd, 'int') &&
+            typeToAdd.priv.literalValue !== undefined &&
+            literalMaps.literalIntMap !== undefined
+        ) {
+            _addLiteralTypeIfUnique(
+                unionType,
+                literalMaps.literalIntMap,
+                typeToAdd.priv.literalValue as number | bigint,
+                typeToAdd
+            );
+            return;
+        } else if (
+            ClassType.isEnumClass(typeToAdd) &&
+            typeToAdd.priv.literalValue !== undefined &&
+            literalMaps.literalEnumMap !== undefined
+        ) {
+            const enumLiteral = typeToAdd.priv.literalValue as EnumLiteral;
+            _addLiteralTypeIfUnique(unionType, literalMaps.literalEnumMap, enumLiteral.getName(), typeToAdd);
+            return;
+        }
+    }
+
+    const isPseudoGeneric = isClass(typeToAdd) && ClassType.isPseudoGenericClass(typeToAdd);
+
+    if (typeof candidateIndices === 'number') {
+        if (_tryMergeUnionSubtype(unionType, candidateIndices, typeToAdd, elideRedundantLiterals, isPseudoGeneric)) {
+            return;
+        }
+    } else {
+        for (let candidate = 0; candidate < candidateIndices.length; candidate++) {
+            if (
+                _tryMergeUnionSubtype(
+                    unionType,
+                    candidateIndices[candidate],
+                    typeToAdd,
+                    elideRedundantLiterals,
+                    isPseudoGeneric
+                )
+            ) {
+                return;
+            }
+        }
+    }
+
+    UnionType.addType(unionType, typeToAdd);
+}
+
+// Attempts to merge or subsume `typeToAdd` against `unionType.priv.subtypes[i]`.
+// Returns true if `typeToAdd` was handled and should not be appended.
+// Note: `_combineTypes` lazily indexes `unionType.priv.subtypes` by
+// `(isClass, shared.fullName, ClassType.isBuiltIn)`. Keep `subtypes` append-only
+// (no splice or reordering) and preserve those properties on in-place replacements.
+function _tryMergeUnionSubtype(
+    unionType: UnionType,
+    i: number,
+    typeToAdd: UnionableType,
+    elideRedundantLiterals: boolean,
+    isPseudoGeneric: boolean
+): boolean {
+    const type = unionType.priv.subtypes[i];
+
+    // Distinct nominal classes cannot merge. Built-ins can match through aliases when combining bool literals.
+    if (
+        isClass(type) &&
+        isClass(typeToAdd) &&
+        type.shared.fullName !== typeToAdd.shared.fullName &&
+        (!ClassType.isBuiltIn(type) || !ClassType.isBuiltIn(typeToAdd))
+    ) {
+        return false;
+    }
+
+    // Does this type already exist in the types array?
+    if (isTypeSame(type, typeToAdd, { honorTypeForm: true })) {
+        let merged = _mergeInferredTupleLiterals(type, typeToAdd);
+        // An exact-string proof survives a join only if both paths carry it.
+        if (
+            isClass(merged) &&
+            isClass(typeToAdd) &&
+            merged.priv.isExactStringFlow &&
+            !typeToAdd.priv.isExactStringFlow
+        ) {
+            merged = ClassType.cloneExactStringFlow(merged, false);
+        }
+        unionType.priv.subtypes[i] = merged;
+        return true;
+    }
+
+    // Handle the case where pseudo-generic classes with different
+    // type arguments are being combined. Rather than add multiple
+    // specialized types, we will replace them with a single specialized
+    // type that is specialized with Unknowns. This is important because
+    // we can hit recursive cases (where a pseudo-generic class is
+    // parameterized with its own class) ad infinitum.
+    if (isPseudoGeneric && isClass(typeToAdd)) {
+        if (isTypeSame(type, typeToAdd, { ignorePseudoGeneric: true, honorTypeForm: true })) {
+            unionType.priv.subtypes[i] = ClassType.specialize(
+                typeToAdd,
+                typeToAdd.shared.typeParams.map(() => UnknownType.create())
+            );
+            return true;
+        }
+    }
+
+    if (isClassInstance(type) && isClassInstance(typeToAdd)) {
+        // If the typeToAdd is a literal value and there's already
+        // a non-literal type that matches, don't add the literal value.
+        if (elideRedundantLiterals && isSameWithoutLiteralValue(type, typeToAdd)) {
+            if (type.priv.literalValue === undefined) {
+                return true;
+            }
+        }
+
+        // If we're adding Literal[False] or Literal[True] to its
+        // opposite, combine them into a non-literal 'bool' type.
+        if (
+            ClassType.isBuiltIn(type, 'bool') &&
+            !type.props?.condition &&
+            ClassType.isBuiltIn(typeToAdd, 'bool') &&
+            !typeToAdd.props?.condition
+        ) {
+            if (typeToAdd.priv.literalValue !== undefined && !typeToAdd.priv.literalValue === type.priv.literalValue) {
+                unionType.priv.subtypes[i] = ClassType.cloneWithLiteral(type, /* value */ undefined);
+                return true;
+            }
+        }
+
+        // If the typeToAdd is a TypedDict that is the same class as the
+        // existing type, see if one of them is a proper subset of the other.
+        if (ClassType.isTypedDictClass(type) && ClassType.isSameGenericClass(type, typeToAdd)) {
+            // Do not proceed if the TypedDicts are generic and have different type arguments.
+            if (!type.priv.typeArgs && !typeToAdd.priv.typeArgs) {
+                if (ClassType.isTypedDictNarrower(typeToAdd, type)) {
+                    return true;
+                } else if (ClassType.isTypedDictNarrower(type, typeToAdd)) {
+                    unionType.priv.subtypes[i] = typeToAdd;
+                    return true;
+                } else {
+                    // If neither narrowed form subsumes the other, retain
+                    // the un-narrowed TypedDict shape rather than exposing
+                    // a union of incompatible presence states.
+                    unionType.priv.subtypes[i] = ClassType.cloneForNarrowedTypedDictEntries(type, undefined);
+                    return true;
+                }
+            }
+        }
+    }
+
+    // If the typeToAdd is an empty container and there's already
+    // non-empty container of the same type, don't add the empty container.
+    if (isClassInstance(typeToAdd) && typeToAdd.priv.isEmptyContainer) {
+        if (isClassInstance(type) && ClassType.isSameGenericClass(type, typeToAdd)) {
+            return true;
+        }
+    }
+
+    return false;
 }
 
 function _addLiteralTypeIfUnique<T extends string | number | bigint>(
