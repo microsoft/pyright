@@ -121,7 +121,7 @@ import {
 import { ImplicitImport, ImportResult, ImportType } from './importResult';
 import { getWildcardImportNames } from './importStatementUtils';
 import * as ParseTreeUtils from './parseTreeUtils';
-import { ParseTreeWalker } from './parseTreeWalker';
+import { ParseTreeWalker, getChildNodes } from './parseTreeWalker';
 import { CellChainIndexProvider } from './cellChainIndex';
 import {
     ChainedModuleLevelLookupContext,
@@ -4228,6 +4228,8 @@ export class Binder extends ParseTreeWalker {
                         docString: this._getVariableDocString(target),
                     };
                     symbol.addDeclaration(declaration);
+                } else {
+                    this._tryBindNewMethodSlotAssignment(target, source);
                 }
                 break;
             }
@@ -4659,6 +4661,121 @@ export class Binder extends ParseTreeWalker {
             classScope,
             isInstanceMember,
         };
+    }
+
+    private _tryBindNewMethodSlotAssignment(target: MemberAccessNode, source: ParseNode) {
+        if (target.d.leftExpr.nodeType !== ParseNodeType.Name) {
+            return;
+        }
+
+        const methodNode = ParseTreeUtils.getEnclosingFunction(target);
+        if (!methodNode || methodNode.d.name.d.value !== '__new__') {
+            return;
+        }
+
+        const classNode = ParseTreeUtils.getEnclosingClass(methodNode, /* stopAtFunction */ true);
+        if (!classNode || methodNode.d.params.length < 1 || !methodNode.d.params[0].d.name) {
+            return;
+        }
+
+        const leftSymbolName = target.d.leftExpr.d.value;
+        const className = classNode.d.name.d.value;
+        const firstParamName = methodNode.d.params[0].d.name.d.value;
+        if (leftSymbolName === className || leftSymbolName === firstParamName) {
+            return;
+        }
+
+        const classScope = this._nodeInfo.getScope(classNode);
+        const name = target.d.member;
+        const symbol = classScope?.lookUpSymbol(name.d.value);
+        if (!symbol || !symbol.isSlotsMember()) {
+            return;
+        }
+
+        // Only consider top-level assignments in __new__ so conditional initialization
+        // stays conservative (matching reportUninitializedInstanceVariable expectations).
+        let memberAssignment: ParseNode | undefined = target;
+        while (memberAssignment && memberAssignment.nodeType !== ParseNodeType.Assignment) {
+            memberAssignment = memberAssignment.parent;
+        }
+
+        if (
+            !memberAssignment ||
+            memberAssignment.parent?.nodeType !== ParseNodeType.StatementList ||
+            memberAssignment.parent.parent !== methodNode.d.suite
+        ) {
+            return;
+        }
+
+        if (!this._hasValidNewMethodReturnOrder(methodNode, leftSymbolName, memberAssignment.start)) {
+            return;
+        }
+
+        if (
+            !symbol.isClassMember() ||
+            !symbol.getDeclarations().some((decl) => decl.type === DeclarationType.Function && decl.isMethod)
+        ) {
+            symbol.setIsInstanceMember();
+        }
+
+        const declaration: VariableDeclaration = {
+            type: DeclarationType.Variable,
+            node: name,
+            isConstant: isConstantName(name.d.value),
+            inferredTypeSource: source,
+            isDefinedByMemberAccess: true,
+            isDefinedByNewMemberAccess: true,
+            uri: this._fileInfo.fileUri,
+            range: convertTextRangeToRange(name, this._fileInfo.lines),
+            moduleName: this._fileInfo.moduleName,
+            isInExceptSuite: this._isInExceptSuite,
+            docString: this._getVariableDocString(target),
+        };
+        symbol.addDeclaration(declaration);
+    }
+
+    private _hasValidNewMethodReturnOrder(
+        methodNode: FunctionNode,
+        instanceName: string,
+        assignmentStart: number
+    ): boolean {
+        let hasEarlyReturn = false;
+        let hasSubsequentInstanceReturn = false;
+
+        const visitNode = (curNode: ParseNode) => {
+            if (hasEarlyReturn) {
+                return;
+            }
+
+            if (
+                curNode.nodeType === ParseNodeType.Function ||
+                curNode.nodeType === ParseNodeType.Class ||
+                curNode.nodeType === ParseNodeType.Lambda
+            ) {
+                return;
+            }
+
+            if (curNode.nodeType === ParseNodeType.Return) {
+                if (curNode.start < assignmentStart) {
+                    hasEarlyReturn = true;
+                    return;
+                }
+
+                if (curNode.d.expr?.nodeType === ParseNodeType.Name && curNode.d.expr.d.value === instanceName) {
+                    hasSubsequentInstanceReturn = true;
+                }
+                return;
+            }
+
+            getChildNodes(curNode).forEach((child) => {
+                if (child) {
+                    visitNode(child);
+                }
+            });
+        };
+
+        visitNode(methodNode.d.suite);
+        return !hasEarlyReturn && hasSubsequentInstanceReturn;
     }
 
     private _addImplicitImportsToLoaderActions(importResult: ImportResult, loaderActions: ModuleLoaderActions) {

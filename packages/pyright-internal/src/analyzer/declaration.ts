@@ -178,6 +178,11 @@ export interface VariableDeclaration extends DeclarationBase {
     // within the class?
     isDefinedByMemberAccess?: boolean;
 
+    // Is the declaration a slot member assignment on a local
+    // instance variable inside __new__ whose receiver must be
+    // verified by the type evaluator?
+    isDefinedByNewMemberAccess?: boolean;
+
     // If an "attribute docstring" (as defined in PEP 258) is present...
     docString?: string | undefined;
 

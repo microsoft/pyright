@@ -309,6 +309,7 @@ import {
     getUnknownForTypeVar,
     InferenceContext,
     invertVariance,
+    isConcreteInstanceOfClassNode,
     isDescriptorInstance,
     isEffectivelyInstantiable,
     isEllipsisType,
@@ -550,6 +551,7 @@ export function createTypeEvaluator(
     const speculativeTypeTracker = new SpeculativeTypeTracker();
     const suppressedNodeStack: SuppressedNodeStackEntry[] = [];
     const assignClassToSelfStack: AssignClassToSelfInfo[] = [];
+    const activeNewMemberAccessDecls = new Set<ParseNode>();
 
     let functionRecursionMap = new Map<number, FunctionRecursionInfo[]>();
     let codeFlowAnalyzerCache = new Map<number, CodeFlowAnalyzerCacheEntry[]>();
@@ -17351,6 +17353,43 @@ export function createTypeEvaluator(
         return memberResolution.includesVariableTypeDecl(decls);
     }
 
+    function isValidNewMemberAccessDeclaration(decl: VariableDeclaration): boolean {
+        const memberAccess = decl.node.parent;
+        if (!memberAccess || memberAccess.nodeType !== ParseNodeType.MemberAccess) {
+            return false;
+        }
+
+        const enclosingClass = ParseTreeUtils.getEnclosingClass(decl.node);
+        if (!enclosingClass) {
+            return false;
+        }
+
+        if (activeNewMemberAccessDecls.has(decl.node)) {
+            return false;
+        }
+
+        activeNewMemberAccessDecls.add(decl.node);
+        try {
+            if (memberAccess.d.leftExpr.nodeType === ParseNodeType.Name) {
+                const leftSymbol = getScopeForNode(memberAccess.d.leftExpr)?.lookUpSymbol(
+                    memberAccess.d.leftExpr.d.value
+                );
+                if (
+                    leftSymbol
+                        ?.getDeclarations()
+                        .some((d) => d.type === DeclarationType.Variable && d.isExplicitBinding)
+                ) {
+                    return false;
+                }
+            }
+
+            const leftType = getTypeOfExpression(memberAccess.d.leftExpr).type;
+            return isConcreteInstanceOfClassNode(leftType, enclosingClass);
+        } finally {
+            activeNewMemberAccessDecls.delete(decl.node);
+        }
+    }
+
     function inferTypeOfSymbolForUsage(symbol: Symbol, usageNode?: NameNode, useLastDecl = false): EffectiveTypeResult {
         // Look in the inferred type cache to see if we've computed this already.
         let cacheEntries = effectiveTypeCache.get(symbol.id);
@@ -17446,6 +17485,14 @@ export function createTypeEvaluator(
                 isEffectivelyClassVar(symbol, /* isDataclass */ false) &&
                 decl.type === DeclarationType.Variable &&
                 decl.isDefinedByMemberAccess
+            ) {
+                return;
+            }
+
+            if (
+                decl.type === DeclarationType.Variable &&
+                decl.isDefinedByNewMemberAccess &&
+                !isValidNewMemberAccessDeclaration(decl)
             ) {
                 return;
             }

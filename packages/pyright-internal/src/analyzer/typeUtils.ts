@@ -9,7 +9,7 @@
 
 import { appendArray } from '../common/collectionUtils';
 import { assert } from '../common/debug';
-import { ParamCategory } from '../parser/parseNodes';
+import { ClassNode, ParamCategory } from '../parser/parseNodes';
 import { ConstraintSolution, ConstraintSolutionSet } from './constraintSolution';
 import { DeclarationType } from './declaration';
 import { Symbol, SymbolFlags, SymbolTable } from './symbol';
@@ -2368,6 +2368,34 @@ export function isMetaclassInstance(type: Type): boolean {
         isClassInstance(type) &&
         type.shared.mro.some((mroClass) => isClass(mroClass) && ClassType.isBuiltIn(mroClass, 'type'))
     );
+}
+
+// Determines whether every subtype in `type` is a concrete instance of the
+// class declared by `classNode` (or a TypeVar bounded by such an instance).
+export function isConcreteInstanceOfClassNode(type: Type, classNode: ClassNode | undefined): boolean {
+    if (!classNode) {
+        return false;
+    }
+
+    let isValid = false;
+    let hasInvalid = false;
+
+    doForEachSubtype(type, (subtype) => {
+        if (isTypeVar(subtype)) {
+            const boundType = subtype.shared.boundType;
+            if (boundType && isClassInstance(boundType) && boundType.shared.declaration?.node === classNode) {
+                isValid = true;
+                return;
+            }
+        } else if (isClassInstance(subtype) && subtype.shared.declaration?.node === classNode) {
+            isValid = true;
+            return;
+        }
+
+        hasInvalid = true;
+    });
+
+    return isValid && !hasInvalid;
 }
 
 export function isEffectivelyInstantiable(type: Type, options?: IsInstantiableOptions, recursionCount = 0): boolean {
