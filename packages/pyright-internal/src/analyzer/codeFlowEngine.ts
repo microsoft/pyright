@@ -215,6 +215,18 @@ const maxConvergenceAttemptLimit = 256;
 // default.
 const enablePrintConvergenceLimitHit = false;
 
+const assignmentRunThreshold = 32;
+
+interface NameAssignmentRun {
+    readonly nodes: FlowAssignment[];
+    readonly offsetsBySymbol: Map<number, number[]>;
+    readonly antecedent: FlowNode;
+}
+
+function isPlainNameAssignment(node: FlowNode): node is FlowAssignment {
+    return node.flags === FlowFlags.Assignment && (node as FlowAssignment).node.nodeType === ParseNodeType.Name;
+}
+
 export function getCodeFlowEngine(
     evaluator: TypeEvaluator,
     speculativeTypeTracker: SpeculativeTypeTracker,
@@ -224,10 +236,77 @@ export function getCodeFlowEngine(
     const reachabilityCache = new Map<number, ReachabilityCacheEntry>();
     const callIsNoReturnCache = new Map<number, boolean>();
     const isExceptionContextManagerCache = new Map<number, boolean>();
+    const nameAssignmentRuns = new WeakMap<FlowAssignment, { run: NameAssignmentRun; offset: number }>();
     let flowIncompleteGeneration = 1;
     let noReturnAnalysisDepth = 0;
     let contextManagerAnalysisDepth = 0;
     let maxConvergenceLimitHit = false;
+
+    function findInNameAssignmentRun(start: FlowAssignment, symbolId: number): FlowNode {
+        let cur: FlowNode = start;
+
+        while (isPlainNameAssignment(cur)) {
+            let entry = nameAssignmentRuns.get(cur);
+            if (!entry) {
+                const pendingNodes: FlowAssignment[] = [];
+                let antecedent: FlowNode = cur;
+                while (isPlainNameAssignment(antecedent) && !nameAssignmentRuns.has(antecedent)) {
+                    pendingNodes.push(antecedent);
+                    antecedent = antecedent.antecedent;
+                }
+
+                // Store nodes in oldest-to-newest order so top-to-bottom walks that
+                // reach the newest tip of an existing run extend it in amortized O(1)
+                // time instead of fragmenting into 1-node runs.
+                const existing = isPlainNameAssignment(antecedent) ? nameAssignmentRuns.get(antecedent) : undefined;
+                let run: NameAssignmentRun;
+                if (existing && existing.offset === existing.run.nodes.length - 1) {
+                    run = existing.run;
+                } else {
+                    run = { nodes: [], offsetsBySymbol: new Map<number, number[]>(), antecedent };
+                }
+
+                for (let i = pendingNodes.length - 1; i >= 0; i--) {
+                    const node = pendingNodes[i];
+                    const offset = run.nodes.length;
+                    run.nodes.push(node);
+
+                    let offsets = run.offsetsBySymbol.get(node.targetSymbolId);
+                    if (!offsets) {
+                        offsets = [];
+                        run.offsetsBySymbol.set(node.targetSymbolId, offsets);
+                    }
+                    offsets.push(offset);
+                    nameAssignmentRuns.set(node, { run, offset });
+                }
+
+                entry = nameAssignmentRuns.get(cur)!;
+            }
+
+            const { run, offset } = entry;
+            const offsets = run.offsetsBySymbol.get(symbolId);
+            if (offsets) {
+                // Find the largest offset <= entry.offset (nearest write in backward order).
+                let low = 0;
+                let high = offsets.length;
+                while (low < high) {
+                    const mid = low + ((high - low) >> 1);
+                    if (offsets[mid] <= offset) {
+                        low = mid + 1;
+                    } else {
+                        high = mid;
+                    }
+                }
+                if (low > 0) {
+                    return run.nodes[offsets[low - 1]];
+                }
+            }
+
+            cur = run.antecedent;
+        }
+
+        return cur;
+    }
 
     // Creates a new code flow analyzer that can be used to narrow the types
     // of the expressions within an execution context. Each code flow analyzer
@@ -290,6 +369,7 @@ export function getCodeFlowEngine(
                     ? referenceKey + `.${options?.targetSymbolId.toString()}`
                     : '.';
             const flowNodeTypeCache = getFlowNodeTypeCacheForReference(referenceKeyWithSymbolId);
+            const nameSymbolId = reference?.nodeType === ParseNodeType.Name ? options?.targetSymbolId : undefined;
 
             // Caches the type of the flow node in our local cache, keyed by the flow node ID.
             function setCacheEntry(
@@ -489,7 +569,20 @@ export function getCodeFlowEngine(
                 // will be thrown at this point.
                 evaluator.checkForCancellation();
 
+                let unrelatedAssignments = 0;
                 while (true) {
+                    if (
+                        nameSymbolId !== undefined &&
+                        unrelatedAssignments >= assignmentRunThreshold &&
+                        isPlainNameAssignment(curFlowNode)
+                    ) {
+                        // Plain assignments to other symbols cannot cache a result or be pending for this name.
+                        curFlowNode = findInNameAssignmentRun(curFlowNode, nameSymbolId);
+                    }
+                    if (unrelatedAssignments && !isPlainNameAssignment(curFlowNode)) {
+                        unrelatedAssignments = 0;
+                    }
+
                     // Have we already been here? If so, use the cached value.
                     const cachedEntry = getCacheEntry(curFlowNode);
                     if (cachedEntry) {
@@ -694,6 +787,15 @@ export function getCodeFlowEngine(
                             }
                         }
 
+                        if (
+                            nameSymbolId !== undefined &&
+                            curFlowNode.flags === FlowFlags.Assignment &&
+                            targetNode.nodeType === ParseNodeType.Name
+                        ) {
+                            unrelatedAssignments++;
+                        } else {
+                            unrelatedAssignments = 0;
+                        }
                         curFlowNode = assignmentFlowNode.antecedent;
                         continue;
                     }
