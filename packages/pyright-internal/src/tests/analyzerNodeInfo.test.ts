@@ -9,7 +9,7 @@ import assert from 'assert';
 import { AnalyzerFileInfo } from '../analyzer/analyzerFileInfo';
 import { AnalyzerNodeInfoContextImpl, AnalyzerNodeInfoStore } from '../analyzer/analyzerNodeInfo';
 import { DiagnosticSink } from '../common/diagnosticSink';
-import { ModuleNode } from '../parser/parseNodes';
+import { ClassNode, FunctionNode, ModuleNode, ParseNodeType } from '../parser/parseNodes';
 import * as TestUtils from './testUtils';
 
 test('store keeps node information independent across parse trees', () => {
@@ -117,6 +117,53 @@ test('retired stores remain isolated between contexts sharing a parse tree', () 
 
     assert.equal(firstContext.getFileInfo(root), firstFileInfo);
     assert.equal(secondContext.getFileInfo(root), secondFileInfo);
+});
+
+test('dummy class nodes for dangling decorators have distinct ids and analyzer info', () => {
+    const root = parseModule('def f():\n    @dec1\n\ndef g():\n    return\n    @dec2\n');
+    const fn1 = root.d.statements[0] as FunctionNode;
+    const fn2 = root.d.statements[1] as FunctionNode;
+    const dummy1 = fn1.d.suite.d.statements[0] as ClassNode;
+    const dummy2 = fn2.d.suite.d.statements[1] as ClassNode;
+
+    assert.equal(dummy1.nodeType, ParseNodeType.Class);
+    assert.equal(dummy2.nodeType, ParseNodeType.Class);
+    assert.notEqual(dummy1.d.name.id, dummy1.d.suite.id);
+    assert.notEqual(dummy1.d.name.id, dummy2.d.name.id);
+
+    const store = new AnalyzerNodeInfoStore();
+    store.getOrCreate(dummy1.d.name).codeFlowComplexity = 1;
+    store.getOrCreate(dummy2.d.name).codeFlowComplexity = 2;
+
+    assert.equal(store.get(dummy1.d.name)?.codeFlowComplexity, 1);
+    assert.equal(store.get(dummy1.d.suite), undefined);
+    assert.equal(store.get(dummy2.d.name)?.codeFlowComplexity, 2);
+});
+
+test('context invalidates cached tree on overwrite, promote, and dispose', () => {
+    const root = parseModule('value = 1');
+    const context = new AnalyzerNodeInfoContextImpl();
+    const firstFileInfo = {} as AnalyzerFileInfo;
+    const secondFileInfo = {} as AnalyzerFileInfo;
+
+    context.registerStore(root, createStoreWithFileInfo(root, firstFileInfo));
+    assert.equal(context.getFileInfo(root), firstFileInfo);
+
+    // Overwriting an already-cached tree must invalidate the fast-path cache.
+    context.registerStore(root, createStoreWithFileInfo(root, secondFileInfo));
+    assert.equal(context.getFileInfo(root), secondFileInfo);
+
+    // Overlay promotion and discard must reflect the promoted store.
+    const promotedFileInfo = {} as AnalyzerFileInfo;
+    context.enterOverlay();
+    context.registerStore(root, createStoreWithFileInfo(root, promotedFileInfo));
+    context.promoteToPreviousLayer(root);
+    context.discardOverlay();
+    assert.equal(context.getFileInfo(root), promotedFileInfo);
+
+    // Dispose must invalidate the cached tree.
+    context.dispose();
+    assert.equal(context.getFileInfo(root), undefined);
 });
 
 function parseModule(code: string): ModuleNode {
