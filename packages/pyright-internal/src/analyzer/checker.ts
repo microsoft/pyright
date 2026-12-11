@@ -131,6 +131,7 @@ import {
     getElementTypeForContainerNarrowing,
     getIsInstanceClassTypes,
     narrowTypeForContainerElementType,
+    narrowTruthinessNarrowedSubtypes,
     narrowTypeForInstanceOrSubclass,
 } from './typeGuards';
 import {
@@ -4173,27 +4174,29 @@ export class Checker extends ParseTreeWalker {
 
         // Check for unnecessary isinstance or issubclass calls.
         if (this._fileInfo.diagnosticRuleSet.reportUnnecessaryIsInstance !== 'none') {
-            const narrowedTypeNegative = narrowTypeForInstanceOrSubclass(
-                this._evaluator,
-                arg0Type,
-                classTypeInfo.negativeClassTypes,
-                isInstanceCheck,
-                /* isTypeIsCheck */ false,
-                /* isPositiveTest */ false,
-                node,
-                this._nodeInfo
-            );
+            const narrowForInstanceOrSubclass = (filterTypes: Type[], isPositiveTest: boolean) => {
+                const result = narrowTruthinessNarrowedSubtypes(this._evaluator, arg0Type, (type) => ({
+                    type: narrowTypeForInstanceOrSubclass(
+                        this._evaluator,
+                        type,
+                        filterTypes,
+                        isInstanceCheck,
+                        /* isTypeIsCheck */ false,
+                        isPositiveTest,
+                        node,
+                        this._nodeInfo
+                    ),
+                    isIncomplete: false,
+                }));
 
-            const narrowedTypePositive = narrowTypeForInstanceOrSubclass(
-                this._evaluator,
-                arg0Type,
-                classTypeList,
-                isInstanceCheck,
-                /* isTypeIsCheck */ false,
-                /* isPositiveTest */ true,
-                node,
-                this._nodeInfo
+                return result?.type ?? arg0Type;
+            };
+
+            const narrowedTypeNegative = narrowForInstanceOrSubclass(
+                classTypeInfo.negativeClassTypes,
+                /* isPositiveTest */ false
             );
+            const narrowedTypePositive = narrowForInstanceOrSubclass(classTypeList, /* isPositiveTest */ true);
 
             const isAlwaysTrue = isNever(narrowedTypeNegative);
             const isNeverTrue = isNever(narrowedTypePositive);

@@ -61,6 +61,7 @@ import {
     Type,
     TypeBase,
     TypeCondition,
+    TruthinessNarrowingFlags,
     TypeVarType,
     UnknownType,
 } from './types';
@@ -246,6 +247,84 @@ export function getTypeNarrowingCallback(
     nodeInfo: AnalyzerNodeInfoAccessor,
     recursionCount = 0,
     isForwardedCondition = false
+): TypeNarrowingCallback | undefined {
+    const callback = getTypeNarrowingCallbackInternal(
+        evaluator,
+        reference,
+        testExpression,
+        isPositiveTest,
+        nodeInfo,
+        recursionCount,
+        isForwardedCondition
+    );
+
+    return callback ? (type) => narrowTruthinessNarrowedSubtypes(evaluator, type, callback) : undefined;
+}
+
+// Narrows each group of subtypes that share the same truthiness narrowing
+// without it, then applies it to the types the group narrows to.
+export function narrowTruthinessNarrowedSubtypes(
+    evaluator: TypeEvaluator,
+    type: Type,
+    callback: TypeNarrowingCallback
+): TypeNarrowingResult | undefined {
+    const subtypesByFlags = new Map<TruthinessNarrowingFlags, Type[]>();
+
+    doForEachSubtype(type, (subtype) => {
+        let flags = TruthinessNarrowingFlags.None;
+        if (isClassInstance(subtype) && subtype.priv.truthinessNarrowingFlags) {
+            flags = subtype.priv.truthinessNarrowingFlags;
+            subtype = ClassType.cloneForTruthinessNarrowing(subtype, TruthinessNarrowingFlags.None);
+        }
+
+        const subtypes = subtypesByFlags.get(flags);
+        if (subtypes) {
+            subtypes.push(subtype);
+        } else {
+            subtypesByFlags.set(flags, [subtype]);
+        }
+    });
+
+    if (subtypesByFlags.size === 1 && subtypesByFlags.has(TruthinessNarrowingFlags.None)) {
+        return callback(type);
+    }
+
+    const narrowedTypes: Type[] = [];
+    let isNarrowed = false;
+    let isIncomplete = false;
+
+    subtypesByFlags.forEach((subtypes, flags) => {
+        const groupType = combineTypes(subtypes);
+        const result = callback(groupType);
+        let narrowedType = result?.type ?? groupType;
+
+        if (result) {
+            isNarrowed = true;
+            isIncomplete ||= result.isIncomplete;
+        }
+
+        if (flags & TruthinessNarrowingFlags.FalsinessRemoved) {
+            narrowedType = narrowTypeForTruthiness(evaluator, narrowedType, /* isPositiveTest */ true);
+        }
+
+        if (flags & TruthinessNarrowingFlags.TruthinessRemoved) {
+            narrowedType = narrowTypeForTruthiness(evaluator, narrowedType, /* isPositiveTest */ false);
+        }
+
+        narrowedTypes.push(narrowedType);
+    });
+
+    return isNarrowed ? { type: combineTypes(narrowedTypes), isIncomplete } : undefined;
+}
+
+function getTypeNarrowingCallbackInternal(
+    evaluator: TypeEvaluator,
+    reference: ExpressionNode,
+    testExpression: ExpressionNode,
+    isPositiveTest: boolean,
+    nodeInfo: AnalyzerNodeInfoAccessor,
+    recursionCount: number,
+    isForwardedCondition: boolean
 ): TypeNarrowingCallback | undefined {
     if (recursionCount > maxTypeRecursionCount) {
         return undefined;
@@ -850,7 +929,7 @@ export function getTypeNarrowingCallback(
         isPositiveTest
     );
     if (reference.nodeType === ParseNodeType.Name && notExpressionInfo) {
-        return getTypeNarrowingCallback(
+        return getTypeNarrowingCallbackInternal(
             evaluator,
             reference,
             notExpressionInfo.innerExpression,
@@ -928,7 +1007,7 @@ function getTypeNarrowingCallbackForAliasedCondition(
         return undefined;
     }
 
-    return getTypeNarrowingCallback(
+    return getTypeNarrowingCallbackInternal(
         evaluator,
         reference,
         initNode,
@@ -1002,7 +1081,7 @@ function getTypeNarrowingCallbackForAssignmentExpression(
     recursionCount: number
 ) {
     return (
-        getTypeNarrowingCallback(
+        getTypeNarrowingCallbackInternal(
             evaluator,
             reference,
             testExpression.d.rightExpr,
@@ -1011,7 +1090,7 @@ function getTypeNarrowingCallbackForAssignmentExpression(
             recursionCount,
             /* isForwardedCondition */ true
         ) ??
-        getTypeNarrowingCallback(
+        getTypeNarrowingCallbackInternal(
             evaluator,
             reference,
             testExpression.d.name,

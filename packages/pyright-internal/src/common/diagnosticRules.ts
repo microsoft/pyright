@@ -39,6 +39,7 @@ export enum DiagnosticRule {
     reportAbstractUsage = 'reportAbstractUsage',
     reportArgumentType = 'reportArgumentType',
     reportAssertTypeFailure = 'reportAssertTypeFailure',
+    reportAssertTypeUnspellableSubtype = 'reportAssertTypeUnspellableSubtype',
     reportAssignmentType = 'reportAssignmentType',
     reportAttributeAccessIssue = 'reportAttributeAccessIssue',
     reportCallIssue = 'reportCallIssue',

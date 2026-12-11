@@ -184,6 +184,11 @@
       "title": "Controls reporting of type mismatch detected by typing.assert_type call",
       "default": "error"
     },
+    "reportAssertTypeUnspellableSubtype": {
+      "$ref": "#/definitions/diagnostic",
+      "title": "Controls reporting of typing.assert_type call whose argument type is a subtype of the asserted type that can't be spelled in a type annotation",
+      "default": "none"
+    },
     "reportAssignmentType": {
       "$ref": "#/definitions/diagnostic",
       "title": "Controls reporting of type incompatibilities for assignments",
@@ -674,6 +679,9 @@
     "reportAssertTypeFailure": {
       "$ref": "#/definitions/reportAssertTypeFailure"
     },
+    "reportAssertTypeUnspellableSubtype": {
+      "$ref": "#/definitions/reportAssertTypeUnspellableSubtype"
+    },
     "reportAssignmentType": {
       "$ref": "#/definitions/reportAssignmentType"
     },
@@ -997,6 +1005,9 @@
           },
           "reportAssertTypeFailure": {
             "$ref": "#/definitions/reportAssertTypeFailure"
+          },
+          "reportAssertTypeUnspellableSubtype": {
+            "$ref": "#/definitions/reportAssertTypeUnspellableSubtype"
           },
           "reportAssignmentType": {
             "$ref": "#/definitions/reportAssignmentType"

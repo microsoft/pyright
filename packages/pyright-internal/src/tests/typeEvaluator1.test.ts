@@ -797,6 +797,17 @@ test('TypeNarrowingFalsy1', () => {
     TestUtils.validateResults(analysisResults, 0);
 });
 
+test('TypeNarrowingFalsy2', () => {
+    const configOptions = new ConfigOptions(Uri.empty());
+
+    const analysisResults1 = TestUtils.typeAnalyzeSampleFiles(['typeNarrowingFalsy2.py'], configOptions);
+    TestUtils.validateResults(analysisResults1, 0);
+
+    configOptions.diagnosticRuleSet.reportAssertTypeUnspellableSubtype = 'error';
+    const analysisResults2 = TestUtils.typeAnalyzeSampleFiles(['typeNarrowingFalsy2.py'], configOptions);
+    TestUtils.validateResults(analysisResults2, 2);
+});
+
 test('TypeNarrowingLocalConst1', () => {
     const analysisResults = TestUtils.typeAnalyzeSampleFiles(['typeNarrowingLocalConst1.py']);
 

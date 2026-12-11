@@ -193,6 +193,10 @@ export interface DiagnosticRuleSet {
     // Report failure of assert_type call?
     reportAssertTypeFailure: DiagnosticLevel;
 
+    // Report assert_type call whose argument type is a subtype of the
+    // asserted type that can't be spelled in a type annotation?
+    reportAssertTypeUnspellableSubtype: DiagnosticLevel;
+
     // Report type incompatibility for assignments?
     reportAssignmentType: DiagnosticLevel;
 
@@ -452,6 +456,7 @@ export function getDiagLevelDiagnosticRules() {
         DiagnosticRule.reportAbstractUsage,
         DiagnosticRule.reportArgumentType,
         DiagnosticRule.reportAssertTypeFailure,
+        DiagnosticRule.reportAssertTypeUnspellableSubtype,
         DiagnosticRule.reportAssignmentType,
         DiagnosticRule.reportAttributeAccessIssue,
         DiagnosticRule.reportCallIssue,
@@ -559,6 +564,7 @@ export function getOffDiagnosticRuleSet(): DiagnosticRuleSet {
         reportAbstractUsage: 'none',
         reportArgumentType: 'none',
         reportAssertTypeFailure: 'none',
+        reportAssertTypeUnspellableSubtype: 'none',
         reportAssignmentType: 'none',
         reportAttributeAccessIssue: 'none',
         reportCallIssue: 'none',
@@ -662,6 +668,7 @@ export function getBasicDiagnosticRuleSet(): DiagnosticRuleSet {
         reportAbstractUsage: 'error',
         reportArgumentType: 'error',
         reportAssertTypeFailure: 'error',
+        reportAssertTypeUnspellableSubtype: 'none',
         reportAssignmentType: 'error',
         reportAttributeAccessIssue: 'error',
         reportCallIssue: 'error',
@@ -765,6 +772,7 @@ export function getStandardDiagnosticRuleSet(): DiagnosticRuleSet {
         reportAbstractUsage: 'error',
         reportArgumentType: 'error',
         reportAssertTypeFailure: 'error',
+        reportAssertTypeUnspellableSubtype: 'none',
         reportAssignmentType: 'error',
         reportAttributeAccessIssue: 'error',
         reportCallIssue: 'error',
@@ -868,6 +876,7 @@ export function getStrictDiagnosticRuleSet(): DiagnosticRuleSet {
         reportAbstractUsage: 'error',
         reportArgumentType: 'error',
         reportAssertTypeFailure: 'error',
+        reportAssertTypeUnspellableSubtype: 'none',
         reportAssignmentType: 'error',
         reportAttributeAccessIssue: 'error',
         reportCallIssue: 'error',

@@ -4,6 +4,7 @@ from typing import (
     AnyStr,
     Iterable,
     Literal,
+    LiteralString,
     NamedTuple,
     NotRequired,
     TypeVar,
@@ -31,7 +32,7 @@ def func1(x: int | list[int] | A | B | C | D | None) -> None:
     if x:
         reveal_type(x, expected_text="int | list[int] | A | B | D")
     else:
-        reveal_type(x, expected_text="list[int] | B | C | Literal[0] | None")
+        reveal_type(x, expected_text="list[int] | A | B | C | Literal[0] | None")
 
 
 def func2(maybe_int: int | None):
@@ -45,14 +46,14 @@ def func3_1(maybe_a: A | None):
     if bool(maybe_a):
         reveal_type(maybe_a, expected_text="A")
     else:
-        reveal_type(maybe_a, expected_text="None")
+        reveal_type(maybe_a, expected_text="A | None")
 
 
 def func3_2(maybe_a: A | None):
     if bool(maybe_a):
         reveal_type(maybe_a, expected_text="A")
     else:
-        reveal_type(maybe_a, expected_text="None")
+        reveal_type(maybe_a, expected_text="A | None")
 
 
 def func4(val: Iterable[int]) -> None:
@@ -185,9 +186,9 @@ def func16(x: Enum2):
 
 def func17(x: Enum3):
     if x:
-        reveal_type(x, expected_text="Enum3")
+        reveal_type(x, expected_text="Literal[Enum3.B]")
     else:
-        reveal_type(x, expected_text="Enum3")
+        reveal_type(x, expected_text="Literal[Enum3.A]")
 
 
 def func18(x: Literal[Enum3.A], y: Literal[Enum3.B]):
@@ -211,6 +212,10 @@ class TD2(TypedDict):
 
 
 class TD3(TypedDict):
+    pass
+
+
+class TD4(TypedDict, closed=True):
     pass
 
 
@@ -242,3 +247,17 @@ def func19(v1: TD1 | None, v2: TD2 | None, v3: TD3 | None):
         reveal_type(v3, expected_text="TD3")
     else:
         reveal_type(v3, expected_text="TD3 | None")
+
+
+def func20(x: LiteralString):
+    if x:
+        reveal_type(x, expected_text="LiteralString")
+    else:
+        reveal_type(x, expected_text="Literal['']")
+
+
+def func21(x: TD4 | int):
+    if x:
+        reveal_type(x, expected_text="int")
+    else:
+        reveal_type(x, expected_text="TD4 | Literal[0]")

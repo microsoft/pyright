@@ -130,6 +130,7 @@ export interface TypeSameOptions {
     ignoreTypeFlags?: boolean;
     ignoreConditions?: boolean;
     ignoreTypedDictNarrowEntries?: boolean;
+    ignoreTruthinessNarrowing?: boolean;
     honorTypeForm?: boolean;
     honorIsTypeArgExplicit?: boolean;
     treatAnySameAsUnknown?: boolean;
@@ -839,6 +840,18 @@ export interface PropertyMethodInfo {
     classType: ClassType | undefined;
 }
 
+// Types that truthiness narrowing excluded from a class instance
+// whose truthiness its class doesn't fix.
+export const enum TruthinessNarrowingFlags {
+    None = 0,
+
+    // Excludes types that can't be truthy, e.g. after "if x:".
+    FalsinessRemoved = 1 << 0,
+
+    // Excludes types that can't be falsy, e.g. after "if not x:".
+    TruthinessRemoved = 1 << 1,
+}
+
 export interface ClassDetailsPriv {
     // A generic class that has been completely or partially
     // specialized will have type arguments that correspond to
@@ -884,6 +897,8 @@ export interface ClassDetailsPriv {
     // Some types can be further constrained to have
     // literal types (e.g. true or 'string' or 3).
     literalValue?: LiteralValue | undefined;
+
+    truthinessNarrowingFlags?: TruthinessNarrowingFlags | undefined;
 
     // The typing module defines aliases for builtin types
     // (e.g. Tuple, List, Dict). This field holds the alias
@@ -1116,12 +1131,29 @@ export namespace ClassType {
     export function cloneWithLiteral(classType: ClassType, value: LiteralValue | undefined): ClassType {
         const newClassType = TypeBase.cloneType(classType);
         newClassType.priv.literalValue = value;
+        newClassType.priv.truthinessNarrowingFlags = undefined;
         if (value === undefined && newClassType.props?.inferredTupleLiteral) {
             TypeBase.addProps(newClassType).inferredTupleLiteral = undefined;
         }
 
         // Remove type alias information because the type will no longer match
         // that of the type alias definition if we change the literal type.
+        if (newClassType.props?.typeAliasInfo) {
+            TypeBase.setTypeAliasInfo(newClassType, undefined);
+        }
+
+        return newClassType;
+    }
+
+    export function cloneForTruthinessNarrowing(classType: ClassType, flags: TruthinessNarrowingFlags): ClassType {
+        if ((classType.priv.truthinessNarrowingFlags ?? TruthinessNarrowingFlags.None) === flags) {
+            return classType;
+        }
+
+        const newClassType = TypeBase.cloneType(classType);
+        newClassType.priv.truthinessNarrowingFlags = flags || undefined;
+
+        // The type no longer matches the type alias definition.
         if (newClassType.props?.typeAliasInfo) {
             TypeBase.setTypeAliasInfo(newClassType, undefined);
         }
@@ -3668,6 +3700,14 @@ export function isTypeSame(type1: Type, type2: Type, options: TypeSameOptions = 
             }
 
             if (
+                !options.ignoreTruthinessNarrowing &&
+                (type1.priv.truthinessNarrowingFlags ?? TruthinessNarrowingFlags.None) !==
+                    (classType2.priv.truthinessNarrowingFlags ?? TruthinessNarrowingFlags.None)
+            ) {
+                return false;
+            }
+
+            if (
                 options.honorExactStringFlow &&
                 !!type1.priv.isExactStringFlow !== !!classType2.priv.isExactStringFlow
             ) {
@@ -4453,8 +4493,11 @@ function _addTypeIfUnique(unionType: UnionType, typeToAdd: UnionableType, elideR
         }
 
         // Does this type already exist in the types array?
-        if (isTypeSame(type, typeToAdd, { honorTypeForm: true })) {
+        if (isTypeSame(type, typeToAdd, { honorTypeForm: true, ignoreTruthinessNarrowing: true })) {
             let merged = _mergeInferredTupleLiterals(type, typeToAdd);
+            if (isClass(merged) && isClass(typeToAdd)) {
+                merged = _combineTruthinessNarrowing(merged, typeToAdd);
+            }
             // An exact-string proof survives a join only if both paths carry it.
             if (
                 isClass(merged) &&
@@ -4475,11 +4518,20 @@ function _addTypeIfUnique(unionType: UnionType, typeToAdd: UnionableType, elideR
         // we can hit recursive cases (where a pseudo-generic class is
         // parameterized with its own class) ad infinitum.
         if (isPseudoGeneric) {
-            if (isTypeSame(type, typeToAdd, { ignorePseudoGeneric: true, honorTypeForm: true })) {
-                unionType.priv.subtypes[i] = ClassType.specialize(
+            if (
+                isTypeSame(type, typeToAdd, {
+                    ignorePseudoGeneric: true,
+                    honorTypeForm: true,
+                    ignoreTruthinessNarrowing: true,
+                })
+            ) {
+                const specialized = ClassType.specialize(
                     typeToAdd,
                     typeToAdd.shared.typeParams.map(() => UnknownType.create())
                 );
+                unionType.priv.subtypes[i] = isClass(type)
+                    ? _combineTruthinessNarrowing(specialized, type)
+                    : specialized;
                 return;
             }
         }
@@ -4487,10 +4539,16 @@ function _addTypeIfUnique(unionType: UnionType, typeToAdd: UnionableType, elideR
         if (isClassInstance(type) && isClassInstance(typeToAdd)) {
             // If the typeToAdd is a literal value and there's already
             // a non-literal type that matches, don't add the literal value.
-            if (elideRedundantLiterals && isSameWithoutLiteralValue(type, typeToAdd)) {
-                if (type.priv.literalValue === undefined) {
-                    return;
-                }
+            if (
+                elideRedundantLiterals &&
+                type.priv.literalValue === undefined &&
+                !_isLiteralExcludedByTruthinessNarrowing(type, typeToAdd) &&
+                isSameWithoutLiteralValue(
+                    ClassType.cloneForTruthinessNarrowing(type, TruthinessNarrowingFlags.None),
+                    typeToAdd
+                )
+            ) {
+                return;
             }
 
             // If we're adding Literal[False] or Literal[True] to its
@@ -4516,15 +4574,19 @@ function _addTypeIfUnique(unionType: UnionType, typeToAdd: UnionableType, elideR
                 // Do not proceed if the TypedDicts are generic and have different type arguments.
                 if (!type.priv.typeArgs && !typeToAdd.priv.typeArgs) {
                     if (ClassType.isTypedDictNarrower(typeToAdd, type)) {
+                        unionType.priv.subtypes[i] = _combineTruthinessNarrowing(type, typeToAdd);
                         return;
                     } else if (ClassType.isTypedDictNarrower(type, typeToAdd)) {
-                        unionType.priv.subtypes[i] = typeToAdd;
+                        unionType.priv.subtypes[i] = _combineTruthinessNarrowing(typeToAdd, type);
                         return;
                     } else {
                         // If neither narrowed form subsumes the other, retain
                         // the un-narrowed TypedDict shape rather than exposing
                         // a union of incompatible presence states.
-                        unionType.priv.subtypes[i] = ClassType.cloneForNarrowedTypedDictEntries(type, undefined);
+                        unionType.priv.subtypes[i] = _combineTruthinessNarrowing(
+                            ClassType.cloneForNarrowedTypedDictEntries(type, undefined),
+                            typeToAdd
+                        );
                         return;
                     }
                 }
@@ -4535,12 +4597,39 @@ function _addTypeIfUnique(unionType: UnionType, typeToAdd: UnionableType, elideR
         // non-empty container of the same type, don't add the empty container.
         if (isClassInstance(typeToAdd) && typeToAdd.priv.isEmptyContainer) {
             if (isClassInstance(type) && ClassType.isSameGenericClass(type, typeToAdd)) {
+                unionType.priv.subtypes[i] = _combineTruthinessNarrowing(type, typeToAdd);
                 return;
             }
         }
     }
 
     UnionType.addType(unionType, typeToAdd);
+}
+
+// A union member excludes only the types that truthiness narrowing excluded
+// from both of the types it merges.
+function _combineTruthinessNarrowing(type: ClassType, other: ClassType): ClassType {
+    const flags =
+        (type.priv.truthinessNarrowingFlags ?? TruthinessNarrowingFlags.None) &
+        (other.priv.truthinessNarrowingFlags ?? TruthinessNarrowingFlags.None);
+    return ClassType.cloneForTruthinessNarrowing(type, flags);
+}
+
+function _isLiteralExcludedByTruthinessNarrowing(type: ClassType, literalType: ClassType): boolean {
+    const flags = type.priv.truthinessNarrowingFlags ?? TruthinessNarrowingFlags.None;
+    if (flags === TruthinessNarrowingFlags.None) {
+        return false;
+    }
+
+    // The truthiness of an enum or sentinel literal isn't known here.
+    const value = literalType.priv.literalValue;
+    if (typeof value === 'object') {
+        return true;
+    }
+
+    return !value
+        ? (flags & TruthinessNarrowingFlags.FalsinessRemoved) !== 0
+        : (flags & TruthinessNarrowingFlags.TruthinessRemoved) !== 0;
 }
 
 function _addLiteralTypeIfUnique<T extends string | number | bigint>(

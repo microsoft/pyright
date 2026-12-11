@@ -348,6 +348,7 @@ import {
     specializeTupleClass,
     specializeWithDefaultTypeArgs,
     specializeWithUnknownTypeArgs,
+    stripTruthinessNarrowing,
     stripTypeForm,
     stripTypeFormRecursive,
     synthesizeTypeVarForSelfCls,
@@ -6999,8 +7000,13 @@ export function createTypeEvaluator(
         if (!typeResult.isIncomplete) {
             if (expectedText !== undefined) {
                 if (expectedText !== typeString) {
+                    const isUnspellableSubtype =
+                        expectedText === printType(stripTruthinessNarrowing(type), { expandTypeAlias: true });
+
                     addDiagnostic(
-                        DiagnosticRule.reportGeneralTypeIssues,
+                        isUnspellableSubtype
+                            ? DiagnosticRule.reportAssertTypeUnspellableSubtype
+                            : DiagnosticRule.reportGeneralTypeIssues,
                         LocMessage.revealTypeExpectedTextMismatch().format({
                             expected: expectedText,
                             received: typeString,
@@ -18862,6 +18868,15 @@ export function createTypeEvaluator(
 
             let concreteSrcType = makeTopLevelTypeVarsConcrete(srcType);
 
+            const destTruthinessFlags = destType.priv.truthinessNarrowingFlags;
+            if (
+                destTruthinessFlags &&
+                !evaluatorNarrowing.isTruthinessNarrowingSatisfied(destTruthinessFlags, concreteSrcType)
+            ) {
+                diag?.addMessage(LocAddendum.typeAssignmentMismatch().format(printSrcDestTypes(srcType, destType)));
+                return false;
+            }
+
             // Handle the TypeForm special form. Add a special case for
             // type[T] to be assignable to TypeForm[T].
             if (ClassType.isBuiltIn(destType, 'TypeForm')) {
@@ -20043,6 +20058,7 @@ export function createTypeEvaluator(
         evaluatorInterface,
         getTypeOfMember,
         makeTopLevelTypeVarsConcrete,
+        nodeInfo,
     });
 
     if (evaluatorOptions.testOnlyMemberAccess) {

@@ -54,4 +54,11 @@ def func6(a: type[int], b: int):
     v4 = cast(int, b)
 
 
+def func7(a: str):
+    if a:
+        # This should generate an error if
+        # reportUnnecessaryCast is enabled.
+        v1 = cast(str, a)
+
+
 AnnotatedInt = cast(type[int], Annotated[int, ...])
