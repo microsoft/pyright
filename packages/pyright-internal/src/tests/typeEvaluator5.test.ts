@@ -316,6 +316,14 @@ test('TypeVarDefaultFunction3', () => {
     TestUtils.validateResults(analysisResults, 1);
 });
 
+test('TypeVarDefaultFunction4', () => {
+    const configOptions = new ConfigOptions(Uri.empty());
+    configOptions.defaultPythonVersion = pythonVersion3_13;
+
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['typeVarDefaultFunction4.py'], configOptions);
+    TestUtils.validateResults(analysisResults, 9);
+});
+
 test('FutureImport1', () => {
     const analysisResults = TestUtils.typeAnalyzeSampleFiles(['futureImport1.py']);
     TestUtils.validateResults(analysisResults, 0);

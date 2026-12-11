@@ -97,6 +97,7 @@ import {
     FlowWildcardImport,
     isCodeFlowSupportedForReference,
 } from './codeFlowTypes';
+import { ConstraintSolution } from './constraintSolution';
 import {
     addConstraintsForExpectedType,
     applySourceSolutionToConstraints,
@@ -10821,7 +10822,8 @@ export function createTypeEvaluator(
                 errorNode,
                 matchResults.paramSpecArgList,
                 matchResults.paramSpecTarget,
-                constraints
+                constraints,
+                getTypeVarScopeIds(type)
             );
 
             if (paramSpecArgResult.argumentErrors) {
@@ -11108,13 +11110,14 @@ export function createTypeEvaluator(
         errorNode: ExpressionNode,
         argList: Arg[],
         paramSpec: ParamSpecType,
-        destConstraints: ConstraintTracker
+        destConstraints: ConstraintTracker,
+        typeVarScopeIds: TypeVarScopeId[]
     ): ParamSpecArgResult {
         const sets = destConstraints.getConstraintSets();
 
         // Handle the common case where there is only one signature context.
         if (sets.length === 1) {
-            return validateArgTypesForParamSpecSignature(errorNode, argList, paramSpec, sets[0]);
+            return validateArgTypesForParamSpecSignature(errorNode, argList, paramSpec, sets[0], typeVarScopeIds);
         }
 
         const filteredSets: ConstraintSet[] = [];
@@ -11128,7 +11131,8 @@ export function createTypeEvaluator(
                     errorNode,
                     argList,
                     paramSpec,
-                    context
+                    context,
+                    typeVarScopeIds
                 );
 
                 if (!paramSpecArgResult.argumentErrors) {
@@ -11149,7 +11153,8 @@ export function createTypeEvaluator(
             errorNode,
             argList,
             paramSpec,
-            filteredSets.length > 0 ? filteredSets[0] : sets[0]
+            filteredSets.length > 0 ? filteredSets[0] : sets[0],
+            typeVarScopeIds
         );
 
         return { argumentErrors: paramSpecArgResult.argumentErrors, constraintTrackers: constraintTrackers };
@@ -11159,13 +11164,22 @@ export function createTypeEvaluator(
         errorNode: ExpressionNode,
         argList: Arg[],
         paramSpec: ParamSpecType,
-        constraintSet: ConstraintSet
+        constraintSet: ConstraintSet,
+        typeVarScopeIds: TypeVarScopeId[]
     ): ParamSpecArgResult {
         const solutionSet = solveConstraintSet(evaluatorInterface, constraintSet);
-        let paramSpecType = solutionSet.getType(paramSpec);
-        paramSpecType = convertTypeToParamSpecValue(paramSpecType ?? paramSpec);
+        let paramSpecType: Type | undefined = solutionSet.getType(paramSpec);
+        if (!paramSpecType && !TypeVarType.isBound(paramSpec)) {
+            paramSpecType = applySolvedTypeVars(paramSpec, new ConstraintSolution([solutionSet]), {
+                replaceUnsolved: {
+                    scopeIds: typeVarScopeIds,
+                    tupleClassType: getTupleClassType(),
+                },
+            });
+        }
+        const resolvedParamSpecType = convertTypeToParamSpecValue(paramSpecType ?? paramSpec);
 
-        const matchResults = matchArgsToParams(errorNode, argList, { type: paramSpecType }, 0);
+        const matchResults = matchArgsToParams(errorNode, argList, { type: resolvedParamSpecType }, 0);
         const functionType = matchResults.overload;
         const constraints = new ConstraintTracker();
 
@@ -18702,9 +18716,6 @@ export function createTypeEvaluator(
                 return false;
             }
 
-            if (constraints) {
-                setConstraintsForFreeTypeVars(destType, UnknownType.create(), constraints);
-            }
             return true;
         }
 
