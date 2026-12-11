@@ -1,7 +1,7 @@
 # This sample tests that an empty tuple (or an unpacked variadic tuple matching
 # zero elements) uses Never rather than Any for the variadic slot.
 
-from typing import AnyStr, overload
+from typing import AnyStr, Callable, overload
 
 
 def inv_test(x: list[tuple[()]]) -> list[tuple[int, ...]]:
@@ -110,3 +110,41 @@ def from_tuple_direct[T = int](x: tuple[T, ...] = ()) -> tuple[T, ...]:
 
 reveal_type(from_tuple_direct(), expected_text="tuple[()]")
 reveal_type(from_tuple_direct(()), expected_text="tuple[()]")
+
+
+def inv_tuple_anystr(xs: list[tuple[AnyStr, ...]], v: AnyStr) -> None:
+    xs.append((v,))
+
+
+empty_tuples: list[tuple[()]] = [()]
+# This should generate an error because list is invariant.
+inv_tuple_anystr(empty_tuples, "hello")
+# This should generate an error because list is invariant.
+inv_tuple_anystr(empty_tuples, b"hello")
+
+
+def takes_cb[U: (int, str)](cb: Callable[[tuple[U, ...]], None], x: U) -> U:
+    return x
+
+
+def cb_empty(t: tuple[()]) -> None: ...
+
+
+# This should generate an error because Callable parameter is contravariant.
+takes_cb(cb_empty, "hello")
+
+
+def higher[U: (int, str)](
+    f: Callable[[Callable[[tuple[U, ...]], None]], None],
+    x: U,
+) -> U:
+    return x
+
+
+def g_higher(cb: Callable[[tuple[()]], None]) -> None:
+    cb(())
+
+
+reveal_type(higher(g_higher, "hello"), expected_text="str")
+reveal_type(higher(g_higher, 1), expected_text="int")
+
