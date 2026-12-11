@@ -562,8 +562,8 @@ function getProtocolCompatibility(
     const srcTypeFlags = srcType.flags & TypeFlags.TypeCompatibilityMask;
     const destIsTypeArgExplicit = !!destType.priv.isTypeArgExplicit;
     const srcIsTypeArgExplicit = !!srcType.priv.isTypeArgExplicit;
-    const destTupleLen = destType.priv.tupleTypeArgs?.length ?? 0;
-    const srcTupleLen = srcType.priv.tupleTypeArgs?.length ?? 0;
+    const destTupleArgs = destType.priv.tupleTypeArgs;
+    const srcTupleArgs = srcType.priv.tupleTypeArgs;
     const srcHasLiteral = srcType.priv.literalValue !== undefined;
 
     for (let i = 0; i < entries.length; i++) {
@@ -586,7 +586,9 @@ function getProtocolCompatibility(
             if (
                 (entryDestType.flags & TypeFlags.TypeCompatibilityMask) !== destTypeFlags ||
                 !!entryDestType.priv.isTypeArgExplicit !== destIsTypeArgExplicit ||
-                (entryDestType.priv.tupleTypeArgs?.length ?? 0) !== destTupleLen
+                (entryDestType.priv.tupleTypeArgs !== undefined &&
+                    destTupleArgs !== undefined &&
+                    entryDestType.priv.tupleTypeArgs.length !== destTupleArgs.length)
             ) {
                 continue;
             }
@@ -596,7 +598,9 @@ function getProtocolCompatibility(
             if (
                 (entrySrcType.flags & TypeFlags.TypeCompatibilityMask) !== srcTypeFlags ||
                 !!entrySrcType.priv.isTypeArgExplicit !== srcIsTypeArgExplicit ||
-                (entrySrcType.priv.tupleTypeArgs?.length ?? 0) !== srcTupleLen ||
+                (entrySrcType.priv.tupleTypeArgs !== undefined &&
+                    srcTupleArgs !== undefined &&
+                    entrySrcType.priv.tupleTypeArgs.length !== srcTupleArgs.length) ||
                 (entrySrcType.priv.literalValue !== undefined) !== srcHasLiteral
             ) {
                 continue;
