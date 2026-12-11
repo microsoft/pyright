@@ -110,65 +110,61 @@ export interface AnalyzerNodeInfoWriter extends AnalyzerNodeInfoReader {
 }
 
 export class AnalyzerNodeInfoStore implements AnalyzerNodeInfoWriter {
-    private readonly _infoByTree = new WeakMap<object, Map<number, AnalyzerNodeInfo>>();
-    private readonly _fileInfoByTree = new WeakMap<object, AnalyzerFileInfo>();
-    private _lastInfoTree: object | undefined;
-    private _lastTreeInfo: Map<number, AnalyzerNodeInfo> | undefined;
-    private _lastFileTree: object | undefined;
-    private _lastFileInfo: AnalyzerFileInfo | undefined;
+    private readonly _singleTreeInfo: Map<number, AnalyzerNodeInfo> | undefined;
+    private _singleTreeFileInfo: AnalyzerFileInfo | undefined;
+    private readonly _infoByTree: WeakMap<object, Map<number, AnalyzerNodeInfo>> | undefined;
+    private readonly _fileInfoByTree: WeakMap<object, AnalyzerFileInfo> | undefined;
+
+    constructor(singleTree = false) {
+        if (singleTree) {
+            this._singleTreeInfo = new Map<number, AnalyzerNodeInfo>();
+        } else {
+            this._infoByTree = new WeakMap<object, Map<number, AnalyzerNodeInfo>>();
+            this._fileInfoByTree = new WeakMap<object, AnalyzerFileInfo>();
+        }
+    }
 
     get(node: ParseNode): AnalyzerNodeInfo | undefined {
-        let treeInfo: Map<number, AnalyzerNodeInfo> | undefined;
-        if (node.a === this._lastInfoTree) {
-            treeInfo = this._lastTreeInfo;
-        } else {
-            treeInfo = this._infoByTree.get(node.a);
-            if (treeInfo !== undefined) {
-                this._lastInfoTree = node.a;
-                this._lastTreeInfo = treeInfo;
-            }
+        if (this._singleTreeInfo) {
+            return this._singleTreeInfo.get(node.id);
         }
-        return treeInfo?.get(node.id);
+        return this._infoByTree!.get(node.a)?.get(node.id);
     }
 
     getFileInfo(node: ParseNode): AnalyzerFileInfo | undefined {
-        if (node.a === this._lastFileTree) {
-            return this._lastFileInfo;
+        if (this._singleTreeInfo) {
+            return this._singleTreeFileInfo;
         }
-        const fileInfo = this._fileInfoByTree.get(node.a);
-        if (fileInfo !== undefined) {
-            this._lastFileTree = node.a;
-            this._lastFileInfo = fileInfo;
-        }
-        return fileInfo;
+        return this._fileInfoByTree!.get(node.a);
     }
 
     getOrCreate(node: ParseNode): AnalyzerNodeInfo {
-        let treeInfo: Map<number, AnalyzerNodeInfo> | undefined;
-        if (node.a === this._lastInfoTree) {
-            treeInfo = this._lastTreeInfo;
+        let treeInfo: Map<number, AnalyzerNodeInfo>;
+        if (this._singleTreeInfo) {
+            treeInfo = this._singleTreeInfo;
         } else {
-            treeInfo = this._infoByTree.get(node.a);
-            if (!treeInfo) {
-                treeInfo = new Map<number, AnalyzerNodeInfo>();
-                this._infoByTree.set(node.a, treeInfo);
+            let existing = this._infoByTree!.get(node.a);
+            if (!existing) {
+                existing = new Map<number, AnalyzerNodeInfo>();
+                this._infoByTree!.set(node.a, existing);
             }
-            this._lastInfoTree = node.a;
-            this._lastTreeInfo = treeInfo;
+            treeInfo = existing;
         }
 
-        let info = treeInfo!.get(node.id);
+        let info = treeInfo.get(node.id);
         if (!info) {
             info = {};
-            treeInfo!.set(node.id, info);
+            treeInfo.set(node.id, info);
         }
         return info;
     }
 
     setFileInfo(root: ModuleNode, fileInfo: AnalyzerFileInfo): void {
-        this._fileInfoByTree.set(root.a, fileInfo);
-        this._lastFileTree = root.a;
-        this._lastFileInfo = fileInfo;
+        if (this._singleTreeInfo) {
+            this._singleTreeFileInfo = fileInfo;
+            return;
+        }
+        this._fileInfoByTree!.set(root.a, fileInfo);
     }
 }
 
@@ -202,7 +198,7 @@ interface RetiredAnalyzerNodeInfoHost {
 }
 
 class AnalyzerNodeInfoBindingSessionImpl implements AnalyzerNodeInfoBindingSession {
-    private readonly _store = new AnalyzerNodeInfoStore();
+    private readonly _store = new AnalyzerNodeInfoStore(/* singleTree */ true);
     private _published = false;
 
     constructor(readonly root: ModuleNode, private readonly _context: AnalyzerNodeInfoContextImpl) {}
@@ -281,13 +277,13 @@ export class AnalyzerNodeInfoContextImpl implements AnalyzerNodeInfoContext {
             if (node.a === this._lastTree) {
                 return this._lastStore!.get(node);
             }
-            const store = layers[0].stores.get(node.a) ?? this._getRetiredStore(node.a);
+            const store = layers[0].stores.get(node.a);
             if (store) {
                 this._lastTree = node.a;
                 this._lastStore = store;
                 return store.get(node);
             }
-            return undefined;
+            return this._getRetiredStore(node.a)?.get(node);
         }
 
         for (let index = layers.length - 1; index >= 0; index--) {
@@ -315,13 +311,13 @@ export class AnalyzerNodeInfoContextImpl implements AnalyzerNodeInfoContext {
             if (node.a === this._lastTree) {
                 return this._lastStore!.getFileInfo(node);
             }
-            const store = layers[0].stores.get(node.a) ?? this._getRetiredStore(node.a);
+            const store = layers[0].stores.get(node.a);
             if (store) {
                 this._lastTree = node.a;
                 this._lastStore = store;
                 return store.getFileInfo(node);
             }
-            return undefined;
+            return this._getRetiredStore(node.a)?.getFileInfo(node);
         }
 
         for (let index = layers.length - 1; index >= 0; index--) {

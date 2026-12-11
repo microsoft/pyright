@@ -672,7 +672,7 @@ export namespace ClassNode {
                     start: decorators[0].start,
                     length: 0,
                     nodeType: ParseNodeType.Name,
-                    id: 0,
+                    id: _nextNodeId++,
                     parent: undefined,
                     a: key,
                     d: {
@@ -689,7 +689,7 @@ export namespace ClassNode {
                     start: decorators[0].start,
                     length: 0,
                     nodeType: ParseNodeType.Suite,
-                    id: 0,
+                    id: _nextNodeId++,
                     parent: undefined,
                     a: key,
                     d: { statements: [], typeComment: undefined },
