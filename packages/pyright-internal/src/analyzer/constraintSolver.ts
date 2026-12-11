@@ -30,6 +30,7 @@ import {
     isFunction,
     isInstantiableClass,
     isNever,
+    isOverloaded,
     isParamSpec,
     isTypeSame,
     isTypeVar,
@@ -38,6 +39,8 @@ import {
     isUnknown,
     isUnpacked,
     isUnpackedClass,
+    maxTypeRecursionCount,
+    OverloadedType,
     ParamSpecType,
     TupleTypeArg,
     Type,
@@ -789,9 +792,17 @@ function assignUnconstrainedTypeVar(
             // (e.g. `R := F[R]` or `R := R | Awaitable[R]`), recording it as
             // the lower bound creates a cyclic constraint that subsequent
             // widening / substitution rounds expand into an exponentially
-            // growing recursive type. Such a constraint has no finite
-            // solution, so report the assignment as a failure rather than
-            // letting the analyzer hang. See microsoft/pyright#11413.
+            // growing recursive type.
+            //
+            // In an invariant context (or when the caller explicitly requests
+            // `RejectCyclicLowerBound`), no finite solution exists, so reject.
+            // In a non-invariant lower-bound context with a constraint tracker,
+            // if `destType` occurs strictly in contravariant positions inside
+            // `adjSrcType` (e.g. `A <: B` and `A <: Callable[[B], None]`), widen
+            // to the TypeVar's upper bound (or `object`) if `adjSrcType` is
+            // assignable to it. Covariant/invariant cycles (e.g. `T :> list[T]`,
+            // `T :> tuple[T, T]`) remain rejected so multi-argument inference
+            // does not prematurely collapse to `object`.
             //
             // Top-level union members that are exactly `destType` (e.g.
             // `T := T | int` arising from protocol matching against `T | int`)
@@ -801,12 +812,45 @@ function assignUnconstrainedTypeVar(
                 (constraints || (flags & AssignTypeFlags.RejectCyclicLowerBound) !== 0) &&
                 typeVarOccursIn(destType, adjSrcType)
             ) {
-                diag?.addMessage(
-                    LocAddendum.typeAssignmentMismatch().format(evaluator.printSrcDestTypes(adjSrcType, destType))
-                );
-                return false;
+                if (
+                    !isInvariant &&
+                    !isTypeVarTuple(destType) &&
+                    constraints &&
+                    (flags & AssignTypeFlags.RejectCyclicLowerBound) === 0 &&
+                    typeVarOccursOnlyContravariantly(destType, adjSrcType)
+                ) {
+                    const widenedType =
+                        curUpperBound && !typeVarOccursIn(destType, curUpperBound)
+                            ? curUpperBound
+                            : destType.shared.boundType ?? evaluator.getObjectType();
+                    if (
+                        evaluator.assignType(
+                            widenedType,
+                            adjSrcType,
+                            diagAddendum,
+                            /* constraints */ undefined,
+                            AssignTypeFlags.Default,
+                            recursionCount
+                        )
+                    ) {
+                        newLowerBound = widenedType;
+                    } else {
+                        diag?.addMessage(
+                            LocAddendum.typeAssignmentMismatch().format(
+                                evaluator.printSrcDestTypes(adjSrcType, destType)
+                            )
+                        );
+                        return false;
+                    }
+                } else {
+                    diag?.addMessage(
+                        LocAddendum.typeAssignmentMismatch().format(evaluator.printSrcDestTypes(adjSrcType, destType))
+                    );
+                    return false;
+                }
+            } else {
+                newLowerBound = adjSrcType;
             }
-            newLowerBound = adjSrcType;
         } else if (isTypeSame(curLowerBound, adjSrcType, {}, recursionCount)) {
             // If this is an invariant context and there is currently no upper bound
             // established, use the "no literals" version of the lower bound rather
@@ -1369,6 +1413,119 @@ function typeVarOccursIn(typeVar: TypeVarType, type: Type): boolean {
         }
     }
     return false;
+}
+
+function typeContainsTypeVar(typeVar: TypeVarType, type: Type): boolean {
+    if (isTypeVar(type)) {
+        return type.shared.name === typeVar.shared.name && type.priv.scopeId === typeVar.priv.scopeId;
+    }
+
+    const tvars = getTypeVarArgsRecursive(type);
+    for (const tv of tvars) {
+        if (tv.shared.name === typeVar.shared.name && tv.priv.scopeId === typeVar.priv.scopeId) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Determines whether every strictly nested occurrence of `typeVar` inside `type`
+// appears solely in contravariant positions (e.g. `Callable[[B], None]` or a
+// contravariant class type argument). Returns false if any occurrence is in a
+// covariant, invariant, or unrecognized position.
+function typeVarOccursOnlyContravariantly(
+    typeVar: TypeVarType,
+    type: Type,
+    inContravariantPos = false,
+    recursionCount = 0
+): boolean {
+    if (recursionCount > maxTypeRecursionCount) {
+        return false;
+    }
+
+    if (isTypeVar(type)) {
+        if (type.shared.name === typeVar.shared.name && type.priv.scopeId === typeVar.priv.scopeId) {
+            return inContravariantPos;
+        }
+        return true;
+    }
+
+    if (isUnion(type)) {
+        for (const subtype of type.priv.subtypes) {
+            if (
+                recursionCount === 0 &&
+                isTypeVar(subtype) &&
+                subtype.shared.name === typeVar.shared.name &&
+                subtype.priv.scopeId === typeVar.priv.scopeId
+            ) {
+                continue;
+            }
+            if (!typeVarOccursOnlyContravariantly(typeVar, subtype, inContravariantPos, recursionCount + 1)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    if (isFunction(type)) {
+        for (let i = 0; i < type.shared.parameters.length; i++) {
+            const paramType = FunctionType.getParamType(type, i);
+            if (!typeVarOccursOnlyContravariantly(typeVar, paramType, !inContravariantPos, recursionCount + 1)) {
+                return false;
+            }
+        }
+
+        const returnType = FunctionType.getEffectiveReturnType(type);
+        if (
+            returnType &&
+            !typeVarOccursOnlyContravariantly(typeVar, returnType, inContravariantPos, recursionCount + 1)
+        ) {
+            return false;
+        }
+
+        return true;
+    }
+
+    if (isOverloaded(type)) {
+        return OverloadedType.getOverloads(type).every((overload) =>
+            typeVarOccursOnlyContravariantly(typeVar, overload, inContravariantPos, recursionCount + 1)
+        );
+    }
+
+    if (isClass(type)) {
+        if (type.priv.tupleTypeArgs) {
+            return type.priv.tupleTypeArgs.every((arg) =>
+                typeVarOccursOnlyContravariantly(typeVar, arg.type, inContravariantPos, recursionCount + 1)
+            );
+        }
+
+        if (type.priv.typeArgs && type.shared.typeParams.length === type.priv.typeArgs.length) {
+            for (let i = 0; i < type.priv.typeArgs.length; i++) {
+                const typeArg = type.priv.typeArgs[i];
+                const variance = TypeVarType.getVariance(type.shared.typeParams[i]);
+                if (variance === Variance.Contravariant) {
+                    if (!typeVarOccursOnlyContravariantly(typeVar, typeArg, !inContravariantPos, recursionCount + 1)) {
+                        return false;
+                    }
+                } else if (variance === Variance.Covariant) {
+                    if (!typeVarOccursOnlyContravariantly(typeVar, typeArg, inContravariantPos, recursionCount + 1)) {
+                        return false;
+                    }
+                } else if (typeContainsTypeVar(typeVar, typeArg)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        if (type.priv.typeArgs) {
+            return !type.priv.typeArgs.some((arg) => typeContainsTypeVar(typeVar, arg));
+        }
+
+        return true;
+    }
+
+    return !typeContainsTypeVar(typeVar, type);
 }
 
 // For normal TypeVars, the constraint solver can widen a type by combining
