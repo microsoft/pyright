@@ -47,6 +47,40 @@ export function isObject(value: unknown): value is object {
     return (typeof value === 'object' && value !== null) || typeof value === 'function';
 }
 
+const nodeIdCacheChunkSize = 1024;
+const nodeIdCacheMaxDenseId = 4096 * nodeIdCacheChunkSize;
+
+export function isNodeIdCache(value: unknown): value is object {
+    if (!isObject(value) || types.isProxy(value) || typeof value === 'function') {
+        return false;
+    }
+    const chunks = own(value, '_chunks');
+    const size = own(value, '_size');
+    if (!Array.isArray(chunks) || typeof size !== 'number') {
+        return false;
+    }
+    const overflow = own(value, '_overflowChunks');
+    return overflow === undefined || types.isMap(overflow);
+}
+
+export function readNodeIdCacheEntry(cache: object, id: number): unknown {
+    if (id >= 0 && id < nodeIdCacheMaxDenseId) {
+        const chunks = own(cache, '_chunks');
+        if (Array.isArray(chunks)) {
+            const chunk = chunks[id >>> 10];
+            return Array.isArray(chunk) ? chunk[id & 1023] : undefined;
+        }
+        return undefined;
+    }
+    const overflow = own(cache, '_overflowChunks');
+    if (types.isMap(overflow)) {
+        const chunkIdx = Math.floor(id / nodeIdCacheChunkSize);
+        const chunk = Map.prototype.get.call(overflow, chunkIdx);
+        return Array.isArray(chunk) ? chunk[id - chunkIdx * nodeIdCacheChunkSize] : undefined;
+    }
+    return undefined;
+}
+
 export class Recorder {
     readonly run: string;
     readonly limits: Limits;
@@ -200,6 +234,55 @@ export class Recorder {
                     }
                     index++;
                 }
+            } else if (isNodeIdCache(object)) {
+                let index = 0;
+                const chunks = own(object, '_chunks') as unknown[];
+                outer: for (let chunkIdx = 0; chunkIdx < chunks.length; chunkIdx++) {
+                    const chunk = chunks[chunkIdx];
+                    if (!Array.isArray(chunk)) {
+                        continue;
+                    }
+                    const baseId = chunkIdx * nodeIdCacheChunkSize;
+                    for (let offset = 0; offset < chunk.length; offset++) {
+                        const child = chunk[offset];
+                        if (child === undefined) {
+                            continue;
+                        }
+                        if (index >= this.limits.properties) {
+                            complete = false;
+                            this.gap('properties');
+                            break outer;
+                        }
+                        add(`key:${index}`, baseId + offset);
+                        add(`value:${index}`, child);
+                        index++;
+                    }
+                }
+                const overflow = own(object, '_overflowChunks');
+                if (complete && types.isMap(overflow)) {
+                    outerOverflow: for (const [chunkIdx, chunk] of Map.prototype.entries.call(overflow) as Iterable<
+                        [number, unknown]
+                    >) {
+                        if (typeof chunkIdx !== 'number' || !Array.isArray(chunk)) {
+                            continue;
+                        }
+                        const baseId = chunkIdx * nodeIdCacheChunkSize;
+                        for (let offset = 0; offset < chunk.length; offset++) {
+                            const child = chunk[offset];
+                            if (child === undefined) {
+                                continue;
+                            }
+                            if (index >= this.limits.properties) {
+                                complete = false;
+                                this.gap('properties');
+                                break outerOverflow;
+                            }
+                            add(`key:${index}`, baseId + offset);
+                            add(`value:${index}`, child);
+                            index++;
+                        }
+                    }
+                }
             } else if (types.isWeakMap(object) || types.isWeakSet(object)) {
                 fields.push(['opaque', { special: 'weak-collection' }]);
                 complete = false;
@@ -322,7 +405,13 @@ export class Recorder {
         if (own(value, 'type') !== undefined) {
             return 'type-bearing-object';
         }
-        return types.isMap(value) ? 'map' : types.isSet(value) ? 'set' : Array.isArray(value) ? 'array' : 'object';
+        return types.isMap(value) || isNodeIdCache(value)
+            ? 'map'
+            : types.isSet(value)
+            ? 'set'
+            : Array.isArray(value)
+            ? 'array'
+            : 'object';
     }
 
     private _write(kind: string, data: { [key: string]: Json }) {
