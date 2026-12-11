@@ -232,7 +232,8 @@ interface Context {
         memberAccessClass: Type | undefined,
         useDescriptorSetterType: boolean,
         bindFunction: boolean,
-        selfType: ClassType | TypeVarType | undefined
+        selfType: ClassType | TypeVarType | undefined,
+        specializeSelfFromBase?: boolean
     ) => Type | undefined;
     readonly setTypeResultForNode: (node: ParseNode, typeResult: TypeResult, flags?: EvalFlags) => void;
     readonly stripTypeGuard: (type: Type) => Type;
@@ -729,6 +730,7 @@ export function createExpressionEvaluation(context: Context) {
         let memberAccessClass: Type | undefined;
         let bindFunction = true;
         let useDescriptorSetterType = false;
+        let specializeSelfFromBase = true;
 
         switch (expression.nodeType) {
             case ParseNodeType.Name: {
@@ -897,6 +899,10 @@ export function createExpressionEvaluation(context: Context) {
                     return undefined;
                 }
 
+                if (isUnionBase) {
+                    specializeSelfFromBase = false;
+                }
+
                 break;
             }
 
@@ -993,7 +999,8 @@ export function createExpressionEvaluation(context: Context) {
                 memberAccessClass,
                 useDescriptorSetterType,
                 bindFunction,
-                selfType
+                selfType,
+                specializeSelfFromBase
             );
         }
 

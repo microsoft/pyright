@@ -2176,7 +2176,8 @@ export function createTypeEvaluator(
         memberAccessClass: Type | undefined,
         useDescriptorSetterType: boolean,
         bindFunction: boolean,
-        selfType: ClassType | TypeVarType | undefined
+        selfType: ClassType | TypeVarType | undefined,
+        specializeSelfFromBase = true
     ): Type | undefined {
         let declaredType = getDeclaredTypeOfSymbol(symbol)?.type;
         if (!declaredType) {
@@ -2197,7 +2198,15 @@ export function createTypeEvaluator(
 
         if (classOrObjectBase) {
             if (memberAccessClass && isInstantiableClass(memberAccessClass)) {
-                declaredType = partiallySpecializeType(declaredType, memberAccessClass, getTypeClassType(), selfType);
+                const effectiveSelfType =
+                    selfType ??
+                    (specializeSelfFromBase || !isFunctionOrOverloaded(declaredType) ? classOrObjectBase : undefined);
+                declaredType = partiallySpecializeType(
+                    declaredType,
+                    memberAccessClass,
+                    getTypeClassType(),
+                    effectiveSelfType
+                );
             }
 
             if (isFunctionOrOverloaded(declaredType)) {
