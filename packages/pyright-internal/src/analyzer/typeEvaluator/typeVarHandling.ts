@@ -464,6 +464,10 @@ export function createTypeVarHandling(context: Context) {
         // Do our best to retain type aliases.
         if (newType.category === TypeCategory.Union) {
             UnionType.addTypeAliasSource(newType, type);
+
+            if (isUnion(type) && UnionType.isOrIncludesSpecialForm(type)) {
+                newType.priv.includesSpecialForm = true;
+            }
         }
         return newType;
     }
