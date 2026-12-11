@@ -242,45 +242,69 @@ export function getCodeFlowEngine(
     let maxConvergenceLimitHit = false;
 
     function findInNameAssignmentRun(start: FlowAssignment, symbolId: number): FlowNode {
-        let entry = nameAssignmentRuns.get(start);
-        if (!entry) {
-            const nodes: FlowAssignment[] = [];
-            const offsetsBySymbol = new Map<number, number[]>();
-            let antecedent: FlowNode = start;
-            while (isPlainNameAssignment(antecedent) && !nameAssignmentRuns.has(antecedent)) {
-                let offsets = offsetsBySymbol.get(antecedent.targetSymbolId);
-                if (!offsets) {
-                    offsets = [];
-                    offsetsBySymbol.set(antecedent.targetSymbolId, offsets);
+        let cur: FlowNode = start;
+
+        while (isPlainNameAssignment(cur)) {
+            let entry = nameAssignmentRuns.get(cur);
+            if (!entry) {
+                const pendingNodes: FlowAssignment[] = [];
+                let antecedent: FlowNode = cur;
+                while (isPlainNameAssignment(antecedent) && !nameAssignmentRuns.has(antecedent)) {
+                    pendingNodes.push(antecedent);
+                    antecedent = antecedent.antecedent;
                 }
-                offsets.push(nodes.length);
-                nodes.push(antecedent);
-                antecedent = antecedent.antecedent;
-            }
 
-            const run: NameAssignmentRun = { nodes, offsetsBySymbol, antecedent };
-            nodes.forEach((node, offset) => nameAssignmentRuns.set(node, { run, offset }));
-            entry = { run, offset: 0 };
-        }
-
-        const { run, offset } = entry;
-        const offsets = run.offsetsBySymbol.get(symbolId);
-        if (offsets) {
-            let low = 0;
-            let high = offsets.length;
-            while (low < high) {
-                const mid = low + ((high - low) >> 1);
-                if (offsets[mid] < offset) {
-                    low = mid + 1;
+                // Store nodes in oldest-to-newest order so top-to-bottom walks that
+                // reach the newest tip of an existing run extend it in amortized O(1)
+                // time instead of fragmenting into 1-node runs.
+                const existing = isPlainNameAssignment(antecedent) ? nameAssignmentRuns.get(antecedent) : undefined;
+                let run: NameAssignmentRun;
+                if (existing && existing.offset === existing.run.nodes.length - 1) {
+                    run = existing.run;
                 } else {
-                    high = mid;
+                    run = { nodes: [], offsetsBySymbol: new Map<number, number[]>(), antecedent };
+                }
+
+                for (let i = pendingNodes.length - 1; i >= 0; i--) {
+                    const node = pendingNodes[i];
+                    const offset = run.nodes.length;
+                    run.nodes.push(node);
+
+                    let offsets = run.offsetsBySymbol.get(node.targetSymbolId);
+                    if (!offsets) {
+                        offsets = [];
+                        run.offsetsBySymbol.set(node.targetSymbolId, offsets);
+                    }
+                    offsets.push(offset);
+                    nameAssignmentRuns.set(node, { run, offset });
+                }
+
+                entry = nameAssignmentRuns.get(cur)!;
+            }
+
+            const { run, offset } = entry;
+            const offsets = run.offsetsBySymbol.get(symbolId);
+            if (offsets) {
+                // Find the largest offset <= entry.offset (nearest write in backward order).
+                let low = 0;
+                let high = offsets.length;
+                while (low < high) {
+                    const mid = low + ((high - low) >> 1);
+                    if (offsets[mid] <= offset) {
+                        low = mid + 1;
+                    } else {
+                        high = mid;
+                    }
+                }
+                if (low > 0) {
+                    return run.nodes[offsets[low - 1]];
                 }
             }
-            if (low < offsets.length) {
-                return run.nodes[offsets[low]];
-            }
+
+            cur = run.antecedent;
         }
-        return run.antecedent;
+
+        return cur;
     }
 
     // Creates a new code flow analyzer that can be used to narrow the types
