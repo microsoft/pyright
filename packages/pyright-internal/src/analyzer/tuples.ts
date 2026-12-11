@@ -32,6 +32,7 @@ import {
     isUnpackedTypeVar,
     isUnpackedTypeVarTuple,
     maxSubtypesForInferredType,
+    NeverType,
     retainInferredTupleLiterals,
     TupleTypeArg,
     Type,
@@ -578,7 +579,7 @@ export function adjustTupleTypeArgs(
             });
 
             srcTypeArgs.splice(destUnboundedOrVariadicIndex, 0, {
-                type: removedArgTypes.length > 0 ? combineTypes(removedArgTypes) : AnyType.create(),
+                type: removedArgTypes.length > 0 ? combineTypes(removedArgTypes) : NeverType.createNever(),
                 isUnbounded: false,
             });
         }
