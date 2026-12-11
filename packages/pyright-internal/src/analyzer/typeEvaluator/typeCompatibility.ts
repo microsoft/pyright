@@ -1220,23 +1220,38 @@ export function createTypeCompatibility(context: Context) {
 
             // Skip over the *args parameter since it's handled separately below.
             if (paramIndex === destParamDetails.argsIndex) {
-                const srcParam = srcParamDetails.params[paramIndex];
+                // An unbounded *args parameter can consume zero arguments. Unless
+                // the overload has a gradual signature (*args: Any, **kwargs: Any)
+                // or guaranteed trailing unpacked tuple elements, it cannot satisfy
+                // required positional parameters in the implementation.
+                if (enforceOverloadImplCallDomain && !FunctionType.isGradualCallableForm(destType)) {
+                    let destTrailingRequiredCount = 0;
+                    for (let i = paramIndex + 1; i < destPositionalCount; i++) {
+                        const destTrailingParam = destParamDetails.params[i];
+                        if (
+                            destTrailingParam.param.category === ParamCategory.Simple &&
+                            !destTrailingParam.defaultType
+                        ) {
+                            destTrailingRequiredCount++;
+                        }
+                    }
 
-                // An unbounded *args parameter can consume zero arguments. It therefore
-                // cannot satisfy a required parameter in the source callable, even
-                // though it can provide the parameter's type when arguments are present.
-                if (
-                    enforceOverloadImplCallDomain &&
-                    !destParamDetails.hasUnpackedTypeVarTuple &&
-                    srcParam.param.category === ParamCategory.Simple &&
-                    !srcParam.defaultType
-                ) {
-                    diag?.createAddendum().addMessage(
-                        LocAddendum.functionParamDefaultMissing().format({
-                            name: srcParam.param.name ?? '',
-                        })
-                    );
-                    canAssign = false;
+                    let srcRequiredSeen = 0;
+                    for (let i = paramIndex; i < srcPositionalCount; i++) {
+                        const srcRequiredParam = srcParamDetails.params[i];
+                        if (srcRequiredParam.param.category === ParamCategory.Simple && !srcRequiredParam.defaultType) {
+                            srcRequiredSeen++;
+                            if (srcRequiredSeen > destTrailingRequiredCount) {
+                                diag?.createAddendum().addMessage(
+                                    LocAddendum.functionParamDefaultMissing().format({
+                                        name: srcRequiredParam.param.name ?? '',
+                                    })
+                                );
+                                canAssign = false;
+                                break;
+                            }
+                        }
+                    }
                 }
 
                 if (!isUnpackedTypeVarTuple(destParamDetails.params[destParamDetails.argsIndex].type)) {

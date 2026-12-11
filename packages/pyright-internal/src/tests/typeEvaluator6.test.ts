@@ -257,7 +257,7 @@ test('OverloadImpl3', () => {
 
 test('OverloadImpl4', () => {
     const analysisResults = TestUtils.typeAnalyzeSampleFiles(['overloadImpl4.py']);
-    TestUtils.validateResults(analysisResults, 3);
+    TestUtils.validateResults(analysisResults, 6);
 });
 
 test('OverloadOverlap1', () => {
