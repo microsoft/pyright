@@ -244,6 +244,12 @@ test('Mro4', () => {
     TestUtils.validateResults(analysisResults, 1);
 });
 
+test('Mro5', () => {
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['mro5.py']);
+
+    TestUtils.validateResults(analysisResults, 1);
+});
+
 test('DefaultInitializer1', () => {
     const configOptions = new ConfigOptions(Uri.empty());
 

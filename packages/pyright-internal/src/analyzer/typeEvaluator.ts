@@ -13252,7 +13252,7 @@ export function createTypeEvaluator(
                                 // If the base class is partially evaluated, install a callback
                                 // so we can fix up this class (e.g. compute the MRO) when the
                                 // dependent class is completed.
-                                registerDeferredClassCompletion(node, argType);
+                                registerDeferredClassCompletion(node, classType, argType);
                             }
 
                             if (ClassType.isBuiltIn(argType, 'Protocol')) {
@@ -13883,7 +13883,7 @@ export function createTypeEvaluator(
             // If there are any outstanding deferred class completions registered that
             // were not removed by the call to runDeferredClassCompletions, assume that
             // the current class may depend on them and register for deferred completion.
-            registerDeferredClassCompletion(node, /* dependsUpon */ undefined);
+            registerDeferredClassCompletion(node, classType, /* dependsUpon */ undefined);
 
             // Synthesize TypedDict methods.
             if (ClassType.isTypedDictClass(classType)) {
@@ -14079,7 +14079,11 @@ export function createTypeEvaluator(
     // one of its base classes has not yet been fully evaluated. If the caller passes
     // undefined for "dependsUpon", then the class is added to all outstanding deferred
     // completions.
-    function registerDeferredClassCompletion(classToComplete: ClassNode, dependsUpon: ClassType | undefined) {
+    function registerDeferredClassCompletion(
+        classToComplete: ClassNode,
+        classType: ClassType,
+        dependsUpon: ClassType | undefined
+    ) {
         if (dependsUpon) {
             // See if there is an existing entry for this dependency.
             const entry = deferredClassCompletions.find((e) =>
@@ -14090,10 +14094,13 @@ export function createTypeEvaluator(
             } else {
                 deferredClassCompletions.push({ dependsUpon, classesToComplete: [classToComplete] });
             }
-        } else {
+            classType.shared.pendingDeferredMroCount = (classType.shared.pendingDeferredMroCount ?? 0) + 1;
+        } else if (deferredClassCompletions.length > 0) {
             deferredClassCompletions.forEach((e) => {
                 e.classesToComplete.push(classToComplete);
             });
+            classType.shared.pendingDeferredMroCount =
+                (classType.shared.pendingDeferredMroCount ?? 0) + deferredClassCompletions.length;
         }
     }
 
@@ -14106,7 +14113,11 @@ export function createTypeEvaluator(
                 e.classesToComplete.forEach((classNode) => {
                     const classType = readTypeCache(classNode.d.name, EvalFlags.None);
                     if (classType) {
-                        completeClassTypeDeferred(classType as ClassType, classNode.d.name);
+                        const deferredClassType = classType as ClassType;
+                        completeClassTypeDeferred(deferredClassType, classNode.d.name);
+                        if (deferredClassType.shared.pendingDeferredMroCount) {
+                            deferredClassType.shared.pendingDeferredMroCount--;
+                        }
                     }
                 });
             }

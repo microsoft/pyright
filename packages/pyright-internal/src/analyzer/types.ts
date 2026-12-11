@@ -760,6 +760,7 @@ export interface ClassDetailsShared {
     typeSourceId: TypeSourceId;
     baseClasses: Type[];
     mro: (ClassType | AnyType | UnknownType)[];
+    pendingDeferredMroCount?: number;
     declaration?: ClassDeclaration | SpecialBuiltInClassDeclaration | undefined;
     declaredMetaclass?: ClassType | UnknownType | undefined;
     effectiveMetaclass?: ClassType | UnknownType | undefined;
@@ -781,6 +782,9 @@ export interface ClassDetailsShared {
     // string provides the message to be displayed when the class
     // is used.
     deprecatedMessage?: string | undefined;
+
+    // Cached protocol compatibility map key (`${fullName}.${typeSourceId}`).
+    protocolCompatibilityKey?: string;
 
     // A cache of protocol classes (indexed by the class full name)
     // that have been determined to be compatible or incompatible
@@ -1652,6 +1656,25 @@ export namespace ClassType {
         return true;
     }
 
+    function isBuiltInIsDerivedFromSpecial(classType: ClassType): boolean {
+        if (!(classType.shared.flags & ClassTypeFlags.BuiltIn)) {
+            return false;
+        }
+
+        const name = classType.shared.name;
+        if (name === 'object' || name === 'type' || name === 'property' || name === 'Generic') {
+            return true;
+        }
+
+        const fullName = classType.shared.fullName;
+        if (fullName === 'object' || fullName === 'type' || fullName === 'property' || fullName === 'Generic') {
+            return true;
+        }
+
+        const aliasName = classType.priv.aliasName;
+        return aliasName === 'object' || aliasName === 'type' || aliasName === 'property' || aliasName === 'Generic';
+    }
+
     // Determines whether this is a subclass (derived class)
     // of the specified class. If the caller passes an empty
     // array to inheritanceChain, it will be filled in by
@@ -1661,6 +1684,20 @@ export namespace ClassType {
         subclassType: ClassType,
         parentClassType: ClassType,
         inheritanceChain?: InheritanceChain
+    ): boolean {
+        return isDerivedFromInternal(
+            subclassType,
+            parentClassType,
+            inheritanceChain,
+            !isBuiltInIsDerivedFromSpecial(parentClassType)
+        );
+    }
+
+    function isDerivedFromInternal(
+        subclassType: ClassType,
+        parentClassType: ClassType,
+        inheritanceChain: InheritanceChain | undefined,
+        canUseMroFilter: boolean
     ): boolean {
         // Is it the exact same class?
         if (isSameGenericClass(subclassType, parentClassType)) {
@@ -1712,9 +1749,46 @@ export namespace ClassType {
             return true;
         }
 
-        for (const baseClass of subclassType.shared.baseClasses) {
+        const baseClasses = subclassType.shared.baseClasses;
+        if (baseClasses.length === 0) {
+            return false;
+        }
+
+        // Fast negative filter using the precomputed deduplicated MRO to avoid
+        // repeated diamond DFS over baseClasses when subclassType does not derive
+        // from parentClassType. Skip the filter when the MRO may be incomplete
+        // (e.g., pending deferred class completion or partial evaluation).
+        const mro = subclassType.shared.mro;
+        if (
+            canUseMroFilter &&
+            mro.length > 1 &&
+            !subclassType.shared.pendingDeferredMroCount &&
+            !isPartiallyEvaluated(subclassType)
+        ) {
+            const parentShared = parentClassType.shared;
+            const parentFullName = parentShared.fullName;
+            let mayMatch = false;
+            for (let i = 1; i < mro.length; i++) {
+                const mroClass = mro[i];
+                if (
+                    !isClass(mroClass) ||
+                    isPartiallyEvaluated(mroClass) ||
+                    mroClass.shared.pendingDeferredMroCount ||
+                    mroClass.shared === parentShared ||
+                    mroClass.shared.fullName === parentFullName
+                ) {
+                    mayMatch = true;
+                    break;
+                }
+            }
+            if (!mayMatch) {
+                return false;
+            }
+        }
+
+        for (const baseClass of baseClasses) {
             if (isInstantiableClass(baseClass)) {
-                if (isDerivedFrom(baseClass, parentClassType, inheritanceChain)) {
+                if (isDerivedFromInternal(baseClass, parentClassType, inheritanceChain, canUseMroFilter)) {
                     if (inheritanceChain) {
                         inheritanceChain.push(subclassType);
                     }
