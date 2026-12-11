@@ -275,15 +275,15 @@ export namespace TypeBase {
     }
 
     export function cloneType<T extends TypeBase<any>>(type: T): T {
-        const clone = { ...type };
-        if (type.props) {
-            clone.props = { ...type.props };
-        }
-        if (type.priv) {
-            clone.priv = { ...type.priv };
-        }
-        clone.cached = undefined;
-        return clone;
+        const clone: TypeBase<any> = {
+            category: type.category,
+            flags: type.flags,
+            props: type.props ? { ...type.props } : undefined,
+            cached: undefined,
+            shared: type.shared,
+            priv: type.priv ? { ...type.priv } : undefined,
+        };
+        return clone as T;
     }
 
     export function cloneAsSpecialForm<T extends TypeBase<any>>(type: T, specialForm: ClassType | undefined): T {
@@ -3552,7 +3552,14 @@ export function getTypeAliasInfo(type: Type) {
 // Determines whether two types are the same. If ignorePseudoGeneric is true,
 // type arguments for "pseudo-generic" classes (non-generic classes whose init
 // methods are not annotated and are therefore treated as generic) are ignored.
-export function isTypeSame(type1: Type, type2: Type, options: TypeSameOptions = {}, recursionCount = 0): boolean {
+const defaultTypeSameOptions: Readonly<TypeSameOptions> = Object.freeze({});
+
+export function isTypeSame(
+    type1: Type,
+    type2: Type,
+    options: TypeSameOptions = defaultTypeSameOptions,
+    recursionCount = 0
+): boolean {
     if (type1 === type2) {
         return true;
     }
@@ -3583,7 +3590,7 @@ export function isTypeSame(type1: Type, type2: Type, options: TypeSameOptions = 
 
     const recursiveOptions = options.ignoreTypeFlags ? { ...options, ignoreTypeFlags: false } : options;
 
-    if (options.honorTypeForm) {
+    if (options.honorTypeForm && (type1.props !== undefined || type2.props !== undefined)) {
         const typeForm1 = type1.props?.typeForm;
         const typeForm2 = type2.props?.typeForm;
 
@@ -3609,7 +3616,11 @@ export function isTypeSame(type1: Type, type2: Type, options: TypeSameOptions = 
                 return false;
             }
 
-            if (!options.ignoreConditions && !TypeCondition.isSame(type1.props?.condition, type2.props?.condition)) {
+            if (
+                !options.ignoreConditions &&
+                (type1.props?.condition !== undefined || type2.props?.condition !== undefined) &&
+                !TypeCondition.isSame(type1.props?.condition, type2.props?.condition)
+            ) {
                 return false;
             }
 
