@@ -118,8 +118,9 @@ export class Scope {
     readonly symbolTable: SymbolTable = new Map<string, Symbol>();
 
     // Names within this scope that are bound to other scopes
-    // (either nonlocal or global).
-    readonly notLocalBindings = new Map<string, NameBindingType>();
+    // (either nonlocal or global). Lazily allocated because most scopes
+    // have no nonlocal/global declarations.
+    private _notLocalBindings: Map<string, NameBindingType> | undefined;
 
     // Names defined by __slots__ within this scope (used only
     // for class scopes).
@@ -228,7 +229,7 @@ export class Scope {
         let parentScope: Scope | undefined;
         let isNextScopeBeyondExecutionScope = options?.isBeyondExecutionScope || this.isIndependentlyExecutable();
 
-        const notLocalBinding = this.notLocalBindings.get(name);
+        const notLocalBinding = this._notLocalBindings?.get(name);
         if (notLocalBinding === NameBindingType.Global) {
             const globalScopeResult = this.getGlobalScope();
             if (globalScopeResult.scope !== this) {
@@ -290,11 +291,12 @@ export class Scope {
     }
 
     getBindingType(name: string) {
-        return this.notLocalBindings.get(name);
+        return this._notLocalBindings?.get(name);
     }
 
     setBindingType(name: string, bindingType: NameBindingType) {
-        return this.notLocalBindings.set(name, bindingType);
+        this._notLocalBindings ??= new Map<string, NameBindingType>();
+        return this._notLocalBindings.set(name, bindingType);
     }
 
     setSlotsNames(names: string[]) {
