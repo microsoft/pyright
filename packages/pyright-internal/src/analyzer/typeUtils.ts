@@ -3922,7 +3922,7 @@ export class TypeVarTransformer {
     }
 
     canSkipTransform(type: Type): boolean {
-        return type.cached?.requiresSpecialization === false || !requiresSpecialization(type);
+        return !requiresSpecialization(type);
     }
 
     transformTypeVar(typeVar: TypeVarType, recursionCount: number): Type | undefined {

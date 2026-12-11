@@ -274,62 +274,14 @@ export namespace TypeBase {
         TypeBase.addProps(type).condition = condition;
     }
 
-    function clonePriv(type: TypeBase<any>): any {
-        const priv = type.priv;
-        if (!priv) {
-            return priv;
-        }
-
-        if (type.category === TypeCategory.Class) {
-            const p = priv as ClassDetailsPriv;
-            return {
-                typeArgs: p.typeArgs,
-                isEmptyContainer: p.isEmptyContainer,
-                tupleTypeArgs: p.tupleTypeArgs,
-                isUnpacked: p.isUnpacked,
-                isTypeArgExplicit: p.isTypeArgExplicit,
-                includeSubclasses: p.includeSubclasses,
-                isExactStringFlow: p.isExactStringFlow,
-                includePromotions: p.includePromotions,
-                literalValue: p.literalValue,
-                aliasName: p.aliasName,
-                typedDictNarrowedEntries: p.typedDictNarrowedEntries,
-                isTypedDictPartial: p.isTypedDictPartial,
-                isAsymmetricDescriptor: p.isAsymmetricDescriptor,
-                isAsymmetricAttributeAccessor: p.isAsymmetricAttributeAccessor,
-                fgetInfo: p.fgetInfo,
-                fsetInfo: p.fsetInfo,
-                fdelInfo: p.fdelInfo,
-                deprecatedInstanceMessage: p.deprecatedInstanceMessage,
-                partialCallType: p.partialCallType,
-            } satisfies Record<keyof ClassDetailsPriv, unknown>;
-        }
-
-        if (type.category === TypeCategory.Function) {
-            const p = priv as FunctionDetailsPriv;
-            return {
-                constructorTypeVarScopeId: p.constructorTypeVarScopeId,
-                specializedTypes: p.specializedTypes,
-                callSiteReturnTypeCache: p.callSiteReturnTypeCache,
-                strippedFirstParamType: p.strippedFirstParamType,
-                boundToType: p.boundToType,
-                preBoundFlags: p.preBoundFlags,
-                overloaded: p.overloaded,
-                isCallableWithTypeArgs: p.isCallableWithTypeArgs,
-            } satisfies Record<keyof FunctionDetailsPriv, unknown>;
-        }
-
-        return { ...priv };
-    }
-
     export function cloneType<T extends TypeBase<any>>(type: T): T {
         const clone: TypeBase<any> = {
             category: type.category,
             flags: type.flags,
             props: type.props ? { ...type.props } : undefined,
             cached: undefined,
-            shared: (type as any).shared,
-            priv: clonePriv(type),
+            shared: type.shared,
+            priv: type.priv ? { ...type.priv } : undefined,
         };
         return clone as T;
     }
@@ -1031,9 +983,6 @@ export namespace ClassType {
 
         if (includeSubclasses) {
             newInstance.priv.includeSubclasses = true;
-            if (type.priv.includeSubclasses && !type.props) {
-                newInstance.cached = { typeBaseInstantiableType: type };
-            }
         }
 
         const inferred = newInstance.props?.inferredTupleLiteral;
@@ -1059,9 +1008,6 @@ export namespace ClassType {
         const newInstance = TypeBase.cloneTypeAsInstantiable(type, includeSubclasses);
         if (includeSubclasses) {
             newInstance.priv.includeSubclasses = true;
-            if (type.priv.includeSubclasses && !type.props) {
-                newInstance.cached = { typeBaseInstanceType: type };
-            }
         }
 
         const inferred = newInstance.props?.inferredTupleLiteral;
@@ -3606,7 +3552,7 @@ export function getTypeAliasInfo(type: Type) {
 // Determines whether two types are the same. If ignorePseudoGeneric is true,
 // type arguments for "pseudo-generic" classes (non-generic classes whose init
 // methods are not annotated and are therefore treated as generic) are ignored.
-const defaultTypeSameOptions: TypeSameOptions = {};
+const defaultTypeSameOptions: Readonly<TypeSameOptions> = Object.freeze({});
 
 export function isTypeSame(
     type1: Type,
