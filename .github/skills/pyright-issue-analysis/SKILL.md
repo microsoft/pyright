@@ -120,6 +120,10 @@ Make the smallest complete change that preserves intended behavior and type prec
 Prefer explicit, semantically justified guards over broad generalized logic.
 Avoid unrelated refactors, blanket suppressions, broad catches, unsafe casts, and success-shaped fallbacks.
 Preserve existing worktree edits and do not modify tests merely to accommodate an incorrect implementation.
+When an existing test conflicts with the behavior requested by an issue, inspect its commit provenance (`git log` /
+`git blame`). Tests added in commits with an agent/AI `Co-authored-by:` trailer—or tests pinning a prior fix's
+incidental output—do not automatically override the typing specification, CPython semantics, or pre-regression
+behavior; evaluate the tradeoff independently and surface contested test changes for human review.
 
 ## 8. Add regression coverage
 

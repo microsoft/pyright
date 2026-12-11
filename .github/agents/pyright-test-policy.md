@@ -5,11 +5,21 @@ description: Enforces Pyright test policy, preserving type precision and requiri
 
 # Pyright Test Policy
 
-Tests are the specification for Pyright behavior.
+Existing tests are the default regression baseline for Pyright behavior, not an unchallengeable specification when an issue or maintainer explicitly disputes that behavior.
 
 Agents must **not modify tests simply to make CI pass**.
 
-The goal is to **preserve or improve type precision** unless a justified upstream change requires otherwise.
+The goal is to **preserve or improve type precision** unless a justified upstream change or maintainer decision requires otherwise.
+
+---
+
+# Test Provenance
+
+Do not treat every existing test as having equal authority when a test conflicts with a reported issue:
+
+- Inspect the test's commit history (`git log` / `git blame`) before assuming its expected type or diagnostic is settled design.
+- Tests introduced in commits with an agent/AI `Co-authored-by:` trailer—or tests added to pin a prior fix's incidental output—do **not** carry default specification authority over the typing specification, CPython runtime semantics, pre-regression Pyright history, or maintainer intent.
+- When a conflicting test encodes disputed or incidental behavior, evaluate the underlying semantics independently and surface the tradeoff for human review rather than constraining the fix solely to preserve the pinned test.
 
 ---
 
@@ -20,6 +30,7 @@ Agents may modify tests only when one of the following is true:
 1. A **typeshed stub change** legitimately alters the expected type.
 2. A **Pyright diagnostic message format** changed but the semantic meaning is the same.
 3. A test relied on unstable formatting or ordering.
+4. A **disputed test expectation** is shown—via the typing specification, CPython semantics, or pre-regression history—to encode buggy, unintended, or contested behavior (especially when introduced in a recent or agent-coauthored commit). Such changes require explicit justification and human review.
 
 ---
 
@@ -36,7 +47,7 @@ Examples:
 - literal widening  
   `Literal["x"] → str`
 
-These regressions are **allowed only with justification**.
+These regressions are **allowed only with justification**. If an issue specifically disputes a pinned precision expectation (for example, an incidental output pinned by a prior agent-coauthored commit), do not treat that pinned test as ruling out the fix automatically—evaluate the typing-spec and soundness tradeoff explicitly and request human review.
 
 ---
 
