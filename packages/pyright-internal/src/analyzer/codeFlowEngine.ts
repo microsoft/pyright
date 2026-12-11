@@ -55,6 +55,7 @@ import { narrowForKeyAssignment, narrowForKeyDeletion } from './typedDicts';
 import { EvalFlags, Reachability, TypeEvaluator, TypeResult } from './typeEvaluatorTypes';
 import { applyTypeNarrowingCallback, getTypeNarrowingCallback } from './typeGuards';
 import {
+    ClassDetailsShared,
     ClassType,
     combineTypes,
     FunctionType,
@@ -223,6 +224,7 @@ export function getCodeFlowEngine(
     const isReachableRecursionSet = new Set<number>();
     const reachabilityCache = new Map<number, ReachabilityCacheEntry>();
     const callIsNoReturnCache = new Map<number, boolean>();
+    const classNewNotNoReturnCache = new WeakSet<ClassDetailsShared>();
     const isExceptionContextManagerCache = new Map<number, boolean>();
     let flowIncompleteGeneration = 1;
     let noReturnAnalysisDepth = 0;
@@ -2057,20 +2059,57 @@ export function getCodeFlowEngine(
                     return false;
                 }
 
+                const isCallAwaited = node.parent?.nodeType === ParseNodeType.Await;
+
+                let cacheableInstantiableClass: ClassDetailsShared | undefined;
                 if (isInstantiableClass(callSubtype)) {
+                    const canUseClassCache =
+                        !isCallAwaited &&
+                        !callSubtype.priv.typeArgs &&
+                        !callSubtype.priv.includeSubclasses &&
+                        noReturnAnalysisDepth === 1;
+
+                    if (canUseClassCache && classNewNotNoReturnCache.has(callSubtype.shared)) {
+                        continue;
+                    }
+
+                    const canCacheClass =
+                        canUseClassCache &&
+                        !callTypeResult.isIncomplete &&
+                        !ClassType.isHierarchyPartiallyEvaluated(callSubtype) &&
+                        !evaluator.isSpeculativeModeInUse(node);
+
                     // Does the class have a custom metaclass that implements a `__call__` method?
                     // If so, it will be called instead of `__init__` or `__new__`. We'll assume
                     // in this case that the __call__ method is not a NoReturn type.
                     const metaclassCallResult = getBoundCallMethod(evaluator, node, callSubtype);
                     if (metaclassCallResult) {
+                        if (
+                            canCacheClass &&
+                            !metaclassCallResult.isIncomplete &&
+                            !isAnyOrUnknown(metaclassCallResult.type)
+                        ) {
+                            classNewNotNoReturnCache.add(callSubtype.shared);
+                        }
                         continue;
                     }
 
                     const newMethodResult = getBoundNewMethod(evaluator, node, callSubtype);
                     if (newMethodResult) {
                         if (isFunctionOrOverloaded(newMethodResult.type)) {
+                            if (canCacheClass && !newMethodResult.isIncomplete) {
+                                cacheableInstantiableClass = callSubtype.shared;
+                            }
                             callSubtype = newMethodResult.type;
+                        } else if (
+                            canCacheClass &&
+                            !newMethodResult.isIncomplete &&
+                            !isAnyOrUnknown(newMethodResult.type)
+                        ) {
+                            classNewNotNoReturnCache.add(callSubtype.shared);
                         }
+                    } else if (canCacheClass) {
+                        classNewNotNoReturnCache.add(callSubtype.shared);
                     }
                 } else if (isClassInstance(callSubtype)) {
                     const callMethodType = evaluator.getBoundMagicMethod(callSubtype, '__call__');
@@ -2080,17 +2119,23 @@ export function getCodeFlowEngine(
                     }
                 }
 
-                const isCallAwaited = node.parent?.nodeType === ParseNodeType.Await;
                 if (isFunction(callSubtype)) {
                     if (isFunctionNoReturn(callSubtype, isCallAwaited)) {
                         noReturnTypeCount++;
+                    } else if (cacheableInstantiableClass && !FunctionType.isPartiallyEvaluated(callSubtype)) {
+                        classNewNotNoReturnCache.add(cacheableInstantiableClass);
                     }
                 } else if (isOverloaded(callSubtype)) {
                     let overloadCount = 0;
                     let noReturnOverloadCount = 0;
+                    let hasPartiallyEvaluatedOverload = false;
 
                     OverloadedType.getOverloads(callSubtype).forEach((overload) => {
                         overloadCount++;
+
+                        if (FunctionType.isPartiallyEvaluated(overload)) {
+                            hasPartiallyEvaluatedOverload = true;
+                        }
 
                         if (isFunctionNoReturn(overload, isCallAwaited)) {
                             noReturnOverloadCount++;
@@ -2118,6 +2163,8 @@ export function getCodeFlowEngine(
                                 noReturnTypeCount++;
                             }
                         }
+                    } else if (cacheableInstantiableClass && !hasPartiallyEvaluatedOverload) {
+                        classNewNotNoReturnCache.add(cacheableInstantiableClass);
                     }
                 }
             }
