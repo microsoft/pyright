@@ -39,6 +39,7 @@ import {
     SpecialBuiltInClassDeclaration,
     VariableDeclaration,
 } from './declaration';
+import { areDeclarationsSame } from './declarationUtils';
 import { ImportResolver } from './importResolver';
 import { SourceFile } from './sourceFile';
 import { SourceFileInfo } from './sourceFileInfo';
@@ -327,7 +328,17 @@ export class SourceMapper {
 
         const result: ClassDeclaration[] = [];
 
+        // The class lookup can return the same declaration many times when it is reached through
+        // several re-export paths (e.g. numpy's `generic = allTypes['generic']`). Resolving each copy
+        // repeats an identical, potentially very expensive walk, so resolve each declaration once.
+        const uniqueDeclarations: ClassOrFunctionOrVariableDeclaration[] = [];
         for (const declaration of declarations) {
+            if (!uniqueDeclarations.some((d) => areDeclarationsSame(d, declaration))) {
+                uniqueDeclarations.push(declaration);
+            }
+        }
+
+        for (const declaration of uniqueDeclarations) {
             const resolvedDeclarations = this._getClassDeclarationsFromMemberContainer(declaration, recursiveDeclCache);
             appendArray(result, resolvedDeclarations);
         }

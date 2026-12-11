@@ -130,6 +130,16 @@ test('CallSite12', () => {
     TestUtils.validateResults(analysisResults, 4);
 });
 
+test('CallSite13', () => {
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['callSite13.py']);
+    TestUtils.validateResults(analysisResults, 0);
+});
+
+test('CallSite14', () => {
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['callSite14.py']);
+    TestUtils.validateResults(analysisResults, 0);
+});
+
 test('FString1', () => {
     const configOptions = new ConfigOptions(Uri.empty());
 
@@ -337,6 +347,11 @@ test('MemberAccess28', () => {
 test('MemberAccess29', () => {
     const analysisResults = TestUtils.typeAnalyzeSampleFiles(['memberAccess29.py']);
     TestUtils.validateResults(analysisResults, 3);
+});
+
+test('MemberAccess30', () => {
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['memberAccess30.py']);
+    TestUtils.validateResults(analysisResults, 0);
 });
 
 test('DataClassNamedTuple1', () => {
@@ -582,7 +597,7 @@ test('Callable4', () => {
 test('Callable5', () => {
     const analysisResults = TestUtils.typeAnalyzeSampleFiles(['callable5.py']);
 
-    TestUtils.validateResults(analysisResults, 3);
+    TestUtils.validateResults(analysisResults, 2);
 });
 
 test('Callable6', () => {

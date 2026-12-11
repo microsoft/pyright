@@ -43,6 +43,7 @@ import { DeclarationType } from './declaration';
 import {
     getEvaluationScopeNode,
     getTypedDictKeyDeletionCall,
+    getTypedDictKeyPresenceTarget,
     isImplicitRevealTypeName,
     isMatchingExpression,
     isPartialMatchingExpression,
@@ -665,57 +666,35 @@ export function getCodeFlowEngine(
                             targetNode.nodeType === ParseNodeType.Index &&
                             isMatchingExpression(reference, targetNode.d.leftExpr)
                         ) {
-                            if (
-                                targetNode.d.items.length === 1 &&
-                                !targetNode.d.trailingComma &&
-                                !targetNode.d.items[0].d.name &&
-                                targetNode.d.items[0].d.argCategory === ArgCategory.Simple
-                            ) {
-                                const keyNode = targetNode.d.items[0].d.valueExpr;
-                                const isKeyDeletion = (assignmentFlowNode.flags & FlowFlags.Unbind) !== 0;
-                                let keyValue: string | undefined;
-                                if (
-                                    keyNode.nodeType === ParseNodeType.StringList &&
-                                    keyNode.d.strings.length === 1 &&
-                                    keyNode.d.strings[0].nodeType === ParseNodeType.String
-                                ) {
-                                    keyValue = keyNode.d.strings[0].d.value;
-                                }
+                            const isKeyDeletion = (assignmentFlowNode.flags & FlowFlags.Unbind) !== 0;
+                            const keyTarget = getTypedDictKeyPresenceTarget(targetNode, isKeyDeletion);
+                            if (keyTarget) {
+                                const { keyNode, keyValue } = keyTarget;
+                                const narrowedResult = preventRecursion(assignmentFlowNode, () => {
+                                    const flowTypeResult = getTypeFromFlowNode(assignmentFlowNode.antecedent);
+                                    let keyTypeResult: TypeResult | undefined;
 
-                                if (
-                                    isKeyDeletion ||
-                                    (targetNode.parent?.nodeType === ParseNodeType.Assignment && keyValue !== undefined)
-                                ) {
-                                    const narrowedResult = preventRecursion(assignmentFlowNode, () => {
-                                        const flowTypeResult = getTypeFromFlowNode(assignmentFlowNode.antecedent);
-                                        let keyTypeResult: TypeResult | undefined;
-
-                                        if (flowTypeResult.type) {
-                                            flowTypeResult.type = mapSubtypes(flowTypeResult.type, (subtype) => {
-                                                if (isClass(subtype) && ClassType.isTypedDictClass(subtype)) {
-                                                    if (isKeyDeletion) {
-                                                        keyTypeResult ??= evaluator.getTypeOfExpression(keyNode);
-                                                        return narrowForKeyDeletion(subtype, keyTypeResult.type);
-                                                    } else if (keyValue !== undefined) {
-                                                        return narrowForKeyAssignment(subtype, keyValue);
-                                                    }
+                                    if (flowTypeResult.type) {
+                                        flowTypeResult.type = mapSubtypes(flowTypeResult.type, (subtype) => {
+                                            if (isClass(subtype) && ClassType.isTypedDictClass(subtype)) {
+                                                if (isKeyDeletion) {
+                                                    keyTypeResult ??= evaluator.getTypeOfExpression(keyNode);
+                                                    return narrowForKeyDeletion(subtype, keyTypeResult.type);
+                                                } else if (keyValue !== undefined) {
+                                                    return narrowForKeyAssignment(subtype, keyValue);
                                                 }
-                                                return subtype;
-                                            });
-                                        }
+                                            }
+                                            return subtype;
+                                        });
+                                    }
 
-                                        if (keyTypeResult?.isIncomplete) {
-                                            flowTypeResult.isIncomplete = true;
-                                        }
-                                        return flowTypeResult;
-                                    });
+                                    if (keyTypeResult?.isIncomplete) {
+                                        flowTypeResult.isIncomplete = true;
+                                    }
+                                    return flowTypeResult;
+                                });
 
-                                    return setCacheEntry(
-                                        curFlowNode,
-                                        narrowedResult?.type,
-                                        !!narrowedResult?.isIncomplete
-                                    );
-                                }
+                                return setCacheEntry(curFlowNode, narrowedResult?.type, !!narrowedResult?.isIncomplete);
                             }
                         }
 
