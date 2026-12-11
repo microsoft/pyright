@@ -21,11 +21,21 @@ export interface NodeIdMap<V> {
     delete(id: number): boolean;
 }
 
-// Two-level packed chunked array keyed by sequential ParseNode.id values.
+const nodeIdChunkShift = 10;
+const nodeIdChunkSize = 1 << nodeIdChunkShift;
+const nodeIdChunkMask = nodeIdChunkSize - 1;
+// Cap the dense chunk spine at 4,096 chunks (IDs 0..4,194,303) so cold CLI runs
+// stay array-indexed while long-lived LSP sessions with high monotonic node IDs
+// allocate O(touched chunks) in the overflow map instead of an O(id) spine.
+const nodeIdMaxDenseChunks = 4096;
+const nodeIdMaxDenseId = nodeIdMaxDenseChunks * nodeIdChunkSize;
+
+// Two-level chunked cache keyed by integer ParseNode.id values.
 // Avoids V8 OrderedHashMap hashing/rehashing on hot typeCache reads and writes
-// while preserving O(1) lookup, size tracking, and full GC on replacement.
-export class NodeIdCache<V> implements NodeIdMap<V> {
+// while preserving O(1) lookup, size tracking, and bounded memory for sparse IDs.
+export class NodeIdCache<V extends NonNullable<unknown>> implements NodeIdMap<V> {
     private _chunks: ((V | undefined)[] | undefined)[] = [];
+    private _overflowChunks: Map<number, (V | undefined)[]> | undefined;
     private _size = 0;
 
     get size(): number {
@@ -33,26 +43,52 @@ export class NodeIdCache<V> implements NodeIdMap<V> {
     }
 
     has(id: number): boolean {
-        const chunk = this._chunks[id >>> 10];
-        return chunk !== undefined && chunk[id & 1023] !== undefined;
+        if (id >= 0 && id < nodeIdMaxDenseId) {
+            const chunk = this._chunks[id >>> nodeIdChunkShift];
+            return chunk !== undefined && chunk[id & nodeIdChunkMask] !== undefined;
+        }
+        return this._getOverflow(id) !== undefined;
     }
 
     get(id: number): V | undefined {
-        const chunk = this._chunks[id >>> 10];
-        return chunk !== undefined ? chunk[id & 1023] : undefined;
+        if (id >= 0 && id < nodeIdMaxDenseId) {
+            const chunk = this._chunks[id >>> nodeIdChunkShift];
+            return chunk !== undefined ? chunk[id & nodeIdChunkMask] : undefined;
+        }
+        return this._getOverflow(id);
     }
 
     set(id: number, value: V): this {
-        const chunkIdx = id >>> 10;
-        let chunk = this._chunks[chunkIdx];
-        if (chunk === undefined) {
-            while (this._chunks.length <= chunkIdx) {
-                this._chunks.push(undefined);
+        if (id >= 0 && id < nodeIdMaxDenseId) {
+            const chunkIdx = id >>> nodeIdChunkShift;
+            let chunk = this._chunks[chunkIdx];
+            if (chunk === undefined) {
+                while (this._chunks.length <= chunkIdx) {
+                    this._chunks.push(undefined);
+                }
+                chunk = new Array<V | undefined>(nodeIdChunkSize).fill(undefined);
+                this._chunks[chunkIdx] = chunk;
             }
-            chunk = new Array<V | undefined>(1024).fill(undefined);
-            this._chunks[chunkIdx] = chunk;
+            const offset = id & nodeIdChunkMask;
+            if (chunk[offset] === undefined) {
+                this._size++;
+            }
+            chunk[offset] = value;
+            return this;
         }
-        const offset = id & 1023;
+
+        const chunkIdx = Math.floor(id / nodeIdChunkSize);
+        let overflow = this._overflowChunks;
+        if (overflow === undefined) {
+            overflow = new Map<number, (V | undefined)[]>();
+            this._overflowChunks = overflow;
+        }
+        let chunk = overflow.get(chunkIdx);
+        if (chunk === undefined) {
+            chunk = new Array<V | undefined>(nodeIdChunkSize).fill(undefined);
+            overflow.set(chunkIdx, chunk);
+        }
+        const offset = id - chunkIdx * nodeIdChunkSize;
         if (chunk[offset] === undefined) {
             this._size++;
         }
@@ -61,17 +97,46 @@ export class NodeIdCache<V> implements NodeIdMap<V> {
     }
 
     delete(id: number): boolean {
-        const chunk = this._chunks[id >>> 10];
+        if (id >= 0 && id < nodeIdMaxDenseId) {
+            const chunk = this._chunks[id >>> nodeIdChunkShift];
+            if (chunk === undefined) {
+                return false;
+            }
+            const offset = id & nodeIdChunkMask;
+            if (chunk[offset] === undefined) {
+                return false;
+            }
+            chunk[offset] = undefined;
+            this._size--;
+            return true;
+        }
+
+        const overflow = this._overflowChunks;
+        if (overflow === undefined) {
+            return false;
+        }
+        const chunkIdx = Math.floor(id / nodeIdChunkSize);
+        const chunk = overflow.get(chunkIdx);
         if (chunk === undefined) {
             return false;
         }
-        const offset = id & 1023;
+        const offset = id - chunkIdx * nodeIdChunkSize;
         if (chunk[offset] === undefined) {
             return false;
         }
         chunk[offset] = undefined;
         this._size--;
         return true;
+    }
+
+    private _getOverflow(id: number): V | undefined {
+        const overflow = this._overflowChunks;
+        if (overflow === undefined) {
+            return undefined;
+        }
+        const chunkIdx = Math.floor(id / nodeIdChunkSize);
+        const chunk = overflow.get(chunkIdx);
+        return chunk !== undefined ? chunk[id - chunkIdx * nodeIdChunkSize] : undefined;
     }
 }
 

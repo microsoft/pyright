@@ -12,7 +12,7 @@ import { pathToFileURL } from 'url';
 import { types } from 'util';
 
 import { HookSite } from './nativeAdapter';
-import { isObject, Json, own, Recorder } from './recorder';
+import { isNodeIdCache, isObject, Json, own, readNodeIdCacheEntry, Recorder } from './recorder';
 
 export interface Selection {
     file?: string;
@@ -337,6 +337,8 @@ export class NativeBridge {
                 const map = state[name];
                 if (types.isMap(map)) {
                     entries[name] = Map.prototype.get.call(map, expressionId);
+                } else if (isNodeIdCache(map)) {
+                    entries[name] = readNodeIdCacheEntry(map, expressionId);
                 }
             }
         }
