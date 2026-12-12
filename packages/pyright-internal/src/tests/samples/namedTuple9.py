@@ -24,6 +24,10 @@ NT4 = NamedTuple("NT4", [("abc", int), ("def", int)])
 NT5 = namedtuple("NT5", ["type", "match"])
 
 
+# This should generate an error because "and" is a keyword.
+NT6 = namedtuple("NT6", ["and"])
+
+
 class RenameTrue(TypedDict):
     rename: Literal[True]
 
@@ -37,15 +41,15 @@ class RenameNotRequired(TypedDict):
 
 
 def func1(kwargs: RenameTrue):
-    NT6 = namedtuple("NT6", ["abc", "def"], **kwargs)
-    NT6(abc=0, _1=0)
+    NT7 = namedtuple("NT7", ["abc", "def"], **kwargs)
+    NT7(abc=0, _1=0)
 
 
 def func2(kwargs: RenameBool):
     # This should generate an error because "def" is a keyword.
-    namedtuple("NT7", ["abc", "def"], **kwargs)
+    namedtuple("NT8", ["abc", "def"], **kwargs)
 
 
 def func3(kwargs: RenameNotRequired):
     # This should generate an error because "def" is a keyword.
-    namedtuple("NT8", ["abc", "def"], **kwargs)
+    namedtuple("NT9", ["abc", "def"], **kwargs)
