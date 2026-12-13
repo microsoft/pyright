@@ -19347,11 +19347,10 @@ export function createTypeEvaluator(
 
     // Determines whether the two types are potentially comparable -- i.e.
     // their types overlap in such a way that it makes sense for them to
-    // be compared with an == or != operator. The functional also supports
-    // a special variant that can be used for the "is" and "is not" operator.
-    // This variant can be less conservative in some cases.
-    function isTypeComparable(leftType: Type, rightType: Type, assumeIsOperator = false) {
-        return evaluatorCore.isTypeComparable(leftType, rightType, assumeIsOperator);
+    // be compared with the given ==, !=, "is" or "is not" operator. The
+    // "is" and "is not" operators can be less conservative in some cases.
+    function isTypeComparable(leftType: Type, rightType: Type, operator = OperatorType.Equals) {
+        return evaluatorCore.isTypeComparable(leftType, rightType, operator);
     }
 
     function assignToUnionType(

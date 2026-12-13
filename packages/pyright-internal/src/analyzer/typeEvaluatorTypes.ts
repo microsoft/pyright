@@ -31,6 +31,7 @@ import {
     ParseNode,
     StringNode,
 } from '../parser/parseNodes';
+import { OperatorType } from '../parser/tokenizerTypes';
 import { AnalyzerFileInfo } from './analyzerFileInfo';
 import { AnalyzerNodeInfoReader } from './analyzerNodeInfo';
 import { CodeFlowReferenceExpressionNode, FlowNode } from './codeFlowTypes';
@@ -856,7 +857,7 @@ export interface TypeEvaluator {
     getCallSignatureInfo: (node: CallNode, activeIndex: number, activeOrFake: boolean) => CallSignatureInfo | undefined;
     getAbstractSymbols: (classType: ClassType) => AbstractSymbol[];
     narrowConstrainedTypeVar: (node: ParseNode, typeVar: TypeVarType) => Type | undefined;
-    isTypeComparable: (leftType: Type, rightType: Type, assumeIsOperator?: boolean) => boolean;
+    isTypeComparable: (leftType: Type, rightType: Type, operator?: OperatorType) => boolean;
 
     assignType: (
         destType: Type,

@@ -102,8 +102,7 @@ import {
     isPartlyUnknown,
     isSentinelLiteral,
     isTypeAliasPlaceholder,
-    lookUpClassMember,
-    lookUpObjectMember,
+    lookUpCustomObjectMember,
     mapSubtypes,
     MemberAccessFlags,
     requiresTypeArgs,
@@ -353,7 +352,7 @@ export function createEvaluatorCore(contextDependencies: Context) {
                 if (subtype.shared.isInstanceHashable !== undefined) {
                     isObjectHashable = subtype.shared.isInstanceHashable;
                 } else {
-                    const hashMember = lookUpObjectMember(subtype, '__hash__', MemberAccessFlags.SkipObjectBaseClass);
+                    const hashMember = lookUpCustomObjectMember(subtype, '__hash__');
 
                     if (hashMember && hashMember.isTypeDeclared) {
                         const decls = hashMember.symbol.getTypedDeclarations();
@@ -1372,7 +1371,24 @@ export function createEvaluatorCore(contextDependencies: Context) {
         );
     }
 
-    function isTypeComparable(leftType: Type, rightType: Type, assumeIsOperator = false) {
+    function isTypeComparable(leftType: Type, rightType: Type, operator = OperatorType.Equals) {
+        const assumeIsOperator = operator === OperatorType.Is || operator === OperatorType.IsNot;
+
+        // For == and !=, Python falls back to the right operand's reflected method,
+        // and object.__ne__ falls back to __eq__. Built-in classes return
+        // NotImplemented for other types.
+        const hasReflectedCustomComparison = () => {
+            if (assumeIsOperator || !isClass(rightType)) {
+                return false;
+            }
+
+            const methodNames = operator === OperatorType.NotEquals ? ['__eq__', '__ne__'] : ['__eq__'];
+            return methodNames.some((methodName) => {
+                const method = lookUpCustomObjectMember(rightType, methodName);
+                return !!method && !(isClass(method.classType) && ClassType.isBuiltIn(method.classType));
+            });
+        };
+
         if (isAnyOrUnknown(leftType) || isAnyOrUnknown(rightType)) {
             return true;
         }
@@ -1399,10 +1415,7 @@ export function createEvaluatorCore(contextDependencies: Context) {
         }
 
         if (isInstantiableClass(leftType) || (isClassInstance(leftType) && ClassType.isBuiltIn(leftType, 'type'))) {
-            if (
-                isInstantiableClass(rightType) ||
-                (isClassInstance(rightType) && ClassType.isBuiltIn(rightType, 'type'))
-            ) {
+            if (isClass(rightType)) {
                 const genericLeftType = ClassType.specialize(leftType, /* typeArgs */ undefined);
                 const genericRightType = ClassType.specialize(rightType, /* typeArgs */ undefined);
 
@@ -1411,15 +1424,15 @@ export function createEvaluatorCore(contextDependencies: Context) {
                 }
             }
 
-            // Does the class have an operator overload for eq?
-            const metaclass = leftType.shared.effectiveMetaclass;
-            if (metaclass && isClass(metaclass)) {
-                if (lookUpClassMember(metaclass, '__eq__', MemberAccessFlags.SkipObjectBaseClass)) {
-                    return true;
-                }
+            // Does the class have an operator overload for eq or ne?
+            if (
+                lookUpCustomObjectMember(leftType, '__eq__') ||
+                (operator === OperatorType.NotEquals && lookUpCustomObjectMember(leftType, '__ne__'))
+            ) {
+                return true;
             }
 
-            return false;
+            return hasReflectedCustomComparison();
         }
 
         if (isClassInstance(leftType)) {
@@ -1499,24 +1512,24 @@ export function createEvaluatorCore(contextDependencies: Context) {
                 }
             }
 
+            if (operator === OperatorType.NotEquals && lookUpCustomObjectMember(leftType, '__ne__')) {
+                return true;
+            }
+
             // Does the class have an operator overload for eq?
-            const eqMethod = lookUpClassMember(
-                ClassType.cloneAsInstantiable(leftType),
-                '__eq__',
-                MemberAccessFlags.SkipObjectBaseClass
-            );
+            const eqMethod = lookUpCustomObjectMember(leftType, '__eq__');
 
             if (eqMethod) {
                 // If this is a synthesized method for a dataclass, we can assume
                 // that other dataclass types will not be comparable.
                 if (ClassType.isDataClass(leftType) && eqMethod.symbol.getSynthesizedType()) {
-                    return false;
+                    return hasReflectedCustomComparison();
                 }
 
                 return true;
             }
 
-            return false;
+            return hasReflectedCustomComparison();
         }
 
         return true;

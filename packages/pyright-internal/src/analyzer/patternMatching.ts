@@ -85,8 +85,8 @@ import {
     isTupleClass,
     isUnboundedTupleClass,
     lookUpClassMember,
+    lookUpCustomObjectMember,
     mapSubtypes,
-    MemberAccessFlags,
     partiallySpecializeType,
     preserveUnknown,
     specializeTupleClass,
@@ -1534,8 +1534,7 @@ function narrowTypeBasedOnValuePattern(
 
                         // Literal (including enum) values are handled specially: narrow to
                         // the literal if it is assignable to the subject, and eliminate the
-                        // subject if the literal is not comparable to it and the subject
-                        // cannot supply a reflected custom __eq__.
+                        // subject if the literal is not comparable to it.
                         if (isClassInstance(valueSubtypeExpanded) && isLiteralType(valueSubtypeExpanded)) {
                             if (evaluator.assignType(subjectSubtypeExpanded, valueSubtypeExpanded)) {
                                 return valueSubtypeUnexpanded;
@@ -1543,8 +1542,7 @@ function narrowTypeBasedOnValuePattern(
 
                             if (
                                 !evaluator.isTypeComparable(valueSubtypeExpanded, subjectSubtypeExpanded) &&
-                                isClassInstance(subjectSubtypeExpanded) &&
-                                (ClassType.isBuiltIn(subjectSubtypeExpanded) || !hasCustomEq(subjectSubtypeExpanded))
+                                isClassInstance(subjectSubtypeExpanded)
                             ) {
                                 return undefined;
                             }
@@ -1565,22 +1563,7 @@ function narrowTypeBasedOnValuePattern(
 
 // Determines whether implicit equality may use an implementation other than object.__eq__.
 export function hasCustomEq(type: Type): boolean {
-    if (isInstantiableClass(type)) {
-        const metaclass = type.shared.effectiveMetaclass;
-        if (!metaclass || !isInstantiableClass(metaclass)) {
-            return true;
-        }
-        type = ClassType.cloneAsInstance(metaclass);
-    }
-
-    return (
-        !isClassInstance(type) ||
-        !!lookUpClassMember(
-            type,
-            '__eq__',
-            MemberAccessFlags.SkipObjectBaseClass | MemberAccessFlags.SkipInstanceMembers
-        )
-    );
+    return !isClass(type) || !!lookUpCustomObjectMember(type, '__eq__');
 }
 
 // Returns information about all subtypes that match the definition of a "mapping" as
