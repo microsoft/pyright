@@ -1751,6 +1751,7 @@
         },
         "unpackedDictSubscriptIllegal": "Dictionary unpack operator in subscript is not allowed",
         "unpackedSubscriptIllegal": "Unpack operator in subscript requires Python 3.11 or newer",
+        "unpackedTypeVarAmbiguous": "\"{rightType}\" cannot follow \"{leftType}\" because both have unknown length and can contain the same type",
         "unpackedTypeVarTupleExpected": {
             "message": "Expected unpacked TypeVarTuple; use Unpack[{name1}] or *{name2}",
             "comment": "{Locked='TypeVarTuple','Unpack[{name1}]','*{name2}'}"

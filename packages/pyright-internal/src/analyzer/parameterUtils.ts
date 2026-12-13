@@ -190,6 +190,18 @@ export function getParamListDetails(type: FunctionType, options?: ParamListDetai
                 }
             }
 
+            // Don't expand an unpacked tuple whose entries would give more than one
+            // *args parameter, such as *tuple[*T, *U]. The arguments are then
+            // matched to the tuple as a whole.
+            if (
+                tupleTypeArgs &&
+                tupleTypeArgs.some((t) => isUnpackedTypeVar(t.type)) &&
+                tupleTypeArgs.filter((t) => isTypeVarTuple(t.type) || isUnpackedTypeVar(t.type) || t.isUnbounded)
+                    .length > 1
+            ) {
+                tupleTypeArgs = undefined;
+            }
+
             if (param.name && tupleTypeArgs) {
                 const addToPositionalOnly = index < result.positionOnlyParamCount;
 

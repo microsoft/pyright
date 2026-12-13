@@ -9733,12 +9733,14 @@ export function createTypeEvaluator(
                     }
 
                     variadicArgs.forEach((argParam) => {
-                        // An unpacked TypeVar arg that maps entirely to an
-                        // unpacked TypeVar parameter stays a single entry.
+                        // Keep an unpacked TypeVar argument whole, so the TypeVar
+                        // rather than its bound is assigned to the parameter.
                         const unpackedTypeVarArg = unpackedTypeVarArgs.get(argParam.argument);
                         if (
                             unpackedTypeVarArg &&
-                            isUnpackedTypeVar(paramType) &&
+                            (isUnpackedTypeVar(paramType) ||
+                                (isUnpackedClass(paramType) &&
+                                    paramType.priv.tupleTypeArgs?.some((t) => isUnpackedTypeVar(t.type)))) &&
                             !validateArgTypeParams.some(
                                 (other) =>
                                     !other.mapsToVarArgList &&

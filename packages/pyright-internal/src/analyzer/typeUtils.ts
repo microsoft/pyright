@@ -2945,6 +2945,22 @@ export function expandUnpackedTypeVarsInTupleArgs(typeArgs: TupleTypeArg[]): Tup
     return expandedTypeArgs;
 }
 
+// Indicates whether a tuple entry can stand for a varying number of entries.
+// An unpacked TypeVar whose bound has a fixed length always stands for that
+// many entries.
+export function isIndeterminateLengthTupleArg(typeArg: TupleTypeArg): boolean {
+    if (typeArg.isUnbounded || isTypeVarTuple(typeArg.type)) {
+        return true;
+    }
+
+    if (!isUnpackedTypeVar(typeArg.type)) {
+        return false;
+    }
+
+    const expandedTypeArgs = expandUnpackedTypeVarsInTupleArgs([typeArg]);
+    return expandedTypeArgs.some((t) => t === typeArg || t.isUnbounded || isTypeVarTuple(t.type));
+}
+
 // Tuples require special handling for specialization. This method computes
 // the "effective" type argument, which is a union of the variadic type
 // arguments.
