@@ -73,8 +73,11 @@ import {
     containsAnyOrUnknown,
     convertToInstance,
     doForEachSubtype,
+    expandUnpackedTypeVarsInTupleArgs,
+    getSpecializedTupleType,
     getTypeCondition,
     getTypeVarScopeIds,
+    getUnboundedTupleUnpackItemTypes,
     getUnknownForTypeVar,
     getUnknownTypeForCallable,
     isLiteralType,
@@ -257,7 +260,8 @@ function narrowTypeBasedOnSequencePattern(
         let isDefiniteMatch = true;
         const narrowedEntryTypes: Type[] = [];
         const unnarrowedEntryTypes: Type[] = [];
-        let canNarrowTuple = entry.isTuple;
+        const tupleType = getSpecializedTupleType(evaluator.makeTopLevelTypeVarsConcrete(entry.subtype));
+        let canNarrowTuple = entry.isTuple && !tupleType?.priv.tupleTypeArgs?.some((t) => isUnpackedTypeVar(t.type));
 
         // Don't attempt to narrow tuples in the negative case if the subject
         // contains indeterminate-length entries or the tuple is of indeterminate
@@ -1725,10 +1729,45 @@ function getSequencePatternInfo(
                 ) as ClassType;
 
                 if (isTupleClass(specializedSequence)) {
-                    // Pattern expansion must not mutate the cached tuple specialization.
-                    const typeArgs = specializedSequence.priv.tupleTypeArgs?.slice() ?? [
-                        { type: UnknownType.create(), isUnbounded: true },
-                    ];
+                    // Expansion returns a fresh array so pattern matching does not mutate the cached specialization.
+                    const typeArgs = specializedSequence.priv.tupleTypeArgs
+                        ? expandUnpackedTypeVarsInTupleArgs(specializedSequence.priv.tupleTypeArgs)
+                        : [{ type: UnknownType.create(), isUnbounded: true }];
+
+                    const unpackItemTypes =
+                        patternStarEntryIndex !== undefined
+                            ? getUnboundedTupleUnpackItemTypes(typeArgs, patternEntryCount, patternStarEntryIndex)
+                            : undefined;
+
+                    if (unpackItemTypes) {
+                        const isDefiniteNoMatch = pattern.d.entries.some(
+                            (subPattern, index) =>
+                                index !== patternStarEntryIndex &&
+                                isNever(
+                                    narrowTypeBasedOnPattern(
+                                        evaluator,
+                                        unpackItemTypes[index],
+                                        subPattern,
+                                        /* isPositiveTest */ true,
+                                        nodeInfo
+                                    )
+                                )
+                        );
+
+                        // The tuple can be too short for the pattern only if the pattern has
+                        // more entries than the tuple, counting neither the starred name
+                        // nor the unbounded entry.
+                        sequenceInfo.push({
+                            subtype,
+                            entryTypes: isDefiniteNoMatch ? [] : unpackItemTypes,
+                            isIndeterminateLength: false,
+                            isTuple: true,
+                            isUnboundedTuple: true,
+                            isDefiniteNoMatch,
+                            isPotentialNoMatch: patternEntryCount > typeArgs.length,
+                        });
+                        return;
+                    }
 
                     let tupleIndeterminateIndex = typeArgs.findIndex(
                         (t) => t.isUnbounded || isUnpackedTypeVarTuple(t.type) || isUnpackedTypeVar(t.type)
