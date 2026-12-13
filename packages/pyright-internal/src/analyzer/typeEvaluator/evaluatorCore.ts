@@ -1373,7 +1373,24 @@ export function createEvaluatorCore(contextDependencies: Context) {
         );
     }
 
-    function isTypeComparable(leftType: Type, rightType: Type, assumeIsOperator = false) {
+    function isTypeComparable(leftType: Type, rightType: Type, operator = OperatorType.Equals) {
+        const assumeIsOperator = operator === OperatorType.Is || operator === OperatorType.IsNot;
+
+        // For == and !=, Python falls back to the right operand's reflected method,
+        // and object.__ne__ falls back to __eq__. Built-in classes return
+        // NotImplemented for other types.
+        const hasReflectedCustomComparison = () => {
+            if (assumeIsOperator || !isClass(rightType)) {
+                return false;
+            }
+
+            const methodNames = operator === OperatorType.NotEquals ? ['__eq__', '__ne__'] : ['__eq__'];
+            return methodNames.some((methodName) => {
+                const method = lookUpCustomObjectMember(rightType, methodName);
+                return !!method && !(isClass(method.classType) && ClassType.isBuiltIn(method.classType));
+            });
+        };
+
         if (isAnyOrUnknown(leftType) || isAnyOrUnknown(rightType)) {
             return true;
         }
@@ -1409,15 +1426,19 @@ export function createEvaluatorCore(contextDependencies: Context) {
                 }
             }
 
-            // Does the class have an operator overload for eq?
+            // Does the class have an operator overload for eq or ne?
             const metaclass = leftType.shared.effectiveMetaclass;
             if (metaclass && isClass(metaclass)) {
-                if (lookUpClassMember(metaclass, '__eq__', MemberAccessFlags.SkipObjectBaseClass)) {
+                if (
+                    lookUpClassMember(metaclass, '__eq__', MemberAccessFlags.SkipObjectBaseClass) ||
+                    (operator === OperatorType.NotEquals &&
+                        lookUpClassMember(metaclass, '__ne__', MemberAccessFlags.SkipObjectBaseClass))
+                ) {
                     return true;
                 }
             }
 
-            return !assumeIsOperator && hasReflectedCustomEq(rightType);
+            return hasReflectedCustomComparison();
         }
 
         if (isClassInstance(leftType)) {
@@ -1497,6 +1518,17 @@ export function createEvaluatorCore(contextDependencies: Context) {
                 }
             }
 
+            if (
+                operator === OperatorType.NotEquals &&
+                lookUpClassMember(
+                    ClassType.cloneAsInstantiable(leftType),
+                    '__ne__',
+                    MemberAccessFlags.SkipObjectBaseClass
+                )
+            ) {
+                return true;
+            }
+
             // Does the class have an operator overload for eq?
             const eqMethod = lookUpClassMember(
                 ClassType.cloneAsInstantiable(leftType),
@@ -1508,27 +1540,16 @@ export function createEvaluatorCore(contextDependencies: Context) {
                 // If this is a synthesized method for a dataclass, we can assume
                 // that other dataclass types will not be comparable.
                 if (ClassType.isDataClass(leftType) && eqMethod.symbol.getSynthesizedType()) {
-                    return !assumeIsOperator && hasReflectedCustomEq(rightType);
+                    return hasReflectedCustomComparison();
                 }
 
                 return true;
             }
 
-            return !assumeIsOperator && hasReflectedCustomEq(rightType);
+            return hasReflectedCustomComparison();
         }
 
         return true;
-    }
-
-    // For ==, Python falls back to the right operand's reflected __eq__.
-    // Built-in classes return NotImplemented for other types.
-    function hasReflectedCustomEq(rightType: Type) {
-        if (!isClass(rightType)) {
-            return false;
-        }
-
-        const eqMethod = lookUpCustomObjectMember(rightType, '__eq__');
-        return !!eqMethod && !(isClass(eqMethod.classType) && ClassType.isBuiltIn(eqMethod.classType));
     }
 
     function isFinalVariable(symbol: Symbol): boolean {

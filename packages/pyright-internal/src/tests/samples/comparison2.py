@@ -217,3 +217,32 @@ def func19(a: A, f: ClassWithInheritedBuiltInEq):
     # This should generate an error if reportUnnecessaryComparison is enabled.
     if a == f:
         pass
+
+
+class ClassWithNe:
+    def __ne__(self, other: object) -> bool:
+        return False
+
+
+class MetaWithNe(type):
+    def __ne__(self, other: object) -> bool:
+        return False
+
+
+class ClassWithMetaNe(metaclass=MetaWithNe): ...
+
+
+def func20(a: A, g: ClassWithNe):
+    if g != a or a != g:
+        pass
+
+
+def func21():
+    if ClassWithMetaNe != int or int != ClassWithMetaNe:
+        pass
+
+
+def func22(a: A, g: ClassWithNe):
+    # This should generate an error if reportUnnecessaryComparison is enabled.
+    if g == a:
+        pass
