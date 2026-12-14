@@ -72,7 +72,6 @@ import {
     isNoneInstance,
     isNoneTypeClass,
     isOptionalType,
-    isOverlapOnlyByOmission,
     makeTypeVarsBound,
     requiresSpecialization,
     sortTypes,
@@ -102,13 +101,6 @@ interface Context {
     readonly evaluatorInterface: TypeEvaluator;
     readonly getEffectiveReturnType: (type: FunctionType) => Type;
     readonly inferVarianceForClass: (classType: ClassType) => void;
-    readonly isParamListOverlapOnlyByOmission: (
-        destType: FunctionType,
-        srcType: FunctionType,
-        destParamDetails: ParamListDetails,
-        srcParamDetails: ParamListDetails,
-        recursionCount: number
-    ) => boolean;
     readonly isTypeSubsumedByOtherType: (
         type: Type,
         otherType: Type,
@@ -146,7 +138,6 @@ export function createTypeCompatibility(context: Context) {
         evaluatorInterface,
         getEffectiveReturnType,
         inferVarianceForClass,
-        isParamListOverlapOnlyByOmission,
         isTypeSubsumedByOtherType,
         makeTopLevelTypeVarsConcrete,
         printSrcDestTypes,
@@ -1183,20 +1174,6 @@ export function createTypeCompatibility(context: Context) {
             isContra ? srcParamDetails : destParamDetails
         );
 
-        let paramListOmissionResult: boolean | undefined;
-        const checkParamListOmission = () => {
-            if (paramListOmissionResult === undefined) {
-                paramListOmissionResult = isParamListOverlapOnlyByOmission(
-                    destType,
-                    srcType,
-                    destParamDetails,
-                    srcParamDetails,
-                    recursionCount
-                );
-            }
-            return paramListOmissionResult;
-        };
-
         const targetIncludesParamSpec = isContra ? !!srcParamSpec : !!destParamSpec;
 
         const destPositionalCount = destParamDetails.firstKeywordOnlyIndex ?? destParamDetails.params.length;
@@ -1276,12 +1253,6 @@ export function createTypeCompatibility(context: Context) {
                 // be a match.
                 if ((flags & AssignTypeFlags.PartialOverloadOverlap) !== 0) {
                     if (srcParam.defaultType) {
-                        if (
-                            isOverlapOnlyByOmission(destParamType, destParam.defaultType, srcParamType) &&
-                            checkParamListOmission()
-                        ) {
-                            canAssign = false;
-                        }
                         continue;
                     }
                 }
@@ -1715,12 +1686,6 @@ export function createTypeCompatibility(context: Context) {
                     // be a match.
                     if (srcParamInfo.defaultType && destParamInfo.defaultType) {
                         if ((flags & AssignTypeFlags.PartialOverloadOverlap) !== 0) {
-                            if (
-                                isOverlapOnlyByOmission(destParamInfo.type, destParamInfo.defaultType, srcParamType) &&
-                                checkParamListOmission()
-                            ) {
-                                canAssign = false;
-                            }
                             destParamMap.delete(srcParamInfo.param.name);
                             return;
                         }

@@ -604,17 +604,95 @@ export function isImplicitRevealTypeName(node: ExpressionNode): node is NameNode
 }
 
 // The receiver's type must be checked by the caller; this classifies only the syntax.
+// Only call shapes that are valid on a TypedDict are classified: "pop" and
+// "__delitem__" require a key that isn't a numeric literal, while "popitem" and
+// "clear" take no arguments. An unpacked argument may supply any number of
+// arguments, so it is conservatively treated as a possible deletion. This keeps
+// common worklist idioms like "stack.pop()" and "queue.pop(0)" from being tracked.
+// Calls with a variable argument (e.g. "items.pop(i)") or no arguments
+// (e.g. "items.clear()") on non-TypedDict receivers remain indistinguishable
+// without type information, so they are still classified.
 export function getTypedDictKeyDeletionCall(node: CallNode): MemberAccessNode | undefined {
     const callee = node.d.leftExpr;
-    if (
-        callee.nodeType === ParseNodeType.MemberAccess &&
-        (callee.d.member.d.value === 'pop' ||
-            callee.d.member.d.value === 'popitem' ||
-            callee.d.member.d.value === 'clear' ||
-            callee.d.member.d.value === '__delitem__')
-    ) {
-        return callee;
+    if (callee.nodeType !== ParseNodeType.MemberAccess) {
+        return undefined;
     }
+
+    const hasUnpackedArg = node.d.args.some((arg) => arg.d.argCategory !== ArgCategory.Simple);
+    const methodName = callee.d.member.d.value;
+    if (methodName === 'pop' || methodName === '__delitem__') {
+        if (hasUnpackedArg) {
+            return callee;
+        }
+
+        if (node.d.args.length > 0 && !_isNonTypedDictKey(node.d.args[0].d.valueExpr)) {
+            return callee;
+        }
+    } else if (methodName === 'popitem' || methodName === 'clear') {
+        if (node.d.args.length === 0 || hasUnpackedArg) {
+            return callee;
+        }
+    }
+
+    return undefined;
+}
+
+// Determines whether the expression can never evaluate to a TypedDict key
+// (a string), based only on its syntax: a numeric literal, optionally negated,
+// or a slice.
+function _isNonTypedDictKey(node: ExpressionNode): boolean {
+    if (
+        node.nodeType === ParseNodeType.UnaryOperation &&
+        (node.d.operator === OperatorType.Subtract || node.d.operator === OperatorType.Add)
+    ) {
+        node = node.d.expr;
+    }
+
+    return node.nodeType === ParseNodeType.Number || node.nodeType === ParseNodeType.Slice;
+}
+
+export interface TypedDictKeyPresenceTarget {
+    keyNode: ExpressionNode;
+    keyValue: string | undefined;
+}
+
+// Returns the key of an index target whose assignment or deletion can change
+// a TypedDict's key presence: "del x[k]" for any key that could be a string,
+// or "x['k'] = v" for a string-literal key. The receiver's type must be checked
+// by the caller. Deletions with a variable key (e.g. "del items[i]") can't be
+// distinguished from list deletions without type information, so they are
+// still returned.
+export function getTypedDictKeyPresenceTarget(
+    node: IndexNode,
+    isDeletion: boolean
+): TypedDictKeyPresenceTarget | undefined {
+    if (
+        node.d.items.length !== 1 ||
+        node.d.trailingComma ||
+        node.d.items[0].d.name ||
+        node.d.items[0].d.argCategory !== ArgCategory.Simple
+    ) {
+        return undefined;
+    }
+
+    const keyNode = node.d.items[0].d.valueExpr;
+    let keyValue: string | undefined;
+    if (
+        keyNode.nodeType === ParseNodeType.StringList &&
+        keyNode.d.strings.length === 1 &&
+        keyNode.d.strings[0].nodeType === ParseNodeType.String
+    ) {
+        keyValue = keyNode.d.strings[0].d.value;
+    }
+
+    if (isDeletion) {
+        return _isNonTypedDictKey(keyNode) ? undefined : { keyNode, keyValue };
+    }
+
+    if (node.parent?.nodeType === ParseNodeType.Assignment && keyValue !== undefined) {
+        return { keyNode, keyValue };
+    }
+
     return undefined;
 }
 
