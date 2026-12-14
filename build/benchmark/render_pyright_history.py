@@ -10,7 +10,7 @@ import re
 from pathlib import Path
 from typing import Any, Literal
 
-from benchmark_evidence import validate_evidence
+from benchmark_evidence import EVIDENCE_VERSION, evidence_version, validate_evidence
 
 
 CHECKERS = ("pyright", "pyright-pip")
@@ -143,10 +143,15 @@ def _package_metrics(
 
 
 def _source_counts(data: dict[str, Any], checker: str) -> dict[str, int | None]:
-    return {
-        package["package_name"]: package.get("metrics", {}).get(checker, {}).get("files_selected")
-        for package in data.get("results", [])
-    }
+    counts: dict[str, int | None] = {}
+    for package in data.get("results", []):
+        metric = package.get("metrics", {}).get(checker, {})
+        counts[package["package_name"]] = (
+            metric.get("files_selected")
+            if metric.get("ok") and metric.get("file_count_verified") is True
+            else None
+        )
+    return counts
 
 
 def _check_source_counts(
@@ -203,7 +208,7 @@ def load_history(
             package_signature = current_signature
         elif current_signature != package_signature:
             raise ValueError(f"{path} uses a different package corpus")
-        if data.get("checker_config_version", 0) >= 8:
+        if evidence_version(data) >= EVIDENCE_VERSION:
             current_counts = _source_counts(data, checker)
             if source_counts is None:
                 source_counts = current_counts
@@ -284,7 +289,7 @@ def append_candidates(
         }
         if comparable_profile != history_profile:
             raise ValueError(f"{candidate_path} uses a different benchmark profile")
-        if candidate.get("checker_config_version", 0) >= 8:
+        if evidence_version(candidate) >= EVIDENCE_VERSION:
             if "source_counts" not in history:
                 raise ValueError(f"{candidate_path} uses different native source counts")
             _check_source_counts(history["source_counts"], _source_counts(candidate, checker), candidate_path)

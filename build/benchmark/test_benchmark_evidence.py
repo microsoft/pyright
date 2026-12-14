@@ -2,6 +2,8 @@ import copy
 import unittest
 
 from benchmark_evidence import validate_compatibility, validate_evidence
+from compare_benchmarks import compare
+from render_pyright_history import _source_counts
 
 
 def modern_result() -> dict:
@@ -57,6 +59,36 @@ class BenchmarkEvidenceTest(unittest.TestCase):
             candidate["results"][0][field] = value
             with self.subTest(field=field), self.assertRaisesRegex(ValueError, field):
                 validate_compatibility(baseline, candidate)
+
+    def test_rejects_malformed_checker_config_version(self) -> None:
+        for bad_version in (None, "8", True):
+            result = modern_result()
+            result["checker_config_version"] = bad_version
+            with self.subTest(version=bad_version), self.assertRaisesRegex(ValueError, "checker_config_version"):
+                validate_evidence(result)
+
+    def test_source_counts_ignores_failed_unverified_metrics(self) -> None:
+        result = modern_result()
+        result["results"][0]["metrics"]["pyright"] = {
+            "ok": False,
+            "file_count_verified": False,
+            "files_selected": 0,
+            "execution_time_s": 0.0,
+            "peak_memory_mb": 0.0,
+        }
+        self.assertEqual(_source_counts(result, "pyright"), {"example": None})
+
+    def test_compare_handles_malformed_capability_suite(self) -> None:
+        baseline = modern_result()
+        for bad_suite in ("bad", {"version": 1, "sha256": "abc", "cases": []}):
+            candidate = copy.deepcopy(baseline)
+            baseline["capability_suite"] = bad_suite
+            candidate["capability_suite"] = bad_suite
+            failures = compare(baseline, candidate, 20.0)
+            self.assertTrue(
+                any("capability suite" in failure for failure in failures),
+                failures,
+            )
 
 
 if __name__ == "__main__":

@@ -182,16 +182,24 @@ def _analyze(
     old_suite = baseline.get("capability_suite")
     new_suite = candidate.get("capability_suite")
     if old_suite is not None or new_suite is not None:
-        if old_suite is None or new_suite is None or any(
-            old_suite.get(field) != new_suite.get(field)
-            for field in ("version", "sha256", "cases")
+        if (
+            not isinstance(old_suite, dict)
+            or not isinstance(new_suite, dict)
+            or not isinstance(old_suite.get("results"), dict)
+            or not isinstance(new_suite.get("results"), dict)
+            or any(
+                old_suite.get(field) != new_suite.get(field)
+                for field in ("version", "sha256", "cases")
+            )
         ):
             failures.append("capability suite changed or was not evaluated")
         else:
             for checker, old_result in old_suite["results"].items():
                 new_result = new_suite["results"].get(checker, {})
                 if (
-                    old_result.get("ok") != new_result.get("ok")
+                    not isinstance(old_result, dict)
+                    or not isinstance(new_result, dict)
+                    or old_result.get("ok") != new_result.get("ok")
                     or old_result.get("cases") != new_result.get("cases")
                 ):
                     failures.append(f"{checker}: behavioral capability outcomes changed")

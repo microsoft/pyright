@@ -17,8 +17,15 @@ ENVIRONMENT_FIELDS = (
 SCOPE_FIELDS = ("commit", "check_paths", "exclude_directories", "resolved_dependencies")
 
 
+def evidence_version(data: dict[str, Any]) -> int:
+    version = data.get("checker_config_version", 0)
+    if not isinstance(version, int) or isinstance(version, bool):
+        raise ValueError(f"Invalid checker_config_version: {version!r}")
+    return version
+
+
 def validate_evidence(data: dict[str, Any]) -> None:
-    if data.get("checker_config_version", 0) < EVIDENCE_VERSION:
+    if evidence_version(data) < EVIDENCE_VERSION:
         return
     for field in (*ENVIRONMENT_FIELDS, "installed_packages"):
         if field not in data:

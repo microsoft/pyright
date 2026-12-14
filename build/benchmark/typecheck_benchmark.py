@@ -1240,7 +1240,7 @@ def _benchmark_directory(
         }
     print(f"    Repository config audit: {len(repository_configs)} candidate files")
     for config in repository_configs:
-        detail = ", ".join(config["sections"] or config["checkers"]) or "unparsed TOML"
+        detail = ", ".join(config.get("settings") or config["sections"] or config["checkers"]) or "unparsed config"
         status = "parse error" if "parse_error" in config else config["disposition"]
         print(f"      {config['path']}: {detail} ({status})")
     metrics: dict[str, TimingMetrics] = {}
