@@ -1239,6 +1239,26 @@ test('KwargsUnpack2', () => {
     TestUtils.validateResults(analysisResults, 2);
 });
 
+test('KwargsUnpack3', () => {
+    const sample = 'kwargsUnpack3.py';
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles([sample]);
+    TestUtils.validateResults(analysisResults, 4);
+
+    const { errors } = analysisResults[0];
+    assert.deepStrictEqual(
+        errors.map((diagnostic) => diagnostic.range.start.line + 1).sort((a, b) => a - b),
+        [22, 23, 24, 25]
+    );
+
+    const lines = TestUtils.readSampleFile(sample).split(/\r?\n/);
+    for (const diagnostic of errors) {
+        const { start, end } = diagnostic.range;
+        assert.strictEqual(diagnostic.getRule(), DiagnosticRule.reportArgumentType);
+        assert.strictEqual(start.line, end.line);
+        assert.strictEqual(lines[start.line].slice(start.character, end.character), 'mapping');
+    }
+});
+
 test('FunctionMember1', () => {
     const configOptions = new ConfigOptions(Uri.empty());
 
