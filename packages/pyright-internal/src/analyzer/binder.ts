@@ -296,6 +296,11 @@ export class Binder extends ParseTreeWalker {
     // match expression.
     private _currentMatchSubjExpr: ExpressionNode | undefined;
 
+    // If we're binding a suite made unreachable by the static condition
+    // of an if or while statement, this is that statement (the first "if"
+    // of an "elif" chain).
+    private _unreachableBindingNode: IfNode | WhileNode | undefined;
+
     // Aliases of "typing" and "typing_extensions".
     private _typingImportAliases: string[] = [];
 
@@ -1591,7 +1596,7 @@ export class Binder extends ParseTreeWalker {
                 constExprValue === false
                     ? Binder._unreachableStaticConditionFlowNode
                     : this._finishFlowLabel(thenLabel);
-            this.walk(node.d.ifSuite);
+            this._walkStaticConditionSuite(node, node.d.ifSuite, constExprValue === false);
             this._addAntecedent(postIfLabel, this._currentFlowNode);
 
             // Now handle the else clause if it's present. If there
@@ -1600,7 +1605,7 @@ export class Binder extends ParseTreeWalker {
             this._currentFlowNode =
                 constExprValue === true ? Binder._unreachableStaticConditionFlowNode : this._finishFlowLabel(elseLabel);
             if (node.d.elseSuite) {
-                this.walk(node.d.elseSuite);
+                this._walkStaticConditionSuite(node, node.d.elseSuite, constExprValue === true);
             } else {
                 this._bindNeverCondition(node.d.testExpr, postIfLabel, /* isPositiveTest */ false);
             }
@@ -1635,14 +1640,14 @@ export class Binder extends ParseTreeWalker {
         this._currentFlowNode =
             constExprValue === false ? Binder._unreachableStaticConditionFlowNode : this._finishFlowLabel(thenLabel);
         this._bindLoopStatement(preLoopLabel, postWhileLabel, () => {
-            this.walk(node.d.whileSuite);
+            this._walkStaticConditionSuite(node, node.d.whileSuite, constExprValue === false);
         });
         this._addAntecedent(preLoopLabel, this._currentFlowNode);
 
         this._currentFlowNode =
             constExprValue === true ? Binder._unreachableStaticConditionFlowNode : this._finishFlowLabel(elseLabel);
         if (node.d.elseSuite) {
-            this.walk(node.d.elseSuite);
+            this._walkStaticConditionSuite(node, node.d.elseSuite, constExprValue === true);
         }
         this._addAntecedent(postWhileLabel, this._currentFlowNode);
         this._currentFlowNode = this._finishFlowLabel(postWhileLabel);
@@ -3077,6 +3082,28 @@ export class Binder extends ParseTreeWalker {
         return false;
     }
 
+    // Walks a suite of an if or while statement. If the static condition
+    // makes the suite unreachable, names it binds record the statement.
+    private _walkStaticConditionSuite(node: IfNode | WhileNode, suite: ParseNode, isUnreachable: boolean) {
+        if (!isUnreachable) {
+            this.walk(suite);
+            return;
+        }
+
+        let statementNode = node;
+        while (
+            statementNode.parent?.nodeType === ParseNodeType.If &&
+            statementNode.parent.d.elseSuite === statementNode
+        ) {
+            statementNode = statementNode.parent;
+        }
+
+        const prevUnreachableBindingNode = this._unreachableBindingNode;
+        this._unreachableBindingNode = statementNode;
+        this.walk(suite);
+        this._unreachableBindingNode = prevUnreachableBindingNode;
+    }
+
     private _bindNamesInUnreachableCode(node: ParseNode) {
         // Directives apply to the entire scope, so process global and
         // nonlocal declarations before binding any names.
@@ -3888,6 +3915,10 @@ export class Binder extends ParseTreeWalker {
                 if (addedSymbols) {
                     addedSymbols.set(name, symbol);
                 }
+            }
+
+            if (this._unreachableBindingNode && scope.type === ScopeType.Function && this._isCodeUnreachable()) {
+                symbol.addUnreachableBindingNode(this._unreachableBindingNode);
             }
 
             return symbol;

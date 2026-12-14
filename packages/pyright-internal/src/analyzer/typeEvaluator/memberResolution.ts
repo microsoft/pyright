@@ -756,6 +756,28 @@ export function createMemberResolution(context: Context) {
             scopeTypeHonorsCodeFlow = false;
         }
 
+        // A function local bound only in a branch made unreachable by a static
+        // condition resolves to the enclosing binding after that branch.
+        if (
+            symbolWithScope &&
+            honorCodeFlow &&
+            symbolWithScope.scope.type === ScopeType.Function &&
+            !symbolWithScope.isBeyondExecutionScope &&
+            symbolWithScope.symbol.getDeclarations().length === 0 &&
+            symbolWithScope.symbol
+                .getUnreachableBindingNodes()
+                .some(
+                    (bindingNode) =>
+                        !ParseTreeUtils.isNodeContainedWithin(node, bindingNode) &&
+                        isFlowPathBetweenNodes(bindingNode, node)
+                )
+        ) {
+            symbolWithScope = symbolWithScope.scope.parent?.lookUpSymbolRecursive(name, {
+                isOutsideCallerModule: symbolWithScope.isOutsideCallerModule,
+                isBeyondExecutionScope: true,
+            });
+        }
+
         if (symbolWithScope && honorCodeFlow && scopeTypeHonorsCodeFlow) {
             // Filter the declarations based on flow reachability.
             const reachableDecl = symbolWithScope.symbol.getDeclarations().find((decl) => {

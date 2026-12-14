@@ -151,3 +151,55 @@ class ClassWithUnreachableAssignment:
 # This should not be Unbound; dead class-body assignments do not create
 # attributes, so __getattr__ is used.
 reveal_type(ClassWithUnreachableAssignment().dead_attr, expected_text="int")
+
+
+import sys
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import json as codec
+
+
+def example_with_read_after_unreachable_import():
+    if not TYPE_CHECKING:
+        codec = __import__("json")
+    reveal_type(codec, expected_text='Module("json")')
+
+
+branch_var = "global"
+
+
+def example_with_read_before_unreachable_branch():
+    # This should generate an error.
+    result = branch_var
+    if not TYPE_CHECKING:
+        branch_var = "local"
+    return result
+
+
+def example_with_read_in_reachable_else():
+    if not TYPE_CHECKING:
+        branch_var = "local"
+    else:
+        # This should generate an error.
+        return branch_var
+
+
+def example_with_read_after_unreachable_version_check():
+    if sys.version_info < (3, 0):
+        branch_var = "local"
+    reveal_type(branch_var, expected_text="str")
+
+
+def example_with_read_after_unreachable_elif(flag: bool):
+    if flag:
+        pass
+    elif sys.version_info < (3, 0):
+        branch_var = "local"
+    reveal_type(branch_var, expected_text="str")
+
+
+def example_with_read_after_unreachable_while():
+    while False:
+        branch_var = "local"
+    reveal_type(branch_var, expected_text="str")
