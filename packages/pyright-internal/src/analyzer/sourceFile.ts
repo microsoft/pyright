@@ -522,13 +522,19 @@ export class SourceFile {
         this._writableData.isCheckingNeeded = true;
         this._writableData.noCircularDependencyConfirmed = false;
 
-        // If the file contains a wildcard import or __all__ symbols,
-        // we need to rebind because a dependent import may have changed.
         if (this._writableData.parserOutput) {
+            const { parseTree, containsWildcardImport } = this._writableData.parserOutput;
+
+            // Hover and other language service requests can leave diagnostics in
+            // the sink before the checker runs. They belong to the old analysis.
+            if (!this._writableData.isBindingInProgress && !this._writableData.isCheckingInProgress) {
+                AnalyzerNodeInfo.getFileInfoIfAvailable(parseTree, nodeInfoReader)?.diagnosticSink.fetchAndClear();
+            }
+
+            // Rebind when a changed dependency can affect wildcard imports or __all__.
             if (
-                this._writableData.parserOutput.containsWildcardImport ||
-                AnalyzerNodeInfo.getDunderAllInfo(this._writableData.parserOutput.parseTree, nodeInfoReader) !==
-                    undefined ||
+                containsWildcardImport ||
+                AnalyzerNodeInfo.getDunderAllInfo(parseTree, nodeInfoReader) !== undefined ||
                 forceRebinding
             ) {
                 // We don't need to rebuild index data since wildcard
