@@ -1512,15 +1512,16 @@ export function getCodeFlowEngine(
     ): Reachability {
         const visitedFlowNodeSet = new Set<number>();
         const closedFinallyGateSet = new Set<number>();
+        let isResultIncomplete = false;
 
         if (enablePrintControlFlowGraph) {
             printControlFlowGraph(flowNode, /* reference */ undefined, 'getFlowNodeReachability');
         }
 
         function cacheReachabilityResult(targetFlowNode: FlowNode, reachability: Reachability): Reachability {
-            // If there is a finally gate set or ignoreNoReturn is set, we will not cache
-            // the results because this can affect the reachability.
-            if (ignoreNoReturn || closedFinallyGateSet.size > 0) {
+            // If there is a finally gate set, ignoreNoReturn is set, or the traversal
+            // hit an incomplete/recursion fallback, do not cache the result.
+            if (ignoreNoReturn || closedFinallyGateSet.size > 0 || isResultIncomplete) {
                 return reachability;
             }
 
@@ -1543,6 +1544,7 @@ export function getCodeFlowEngine(
             // Cut off the recursion at some point to prevent a stack overflow.
             const maxFlowNodeReachableRecursionCount = 64;
             if (recursionCount > maxFlowNodeReachableRecursionCount) {
+                isResultIncomplete = true;
                 return Reachability.Reachable;
             }
             recursionCount++;
@@ -1550,6 +1552,14 @@ export function getCodeFlowEngine(
             let curFlowNode = flowNode;
 
             while (true) {
+                if (curFlowNode.flags & FlowFlags.UnreachableStructural) {
+                    return Reachability.UnreachableStructural;
+                }
+
+                if (curFlowNode.flags & FlowFlags.UnreachableStaticCondition) {
+                    return Reachability.UnreachableStaticCondition;
+                }
+
                 if (curFlowNode === sourceFlowNode) {
                     return Reachability.Reachable;
                 }
@@ -1580,14 +1590,6 @@ export function getCodeFlowEngine(
                 // Note that we've been here before.
                 visitedFlowNodeSet.add(curFlowNode.id);
 
-                if (curFlowNode.flags & FlowFlags.UnreachableStructural) {
-                    return Reachability.UnreachableStructural;
-                }
-
-                if (curFlowNode.flags & FlowFlags.UnreachableStaticCondition) {
-                    return Reachability.UnreachableStaticCondition;
-                }
-
                 if (
                     curFlowNode.flags &
                     (FlowFlags.VariableAnnotation |
@@ -1615,6 +1617,10 @@ export function getCodeFlowEngine(
                             evaluator.evaluateTypesForMatchStatement(patternFlowNode.statement);
                         }
                     });
+
+                    if (typeResult?.isIncomplete) {
+                        isResultIncomplete = true;
+                    }
 
                     if (typeResult && isNever(typeResult.type)) {
                         return Reachability.UnreachableByAnalysis;
@@ -1658,6 +1664,9 @@ export function getCodeFlowEngine(
 
                             if (typeNarrowingCallback) {
                                 const refTypeInfo = evaluator.getTypeOfExpression(conditionalFlowNode.reference!);
+                                if (refTypeInfo.isIncomplete) {
+                                    isResultIncomplete = true;
+                                }
 
                                 const narrowedTypeResult = applyTypeNarrowingCallback(
                                     typeNarrowingCallback,
