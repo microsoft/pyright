@@ -15,7 +15,7 @@ import {
 } from '../analyzer/analyzerNodeInfo';
 import { FlowFlags, FlowNode } from '../analyzer/codeFlowTypes';
 import { DiagnosticSink } from '../common/diagnosticSink';
-import { ModuleNode } from '../parser/parseNodes';
+import { ClassNode, ModuleNode, ParseNodeType } from '../parser/parseNodes';
 import * as TestUtils from './testUtils';
 
 test('store keeps node information independent across parse trees', () => {
@@ -173,6 +173,23 @@ test('flowNode fast path stores FlowNode directly, promotes on getOrCreate, and 
 
     context.discardOverlay();
     assert.equal(getFlowNode(root, context), thirdFlow);
+});
+
+test('dangling decorator dummy class nodes have distinct ids and do not collide in store', () => {
+    const root = parseModule('@deco\n');
+    const dummyClass = root.d.statements.find((stmt): stmt is ClassNode => stmt.nodeType === ParseNodeType.Class);
+    assert(dummyClass);
+    assert.notEqual(dummyClass.d.name.id, dummyClass.d.suite.id);
+
+    const store = new AnalyzerNodeInfoStore();
+    const nameFlow: FlowNode = { flags: FlowFlags.Assignment, id: 10 };
+    const suiteFlow: FlowNode = { flags: FlowFlags.Start, id: 11 };
+
+    setFlowNode(dummyClass.d.name, nameFlow, store);
+    setFlowNode(dummyClass.d.suite, suiteFlow, store);
+
+    assert.equal(getFlowNode(dummyClass.d.name, store), nameFlow);
+    assert.equal(getFlowNode(dummyClass.d.suite, store), suiteFlow);
 });
 
 function parseModule(code: string): ModuleNode {
