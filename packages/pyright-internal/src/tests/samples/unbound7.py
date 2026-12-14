@@ -157,49 +157,85 @@ import sys
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    import json as codec
+    import datetime as config_dependency
 
 
-def example_with_read_after_unreachable_import():
+def example_with_not_type_checking_import():
     if not TYPE_CHECKING:
-        codec = __import__("json")
-    reveal_type(codec, expected_text='Module("json")')
+        import datetime as config_dependency
+    return config_dependency.datetime(2020, 1, 1)
 
 
-branch_var = "global"
+def example_with_version_check():
+    if sys.version_info < (3, 0):
+        variable = "local"
+    return variable
 
 
-def example_with_read_before_unreachable_branch():
+def example_with_literal_condition():
+    if False:
+        variable = "local"
+    return variable
+
+
+def example_with_literal_and_type_checking():
+    if False and TYPE_CHECKING:
+        variable = "local"
+    return variable
+
+
+global_in_runtime_branch = 1
+
+
+def example_with_global_in_runtime_branch():
+    # The global directive applies to the whole function even though the
+    # branch is skipped during analysis.
+    if not TYPE_CHECKING:
+        global global_in_runtime_branch
+    reveal_type(global_in_runtime_branch, expected_text="int")
+    global_in_runtime_branch = 2
+
+
+def example_with_nonlocal_in_runtime_branch():
+    outer_value = 1
+
+    def inner():
+        if not TYPE_CHECKING:
+            nonlocal outer_value
+        reveal_type(outer_value, expected_text="int")
+        outer_value = 2
+
+    return inner
+
+
+runtime_only_value = "outer"
+
+
+def example_with_read_before_runtime_only_assignment():
     # This should generate an error.
-    result = branch_var
+    result = runtime_only_value
     if not TYPE_CHECKING:
-        branch_var = "local"
+        runtime_only_value = "local"
     return result
 
 
 def example_with_read_in_reachable_else():
     if not TYPE_CHECKING:
-        branch_var = "local"
+        runtime_only_value = "local"
     else:
         # This should generate an error.
-        return branch_var
-
-
-def example_with_read_after_unreachable_version_check():
-    if sys.version_info < (3, 0):
-        branch_var = "local"
-    reveal_type(branch_var, expected_text="str")
+        return runtime_only_value
 
 
 def example_with_read_after_unreachable_elif(flag: bool):
     if flag:
         pass
     elif sys.version_info < (3, 0):
-        branch_var = "local"
-    reveal_type(branch_var, expected_text="str")
+        variable = "local"
+    reveal_type(variable, expected_text="str")
 
 
 def example_with_read_after_unreachable_while():
     while False:
-        branch_var = "local"
-    reveal_type(branch_var, expected_text="str")
+        variable = "local"
+    reveal_type(variable, expected_text="str")

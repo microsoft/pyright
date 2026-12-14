@@ -644,6 +644,14 @@ function assignUnconstrainedTypeVar(
     const isInvariant = (flags & AssignTypeFlags.Invariant) !== 0;
     const isContravariant = (flags & AssignTypeFlags.Contravariant) !== 0 && !isInvariant;
 
+    // The nested bound-consistency checks below pass no constraint tracker,
+    // but when one is present they are part of a solve rather than a
+    // standalone assignability test, so a cyclic lower bound must still be
+    // rejected by the occurs check.
+    const nestedFlags = constraints
+        ? AssignTypeFlags.RejectCyclicLowerBound
+        : flags & AssignTypeFlags.RejectCyclicLowerBound;
+
     // Handle the unconstrained (but possibly bound) case.
     const curEntry = constraints?.getMainConstraintSet().getTypeVar(destType);
 
@@ -758,7 +766,7 @@ function assignUnconstrainedTypeVar(
                     curLowerBound,
                     /* diag */ undefined,
                     /* constraints */ undefined,
-                    AssignTypeFlags.Default,
+                    nestedFlags,
                     recursionCount
                 )
             ) {
@@ -930,7 +938,7 @@ function assignUnconstrainedTypeVar(
                     newLowerBound,
                     diag?.createAddendum(),
                     /* constraints */ undefined,
-                    AssignTypeFlags.Default,
+                    nestedFlags,
                     recursionCount
                 )
             ) {
@@ -954,7 +962,7 @@ function assignUnconstrainedTypeVar(
                         newLowerBound,
                         diag?.createAddendum(),
                         /* constraints */ undefined,
-                        flags & AssignTypeFlags.RejectCyclicLowerBound,
+                        nestedFlags,
                         recursionCount
                     )
                 ) {

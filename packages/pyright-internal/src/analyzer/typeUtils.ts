@@ -1250,23 +1250,6 @@ export function isLiteralTypeOrUnion(type: Type, allowNone = false): boolean {
     return false;
 }
 
-// Determines whether two defaulted parameters overlap only when the
-// argument is omitted and the dest parameter's default decides the result.
-// This requires literal and None types throughout, a dest default that is
-// a member of the dest type, and dest and source types with no shared member.
-export function isOverlapOnlyByOmission(destType: Type, destDefaultType: Type, srcType: Type): boolean {
-    if (![destType, destDefaultType, srcType].every((type) => isLiteralTypeOrUnion(type, /* allowNone */ true))) {
-        return false;
-    }
-
-    const isMemberOf = (subtype: Type, type: Type) => !!findSubtype(type, (member) => isTypeSame(subtype, member));
-
-    return (
-        !findSubtype(destDefaultType, (subtype) => !isMemberOf(subtype, destType)) &&
-        !findSubtype(destType, (subtype) => isMemberOf(subtype, srcType))
-    );
-}
-
 export function isLiteralLikeType(type: ClassType): boolean {
     if (type.priv.literalValue !== undefined) {
         return true;
@@ -4108,16 +4091,8 @@ export class TypeVarTransformer {
             let functionType = sourceType;
 
             const declaredReturnType = FunctionType.getEffectiveReturnType(functionType);
-            const specializedReturnType = declaredReturnType
-                ? this.apply(declaredReturnType, recursionCount)
-                : undefined;
+            let specializedReturnType = declaredReturnType ? this.apply(declaredReturnType, recursionCount) : undefined;
             let typesRequiredSpecialization = declaredReturnType !== specializedReturnType;
-
-            const specializedParams: SpecializedFunctionTypes = {
-                parameterTypes: [],
-                parameterDefaultTypes: undefined,
-                returnType: specializedReturnType,
-            };
 
             const paramSpec = FunctionType.getParamSpecFromArgsKwargs(functionType);
 
@@ -4139,23 +4114,34 @@ export class TypeVarTransformer {
 
             let variadicParamIndex: number | undefined;
             let variadicTypesToUnpack: TupleTypeArg[] | undefined;
-            const specializedDefaultArgs: (Type | undefined)[] = [];
+            let specializedParamTypes: Type[] | undefined;
+            let specializedDefaultArgs: (Type | undefined)[] | undefined;
+            let hasDefaultArgs = false;
 
             for (let i = 0; i < functionType.shared.parameters.length; i++) {
                 const paramType = FunctionType.getParamType(functionType, i);
                 const specializedType = this.apply(paramType, recursionCount);
-                specializedParams.parameterTypes.push(specializedType);
+                if (paramType !== specializedType) {
+                    specializedParamTypes ??= functionType.shared.parameters.map((_, index) =>
+                        FunctionType.getParamType(functionType, index)
+                    );
+                    specializedParamTypes[i] = specializedType;
+                    typesRequiredSpecialization = true;
+                }
 
                 // Do we need to specialize the default argument type for this parameter?
-                let defaultArgType = FunctionType.getParamDefaultType(functionType, i);
+                const defaultArgType = FunctionType.getParamDefaultType(functionType, i);
                 if (defaultArgType) {
+                    hasDefaultArgs = true;
                     const specializedArgType = this.apply(defaultArgType, recursionCount);
                     if (specializedArgType !== defaultArgType) {
-                        defaultArgType = specializedArgType;
+                        specializedDefaultArgs ??= functionType.shared.parameters.map((_, index) =>
+                            FunctionType.getParamDefaultType(functionType, index)
+                        );
+                        specializedDefaultArgs[i] = specializedArgType;
                         typesRequiredSpecialization = true;
                     }
                 }
-                specializedDefaultArgs.push(defaultArgType);
 
                 if (
                     variadicParamIndex === undefined &&
@@ -4172,10 +4158,6 @@ export class TypeVarTransformer {
                         variadicTypesToUnpack = specializedType.priv.tupleTypeArgs;
                     }
                 }
-
-                if (paramType !== specializedType) {
-                    typesRequiredSpecialization = true;
-                }
             }
 
             let specializedInferredReturnType: Type | undefined;
@@ -4185,7 +4167,7 @@ export class TypeVarTransformer {
                     recursionCount
                 );
                 if (specializedInferredReturnType !== functionType.shared.inferredReturnType?.type) {
-                    specializedParams.returnType = specializedInferredReturnType;
+                    specializedReturnType = specializedInferredReturnType;
                     typesRequiredSpecialization = true;
                 }
             }
@@ -4211,9 +4193,18 @@ export class TypeVarTransformer {
                 return functionType;
             }
 
-            if (specializedDefaultArgs.some((t) => t !== undefined)) {
-                specializedParams.parameterDefaultTypes = specializedDefaultArgs;
-            }
+            const specializedParams: SpecializedFunctionTypes = {
+                parameterTypes:
+                    specializedParamTypes ??
+                    functionType.shared.parameters.map((_, index) => FunctionType.getParamType(functionType, index)),
+                parameterDefaultTypes: hasDefaultArgs
+                    ? specializedDefaultArgs ??
+                      functionType.shared.parameters.map((_, index) =>
+                          FunctionType.getParamDefaultType(functionType, index)
+                      )
+                    : undefined,
+                returnType: specializedReturnType,
+            };
 
             // If there was no unpacked variadic type variable, we're done.
             if (!variadicTypesToUnpack) {
