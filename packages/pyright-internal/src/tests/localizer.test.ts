@@ -58,6 +58,22 @@ test('Parameterized strings convert each parameter to a string once', () => {
     assert.strictEqual(calls, 1);
 });
 
+test('Parameterized strings do not recursively substitute placeholders inside parameter values', () => {
+    const message = new ParameterizedString<{ sourceType: string; destType: string }>('{sourceType} to {destType}');
+
+    assert.strictEqual(
+        message.format({ sourceType: 'Literal["{destType}"]', destType: 'int' }),
+        'Literal["{destType}"] to int'
+    );
+});
+
+test('Parameterized strings ignore own non-enumerable properties', () => {
+    const params = Object.defineProperty({}, 'hidden', { value: 'secret', enumerable: false }) as { hidden?: string };
+    const message = new ParameterizedString<{ hidden?: string }>('value={hidden}');
+
+    assert.strictEqual(message.format(params), 'value={hidden}');
+});
+
 test('Raw strings present', () => {
     // Allocate a map so we can detect duplicate strings. This is
     // an indication that the string key (e.g. 'DiagnosticAddendum.useDictInstead')

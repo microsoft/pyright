@@ -33,7 +33,7 @@ export class ParameterizedString<T extends {}> {
     format(params: T): string {
         let converted: Record<string, string> | undefined;
         return this._formatString.replace(formatPlaceholderRegex, (match, key: string) => {
-            if (!Object.prototype.hasOwnProperty.call(params, key)) {
+            if (!Object.prototype.propertyIsEnumerable.call(params, key)) {
                 return match;
             }
             const raw = (params as any)[key];
