@@ -9,7 +9,14 @@
 
 import * as assert from 'assert';
 
-import { LocMessage, Localizer, ParameterizedString, setGetRawString } from '../localization/localize';
+import {
+    LocMessage,
+    Localizer,
+    ParameterizedString,
+    setForceEnglishDiagnostics,
+    setGetRawString,
+    setLocaleOverride,
+} from '../localization/localize';
 
 const namespaces = [Localizer.Diagnostic, Localizer.DiagnosticAddendum, Localizer.CodeAction];
 
@@ -49,6 +56,22 @@ test('Parameterized strings convert each parameter to a string once', () => {
 
     assert.strictEqual(message.format({ value }), '1, 1');
     assert.strictEqual(calls, 1);
+});
+
+test('Parameterized strings do not recursively substitute placeholders inside parameter values', () => {
+    const message = new ParameterizedString<{ sourceType: string; destType: string }>('{sourceType} to {destType}');
+
+    assert.strictEqual(
+        message.format({ sourceType: 'Literal["{destType}"]', destType: 'int' }),
+        'Literal["{destType}"] to int'
+    );
+});
+
+test('Parameterized strings ignore own non-enumerable properties', () => {
+    const params = Object.defineProperty({}, 'hidden', { value: 'secret', enumerable: false }) as { hidden?: string };
+    const message = new ParameterizedString<{ hidden?: string }>('value={hidden}');
+
+    assert.strictEqual(message.format(params), 'value={hidden}');
 });
 
 test('Raw strings present', () => {
@@ -103,5 +126,23 @@ test('Override a specific string', () => {
         assert.equal(nonMovedValue, 'Method "foo" cannot be called because it is abstract and unimplemented');
     } finally {
         setGetRawString(originalRawString);
+    }
+});
+
+test('Raw string cache invalidates on locale and forceEnglishDiagnostics changes', () => {
+    const enStr = Localizer.Diagnostic.abstractMethodInvocation().getFormatString();
+    try {
+        setLocaleOverride('de');
+        const deStr = Localizer.Diagnostic.abstractMethodInvocation().getFormatString();
+        assert.notStrictEqual(deStr, enStr);
+
+        setForceEnglishDiagnostics(true);
+        assert.strictEqual(Localizer.Diagnostic.abstractMethodInvocation().getFormatString(), enStr);
+
+        setForceEnglishDiagnostics(false);
+        assert.strictEqual(Localizer.Diagnostic.abstractMethodInvocation().getFormatString(), deStr);
+    } finally {
+        setForceEnglishDiagnostics(false);
+        setLocaleOverride('en-us');
     }
 });

@@ -668,6 +668,10 @@ export function createTypeEvaluator(
     // Runtime-only consumers must use readTypeCacheEntry so this precedence is not
     // accidentally applied where an ordinary runtime type is required.
     function readContextualTypeCacheEntryForNode(node: ParseNode) {
+        if (typeFormTypeCache.size === 0 && !returnTypeInferenceTypeFormTypeCache?.size) {
+            return readTypeCacheEntry(node);
+        }
+
         const expectedType = expectedTypeCache.get(node.id)?.type;
         if (expectedType && expectedTypeWantsTypeForm(expectedType)) {
             return (
