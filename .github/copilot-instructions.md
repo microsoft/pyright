@@ -134,7 +134,7 @@ Tests live in `packages/pyright-internal/src/tests/`. There are two main pattern
 
 ### Test Policy
 
-Tests are the specification for Pyright behavior. Never modify tests just to make CI pass. Any change that makes types less precise (e.g., `T → Unknown`, `list[int] → list[Any]`, `Literal["x"] → str`) is a regression by default and requires explicit justification. See `.github/agents/pyright-test-policy.md` for details.
+Existing tests are the default regression baseline for Pyright behavior. Never modify tests just to make CI pass. Any change that makes types less precise (e.g., `T → Unknown`, `list[int] → list[Any]`, `Literal["x"] → str`) is a regression by default and requires explicit justification. However, when an issue explicitly disputes behavior pinned by an existing test—especially one introduced in a commit with an agent/AI `Co-authored-by:` trailer—check its provenance (`git log`) and evaluate it against the typing specification, runtime semantics, and pre-regression history instead of treating the test as an immutable spec. See `.github/agents/pyright-test-policy.md` for details.
 
 For repairs to shared inference or narrowing logic, apply the
 [bounded repair-completion checkpoint](skills/pyright-pr-typespec-review/references/probe-design.md#repair-completion-checkpoint)

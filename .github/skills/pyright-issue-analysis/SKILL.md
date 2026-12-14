@@ -88,7 +88,9 @@ Classify as:
 -   **Enhancement:** desirable behavior not currently required or supported.
 -   **Inconclusive / needs information:** evidence does not distinguish the plausible explanations.
 
-State confidence and remaining uncertainty. For correct behavior, draft an explanation and workaround if available.
+State confidence and remaining uncertainty. When an existing test conflicts with the report, check its provenance
+(`git log` / `git blame`) before treating it as settled `As-designed` behavior. For correct behavior, draft an
+explanation and workaround if available.
 Suggest a diagnostic/documentation improvement only when it addresses a demonstrated usability problem.
 Do not force a code change. For external stub problems, identify the responsible definitions and appropriate
 upstream follow-up instead of masking them in the evaluator.
@@ -120,6 +122,10 @@ Make the smallest complete change that preserves intended behavior and type prec
 Prefer explicit, semantically justified guards over broad generalized logic.
 Avoid unrelated refactors, blanket suppressions, broad catches, unsafe casts, and success-shaped fallbacks.
 Preserve existing worktree edits and do not modify tests merely to accommodate an incorrect implementation.
+When an existing test conflicts with the behavior requested by an issue, inspect its commit provenance (`git log` /
+`git blame`). Tests added in commits with an agent/AI `Co-authored-by:` trailer—or tests pinning a prior fix's
+incidental output—do not automatically override the typing specification, CPython semantics, or pre-regression
+behavior; evaluate the tradeoff independently and surface contested test changes for human review.
 
 ## 8. Add regression coverage
 
