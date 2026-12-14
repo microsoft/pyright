@@ -2537,10 +2537,28 @@ export namespace FunctionType {
     }
 
     export function addParam(type: FunctionType, param: FunctionParam) {
-        type.shared.parameters.push(param);
+        const params = type.shared.parameters;
+        if (params.length === 0) {
+            type.shared.parameters = [param];
+        } else if (params.length === 1) {
+            type.shared.parameters = [params[0], param];
+        } else if (params.length === 2) {
+            type.shared.parameters = [params[0], params[1], param];
+        } else {
+            params.push(param);
+        }
 
         if (type.priv.specializedTypes) {
-            type.priv.specializedTypes.parameterTypes.push(param._type);
+            const paramTypes = type.priv.specializedTypes.parameterTypes;
+            if (paramTypes.length === 0) {
+                type.priv.specializedTypes.parameterTypes = [param._type];
+            } else if (paramTypes.length === 1) {
+                type.priv.specializedTypes.parameterTypes = [paramTypes[0], param._type];
+            } else if (paramTypes.length === 2) {
+                type.priv.specializedTypes.parameterTypes = [paramTypes[0], paramTypes[1], param._type];
+            } else {
+                paramTypes.push(param._type);
+            }
         }
     }
 
@@ -2897,7 +2915,16 @@ export namespace UnionType {
         }
 
         unionType.flags &= newType.flags;
-        unionType.priv.subtypes.push(newType);
+        const subtypes = unionType.priv.subtypes;
+        if (subtypes.length === 0) {
+            unionType.priv.subtypes = [newType];
+        } else if (subtypes.length === 1) {
+            unionType.priv.subtypes = [subtypes[0], newType];
+        } else if (subtypes.length === 2) {
+            unionType.priv.subtypes = [subtypes[0], subtypes[1], newType];
+        } else {
+            subtypes.push(newType);
+        }
 
         if (isTypeVar(newType) && newType.shared.recursiveAlias?.name) {
             // Note that at least one recursive type alias was included in
