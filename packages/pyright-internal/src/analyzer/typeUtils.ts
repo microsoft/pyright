@@ -3913,7 +3913,13 @@ export class TypeVarTransformer {
 
             for (let i = 0; i < overloads.length; i++) {
                 const entry = overloads[i];
-                const replacementType = this.canSkipTransform(entry)
+                const canSkipEntry =
+                    this.canSkipTransform(entry) &&
+                    (!entry.priv.boundToType || this.canSkipTransform(entry.priv.boundToType)) &&
+                    (!entry.priv.strippedFirstParamType ||
+                        isAnyOrUnknown(entry.priv.strippedFirstParamType) ||
+                        this.canSkipTransform(entry.priv.strippedFirstParamType));
+                const replacementType = canSkipEntry
                     ? entry
                     : this.transformTypeVarsInFunctionType(entry, recursionCount);
 
