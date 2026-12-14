@@ -1128,7 +1128,7 @@ test('Protocol56', () => {
 test('Protocol57', () => {
     const analysisResults = TestUtils.typeAnalyzeSampleFiles(['protocol57.py']);
 
-    TestUtils.validateResults(analysisResults, 4);
+    TestUtils.validateResults(analysisResults, 5);
     assert.strictEqual(
         analysisResults[0].errors.some((error) => error.message.includes('convert_from')),
         false

@@ -654,22 +654,29 @@ function setProtocolCompatibility(
                 ClassType.isSameGenericClass(entry.destType, destType)
         )
     ) {
-        // Replace all type arguments with Any so universal incompatibility is
-        // only cached when no specialization of srcType or destType can match.
-        const anyDestType =
+        // Replace all type arguments with Any and strip TypeVar conditions (such
+        // as Self@C on `self`) so universal incompatibility is only cached when no
+        // specialization or unconditioned instance can match.
+        let anyDestType =
             destType.shared.typeParams.length > 0
                 ? ClassType.specialize(
                       destType,
                       destType.shared.typeParams.map(() => AnyType.create())
                   )
                 : destType;
-        const anySrcType =
+        if (anyDestType.props?.condition) {
+            anyDestType = TypeBase.cloneForCondition(anyDestType, /* condition */ undefined);
+        }
+        let anySrcType =
             srcType.shared.typeParams.length > 0
                 ? ClassType.specialize(
                       srcType,
                       srcType.shared.typeParams.map(() => AnyType.create())
                   )
                 : srcType;
+        if (anySrcType.props?.condition) {
+            anySrcType = TypeBase.cloneForCondition(anySrcType, /* condition */ undefined);
+        }
         const checkState: ProtocolCompatibilityCheckState = {
             isOverloadedTypeBindingFailure: false,
             isFastRejection: false,
@@ -957,6 +964,9 @@ function assignToProtocolInternal(
                     // If this is a function, infer its return type prior to specializing it.
                     if (isFunction(symbolType)) {
                         evaluator.inferReturnTypeIfNecessary(symbolType);
+                        if (checkState && symbolType.shared.inferredReturnType?.isIncomplete) {
+                            checkState.hasIncompleteMember = true;
+                        }
                     }
 
                     srcMemberType = partiallySpecializeType(

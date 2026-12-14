@@ -82,3 +82,45 @@ class PolyElement(Generic[_Er]):
 def check_ring_element(d: Domain[PolyElement[_Er]], e: PolyElement[_Er]) -> PolyElement[_Er]:
     return d.convert_from(e, d)
 
+
+# Self-conditioned `self` checked against a Self-using protocol must not poison
+# the universal negative compatibility cache for concrete or generic instances.
+class SelfProto(Protocol):
+    def clone(self) -> Self: ...
+
+
+def takes_union_self(x: SelfProto | ConcreteClone) -> None: ...
+def takes_self_proto(x: SelfProto) -> SelfProto:
+    return x.clone()
+
+
+class ConcreteClone:
+    def clone(self) -> ConcreteClone:
+        return ConcreteClone()
+
+    def ok_inside(self) -> None:
+        takes_union_self(self)
+
+
+class GenericClone(Generic[_V]):
+    def clone(self) -> GenericClone[_V]:
+        return GenericClone()
+
+    def ok_inside(self) -> None:
+        takes_union_generic(self)
+
+
+def takes_union_generic(x: SelfProto | GenericClone[object]) -> None: ...
+
+
+class BadClone:
+    def clone(self) -> int:
+        return 1
+
+
+takes_self_proto(ConcreteClone())
+takes_self_proto(GenericClone[int]())
+# This should generate an error.
+takes_self_proto(BadClone())
+
+
