@@ -88,7 +88,9 @@ Classify as:
 -   **Enhancement:** desirable behavior not currently required or supported.
 -   **Inconclusive / needs information:** evidence does not distinguish the plausible explanations.
 
-State confidence and remaining uncertainty. For correct behavior, draft an explanation and workaround if available.
+State confidence and remaining uncertainty. When an existing test conflicts with the report, check its provenance
+(`git log` / `git blame`) before treating it as settled `As-designed` behavior. For correct behavior, draft an
+explanation and workaround if available.
 Suggest a diagnostic/documentation improvement only when it addresses a demonstrated usability problem.
 Do not force a code change. For external stub problems, identify the responsible definitions and appropriate
 upstream follow-up instead of masking them in the evaluator.
