@@ -9902,7 +9902,8 @@ export function createTypeEvaluator(
 
         if (!reportedArgError) {
             let unpackedDictKeyNames: string[] | undefined;
-            let unpackedDictArgType: Type | undefined;
+            // Preserve the source expression for deferred checks of named parameters.
+            let unpackedDictArg: { valueType: Type; errorNode: ExpressionNode } | undefined;
             let foundTypeVarUnpackedDictArg = false;
 
             // Now consume any keyword arguments.
@@ -9914,13 +9915,14 @@ export function createTypeEvaluator(
                         makeInferenceContext(paramDetails.unpackedKwargsTypedDictType)
                     );
                     const argType = argTypeResult.type;
+                    const unpackedDictErrorNode = argList[argIndex].valueExpression ?? errorNode;
 
                     if (argTypeResult.isIncomplete) {
                         isTypeIncomplete = true;
                     }
 
                     if (isAnyOrUnknown(argType)) {
-                        unpackedDictArgType = argType;
+                        unpackedDictArg = { valueType: argType, errorNode: unpackedDictErrorNode };
                     } else if (isClassInstance(argType) && ClassType.isTypedDictClass(argType)) {
                         // Handle the special case where it is a TypedDict and we know which
                         // keys are present.
@@ -10012,7 +10014,7 @@ export function createTypeEvaluator(
                             reportedArgError = true;
                         }
                     } else if (paramSpec && isParamSpecKwargs(paramSpec, argType)) {
-                        unpackedDictArgType = AnyType.create();
+                        unpackedDictArg = { valueType: AnyType.create(), errorNode: unpackedDictErrorNode };
 
                         if (!paramSpecArgList) {
                             validateArgTypeParams.push({
@@ -10068,22 +10070,25 @@ export function createTypeEvaluator(
                                         }
                                     });
 
-                                    unpackedDictArgType = typeArgs[1];
+                                    unpackedDictArg = { valueType: typeArgs[1], errorNode: unpackedDictErrorNode };
                                 } else {
                                     isValidMappingType = true;
-                                    unpackedDictArgType = UnknownType.create();
+                                    unpackedDictArg = {
+                                        valueType: UnknownType.create(),
+                                        errorNode: unpackedDictErrorNode,
+                                    };
                                 }
                             }
 
                             unpackedArgOfUnknownLength = true;
 
-                            if (paramDetails.kwargsIndex !== undefined && unpackedDictArgType) {
+                            if (paramDetails.kwargsIndex !== undefined && unpackedDictArg) {
                                 const paramType = paramDetails.params[paramDetails.kwargsIndex].type;
                                 validateArgTypeParams.push({
                                     paramCategory: ParamCategory.Simple,
                                     paramType,
                                     requiresTypeVarMatching: requiresSpecialization(paramType),
-                                    argType: unpackedDictArgType,
+                                    argType: unpackedDictArg.valueType,
                                     argument: argList[argIndex],
                                     errorNode: argList[argIndex].valueExpression || errorNode,
                                     paramName: paramDetails.params[paramDetails.kwargsIndex].param.name,
@@ -10244,7 +10249,7 @@ export function createTypeEvaluator(
             // matched to these parameters, but record the names of the parameters it may
             // supply so call-site return type inference doesn't assume their defaults.
             if (
-                (unpackedDictArgType || foundTypeVarUnpackedDictArg) &&
+                (unpackedDictArg || foundTypeVarUnpackedDictArg) &&
                 (!foundUnpackedListArg || paramDetails.argsIndex !== undefined)
             ) {
                 // Don't consider any position-only parameters, since they cannot be matched to
@@ -10258,7 +10263,7 @@ export function createTypeEvaluator(
                         param.name &&
                         paramTracker.lookupDetails(paramInfo).argsReceived === 0
                     ) {
-                        if (!unpackedDictArgType) {
+                        if (!unpackedDictArg) {
                             typeVarUnpackedDictParamNames ??= [];
                             typeVarUnpackedDictParamNames.push(param.name);
                             return;
@@ -10273,11 +10278,9 @@ export function createTypeEvaluator(
                                 requiresTypeVarMatching: requiresSpecialization(paramType),
                                 argument: {
                                     argCategory: ArgCategory.Simple,
-                                    typeResult: { type: unpackedDictArgType! },
+                                    typeResult: { type: unpackedDictArg.valueType },
                                 },
-                                errorNode:
-                                    argList.find((arg) => arg.argCategory === ArgCategory.UnpackedDictionary)
-                                        ?.valueExpression ?? errorNode,
+                                errorNode: unpackedDictArg.errorNode,
                                 paramName: param.name,
                                 isParamNameSynthesized: FunctionParam.isNameSynthesized(param),
                                 unpackedDictSource: 'mapping',
@@ -10293,7 +10296,7 @@ export function createTypeEvaluator(
             // but have not yet received them. If we received a dictionary argument
             // (i.e. an arg starting with a "**"), we will assume that all parameters
             // are matched.
-            if (!unpackedDictArgType && !FunctionType.isDefaultParamCheckDisabled(overload)) {
+            if (!unpackedDictArg && !FunctionType.isDefaultParamCheckDisabled(overload)) {
                 const unassignedParams = paramTracker.getUnassignedParams();
 
                 if (unassignedParams.length > 0) {
