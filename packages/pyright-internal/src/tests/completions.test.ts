@@ -950,6 +950,75 @@ test('completion list is complete when auto-import is disabled', () => {
     assert.strictEqual(result.isIncomplete, false);
 });
 
+test('completion list is incomplete for empty top-level imports and subscript literals', () => {
+    const code = `
+// @filename: test.py
+//// from typing import Literal, TypedDict
+////
+//// import /*importEmpty*/
+//// import o/*importPrefix*/
+//// import os./*importSubmodule*/
+//// from /*fromEmpty*/
+//// from ./*fromRelative*/
+////
+//// class Data(TypedDict):
+////     foo: int
+////
+//// def f(d: Data, key: Literal["foo"]):
+////     _ = d[/*subscriptEmpty*/]
+////     _ = d[k/*subscriptPrefix*/]
+    `;
+
+    const state = parseAndGetTestState(code).state;
+    state.openFiles(state.testData.files.map((f) => f.fileName));
+    while (state.workspace.service.test_program.analyze());
+
+    const getCompletions = (markerName: string) => {
+        const marker = state.getMarkerByName(markerName);
+        const uri = Uri.file(marker.fileName, state.serviceProvider);
+        const position = state.convertOffsetToPosition(marker.fileName, marker.position);
+        const options: CompletionOptions = {
+            format: 'markdown',
+            snippet: false,
+            lazyEdit: false,
+        };
+
+        return new CompletionProvider(state.program, uri, position, options, CancellationToken.None).getCompletions();
+    };
+
+    const importEmpty = getCompletions('importEmpty');
+    assert(importEmpty);
+    assert.strictEqual(importEmpty.isIncomplete, true);
+
+    const importPrefix = getCompletions('importPrefix');
+    assert(importPrefix);
+    assert.strictEqual(importPrefix.isIncomplete, false);
+    assert(importPrefix.items.some((item) => item.label === 'os'));
+
+    const importSubmodule = getCompletions('importSubmodule');
+    assert(importSubmodule);
+    assert.strictEqual(importSubmodule.isIncomplete, false);
+
+    const fromEmpty = getCompletions('fromEmpty');
+    assert(fromEmpty);
+    assert.strictEqual(fromEmpty.isIncomplete, true);
+
+    const fromRelative = getCompletions('fromRelative');
+    assert(fromRelative);
+    assert.strictEqual(fromRelative.isIncomplete, false);
+
+    const subscriptEmpty = getCompletions('subscriptEmpty');
+    assert(subscriptEmpty);
+    assert.strictEqual(subscriptEmpty.isIncomplete, true);
+    assert(subscriptEmpty.items.some((item) => item.label === '"foo"'));
+    assert(!subscriptEmpty.items.some((item) => item.label === 'key'));
+
+    const subscriptPrefix = getCompletions('subscriptPrefix');
+    assert(subscriptPrefix);
+    assert.strictEqual(subscriptPrefix.isIncomplete, false);
+    assert(subscriptPrefix.items.some((item) => item.label === 'key'));
+});
+
 test('auto import sort text', async () => {
     const code = `
 // @filename: test.py

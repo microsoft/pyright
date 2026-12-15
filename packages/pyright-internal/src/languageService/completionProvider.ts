@@ -1894,7 +1894,17 @@ export class CompletionProvider {
             case ErrorExpressionCategory.MissingIndexOrSlice: {
                 let completionResults = this._getLiteralCompletions(node, offset, priorWord, priorText, postText);
 
-                if (!completionResults) {
+                if (completionResults) {
+                    if (
+                        node.d.category === ErrorExpressionCategory.MissingIndexOrSlice &&
+                        !priorWord &&
+                        completionResults.size > 0
+                    ) {
+                        // Returning only literal key suggestions omits in-scope variable/expression
+                        // keys; mark incomplete so clients re-query once the user types a prefix.
+                        this._isIncomplete = true;
+                    }
+                } else {
                     if (
                         node.d.category === ErrorExpressionCategory.MissingIndexOrSlice &&
                         this.options.triggerCharacter === '[' &&
@@ -4013,6 +4023,12 @@ export class CompletionProvider {
     }
 
     private _getImportModuleCompletions(node: ModuleNameNode): CompletionMap {
+        // ImportResolver omits stdlib and third-party typeshed modules until a
+        // non-empty module prefix is present, so mark empty top-level imports incomplete.
+        if (node.d.leadingDots === 0 && node.d.nameParts.length === 0) {
+            this._isIncomplete = true;
+        }
+
         const completions = getModuleNameCompletionSuggestions(this.importResolver, this.fileUri, this.execEnv, node);
 
         const completionMap = new CompletionMap();

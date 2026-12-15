@@ -230,6 +230,63 @@ describe(`Basic language server tests`, () => {
         assert(prefixResult.items.some((item) => item.label === 'print'));
     });
 
+    test('Completion incompleteness preserves stdlib imports and subscript variable keys', async () => {
+        const code = `
+// @filename: test.py
+//// from typing import Literal, TypedDict
+//// import [|/*importEmpty*/|]
+//// import [|o/*importPrefix*/|]
+//// class Data(TypedDict):
+////     foo: int
+//// def f(d: Data, key: Literal["foo"]):
+////     _ = d[[|/*subscriptEmpty*/|]]
+////     _ = d[[|k/*subscriptPrefix*/|]]
+        `;
+        const info = await runLanguageServer(DEFAULT_WORKSPACE_ROOT, code, /* callInitialize */ true);
+
+        openFile(info, 'importEmpty');
+
+        const getCompletions = async (markerName: string, triggerKind: CompletionTriggerKind) => {
+            const marker = info.testData.markerPositions.get(markerName)!;
+            const text = info.testData.files.find((d) => d.fileName === marker.fileName)!.content;
+            const parseResult = getParseResults(text);
+            const result = await info.connection.sendRequest(
+                CompletionRequest.type,
+                {
+                    textDocument: { uri: marker.fileUri.toString() },
+                    position: convertOffsetToPosition(marker.position, parseResult.tokenizerOutput.lines),
+                    context: { triggerKind },
+                },
+                CancellationToken.None
+            );
+
+            assert(result);
+            assert(!isArray(result));
+            return result;
+        };
+
+        const importEmpty = await getCompletions('importEmpty', CompletionTriggerKind.Invoked);
+        assert.strictEqual(importEmpty.isIncomplete, true);
+
+        const importPrefix = await getCompletions(
+            'importPrefix',
+            CompletionTriggerKind.TriggerForIncompleteCompletions
+        );
+        assert.strictEqual(importPrefix.isIncomplete, false);
+        assert(importPrefix.items.some((item) => item.label === 'os'));
+
+        const subscriptEmpty = await getCompletions('subscriptEmpty', CompletionTriggerKind.Invoked);
+        assert.strictEqual(subscriptEmpty.isIncomplete, true);
+        assert(subscriptEmpty.items.some((item) => item.label === '"foo"'));
+
+        const subscriptPrefix = await getCompletions(
+            'subscriptPrefix',
+            CompletionTriggerKind.TriggerForIncompleteCompletions
+        );
+        assert.strictEqual(subscriptPrefix.isIncomplete, false);
+        assert(subscriptPrefix.items.some((item) => item.label === 'key'));
+    });
+
     test('Shutdown waits for capability unregistration responses', async () => {
         const info = await runLanguageServer(
             DEFAULT_WORKSPACE_ROOT,
