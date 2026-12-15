@@ -861,6 +861,164 @@ test('completion quote trigger - middle', async () => {
     assert.strictEqual(result?.items.length, 0);
 });
 
+test('completion incomplete only while auto-import candidates are deferred', () => {
+    const code = `
+// @filename: test.py
+//// import os
+//// /*empty*/
+//// pri/*module*/
+//// def func():
+////     private_value = 1
+////     pri/*function*/
+//// Pri/*autoImport*/
+
+// @filename: unused.py
+//// class PriorityAutoImport:
+////     pass
+    `;
+
+    const state = parseAndGetTestState(code).state;
+    state.openFiles(state.testData.files.map((f) => f.fileName));
+
+    while (state.workspace.service.test_program.analyze());
+
+    const getCompletions = (markerName: string) => {
+        const marker = state.getMarkerByName(markerName);
+        const uri = Uri.file(marker.fileName, state.serviceProvider);
+        const position = state.convertOffsetToPosition(marker.fileName, marker.position);
+        const options: CompletionOptions = {
+            format: 'markdown',
+            snippet: false,
+            lazyEdit: false,
+        };
+
+        return new CompletionProvider(state.program, uri, position, options, CancellationToken.None).getCompletions();
+    };
+
+    const emptyResult = getCompletions('empty');
+    assert(emptyResult);
+    assert.strictEqual(emptyResult.isIncomplete, true);
+    assert(emptyResult.items.some((item) => item.label === 'print'));
+    assert(!emptyResult.items.some((item) => item.label === 'PriorityAutoImport'));
+
+    for (const markerName of ['module', 'function']) {
+        const result = getCompletions(markerName);
+        assert(result);
+        assert.strictEqual(result.isIncomplete, false);
+        assert(result.items.some((item) => item.label === 'print'));
+    }
+
+    const functionResult = getCompletions('function')!;
+    assert(functionResult.items.some((item) => item.label === 'private_value'));
+
+    const autoImportResult = getCompletions('autoImport');
+    assert(autoImportResult);
+    assert.strictEqual(autoImportResult.isIncomplete, false);
+    assert(autoImportResult.items.some((item) => item.label === 'PriorityAutoImport'));
+});
+
+test('completion list is complete when auto-import is disabled', () => {
+    const code = `
+// @filename: pyrightconfig.json
+//// {
+////   "autoImportCompletions": false
+//// }
+
+// @filename: test.py
+//// /*marker*/
+    `;
+
+    const state = parseAndGetTestState(code).state;
+    const marker = state.getMarkerByName('marker');
+    const uri = Uri.file(marker.fileName, state.serviceProvider);
+    const position = state.convertOffsetToPosition(marker.fileName, marker.position);
+    const options: CompletionOptions = {
+        format: 'markdown',
+        snippet: false,
+        lazyEdit: false,
+    };
+
+    const result = new CompletionProvider(
+        state.program,
+        uri,
+        position,
+        options,
+        CancellationToken.None
+    ).getCompletions();
+
+    assert(result);
+    assert.strictEqual(result.isIncomplete, false);
+});
+
+test('completion list is incomplete for empty top-level imports and subscript literals', () => {
+    const code = `
+// @filename: test.py
+//// from typing import Literal, TypedDict
+////
+//// import /*importEmpty*/
+//// import o/*importPrefix*/
+//// import os./*importSubmodule*/
+//// from /*fromEmpty*/
+//// from ./*fromRelative*/
+////
+//// class Data(TypedDict):
+////     foo: int
+////
+//// def f(d: Data, key: Literal["foo"]):
+////     _ = d[/*subscriptEmpty*/]
+////     _ = d[k/*subscriptPrefix*/]
+    `;
+
+    const state = parseAndGetTestState(code).state;
+    state.openFiles(state.testData.files.map((f) => f.fileName));
+    while (state.workspace.service.test_program.analyze());
+
+    const getCompletions = (markerName: string) => {
+        const marker = state.getMarkerByName(markerName);
+        const uri = Uri.file(marker.fileName, state.serviceProvider);
+        const position = state.convertOffsetToPosition(marker.fileName, marker.position);
+        const options: CompletionOptions = {
+            format: 'markdown',
+            snippet: false,
+            lazyEdit: false,
+        };
+
+        return new CompletionProvider(state.program, uri, position, options, CancellationToken.None).getCompletions();
+    };
+
+    const importEmpty = getCompletions('importEmpty');
+    assert(importEmpty);
+    assert.strictEqual(importEmpty.isIncomplete, true);
+
+    const importPrefix = getCompletions('importPrefix');
+    assert(importPrefix);
+    assert.strictEqual(importPrefix.isIncomplete, false);
+    assert(importPrefix.items.some((item) => item.label === 'os'));
+
+    const importSubmodule = getCompletions('importSubmodule');
+    assert(importSubmodule);
+    assert.strictEqual(importSubmodule.isIncomplete, false);
+
+    const fromEmpty = getCompletions('fromEmpty');
+    assert(fromEmpty);
+    assert.strictEqual(fromEmpty.isIncomplete, true);
+
+    const fromRelative = getCompletions('fromRelative');
+    assert(fromRelative);
+    assert.strictEqual(fromRelative.isIncomplete, false);
+
+    const subscriptEmpty = getCompletions('subscriptEmpty');
+    assert(subscriptEmpty);
+    assert.strictEqual(subscriptEmpty.isIncomplete, true);
+    assert(subscriptEmpty.items.some((item) => item.label === '"foo"'));
+    assert(!subscriptEmpty.items.some((item) => item.label === 'key'));
+
+    const subscriptPrefix = getCompletions('subscriptPrefix');
+    assert(subscriptPrefix);
+    assert.strictEqual(subscriptPrefix.isIncomplete, false);
+    assert(subscriptPrefix.items.some((item) => item.label === 'key'));
+});
+
 test('auto import sort text', async () => {
     const code = `
 // @filename: test.py
