@@ -59,6 +59,22 @@ After a failure, retain its triggering relation while varying relevant surroundi
 
 One discovered defect can have several meaningful variants. Record their coverage without counting every variant as an independent root cause. Do not substitute a safe variant for an unsafe one, a concrete case for a generic case, or checking a value's container for checking its elements.
 
+## Carry evidence across repair rounds
+
+When a review or repair spans revisions, reuse the coverage record as a compact regression ledger. Include each verified
+finding and the relevant motivating, invalid-neighbor, and unaffected-control cases, not just the latest reported failure.
+For each entry retain its source or feedback link, independent expectation, relevant baseline and candidate revisions or
+local snapshot, exact observation, and current status. Keep historical results: a case fixed in one revision is not
+proof that a later repair still preserves it.
+
+After a repair, identify which ledger cases reach changed decisions or consumers and replay those cases on the new
+snapshot; reuse results only when the inputs, configuration and affected path remain compatible. Compare with the
+pre-repair snapshot for the repair's effect and the pre-PR baseline when needed to attribute a regression. Record passed,
+failed, and untested cases separately; if an original repro, baseline, or compatible build is unavailable, state the gap.
+Do not silently remove a case because its feedback thread was resolved. An unrelated local edit or missing evidence must
+not be attributed to the repair. This is the existing coverage record, not a second mandatory report or full-suite rerun
+after every edit.
+
 ## Follow information into its consumers
 
 When a change alters a type or a summary of it, identify which properties it preserves and loses. Relevant properties may include shape, position, element type, literal identity, optionality, generic correlation, mutability, or operation result type.

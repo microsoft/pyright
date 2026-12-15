@@ -256,6 +256,12 @@ function validateNewAndInitMethods(
     const overloadsUsedForCall: FunctionType[] = [];
     let newMethodReturnType: Type | undefined;
 
+    // validateNewMethod re-evaluates the arguments non-speculatively when it
+    // finds errors, so those diagnostics have already been reported. If that
+    // result is incomplete, the later fallback pass is still needed to produce
+    // a complete result.
+    let reportedNewMethodErrors = false;
+
     // Validate __new__ if it is present.
     if (newMethodTypeResult) {
         // Use speculative mode for arg expressions because we don't know whether
@@ -273,6 +279,7 @@ function validateNewAndInitMethods(
 
         if (newCallResult.argumentErrors) {
             argumentErrors = true;
+            reportedNewMethodErrors = !newCallResult.isTypeIncomplete;
         } else {
             appendArray(overloadsUsedForCall, newCallResult.overloadsUsedForCall ?? []);
         }
@@ -366,7 +373,7 @@ function validateNewAndInitMethods(
     if (!validatedArgExpressions && newMethodTypeResult) {
         // If we skipped the __init__ method and the __new__ method was evaluated only
         // speculatively, evaluate it non-speculatively now so we can report errors.
-        if (!evaluator.isSpeculativeModeInUse(errorNode)) {
+        if (!reportedNewMethodErrors && !evaluator.isSpeculativeModeInUse(errorNode)) {
             validateNewMethod(
                 evaluator,
                 errorNode,
@@ -569,6 +576,12 @@ function validateInitMethod(
     );
 
     const returnType = mapSubtypes(callResult.specializedInitSelfType ?? type, (selfType) => {
+        // An ambiguous overload match that depends on missing type information
+        // produces an Unknown constructed type.
+        if (isUnknown(selfType) && !type.priv.isTypeArgExplicit) {
+            return selfType;
+        }
+
         const adjustedClassType =
             isClassInstance(selfType) && ClassType.isSameGenericClass(selfType, type)
                 ? ClassType.cloneAsInstantiable(selfType)

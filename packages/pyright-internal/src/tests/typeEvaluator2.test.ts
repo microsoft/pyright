@@ -440,7 +440,7 @@ test('Unbound6', () => {
 test('Unbound7', () => {
     const analysisResults = TestUtils.typeAnalyzeSampleFiles(['unbound7.py']);
 
-    TestUtils.validateResults(analysisResults, 7);
+    TestUtils.validateResults(analysisResults, 10);
 });
 
 test('Unbound8', () => {
@@ -1033,6 +1033,12 @@ test('SolverHigherOrder13', () => {
 
 test('SolverHigherOrder14', () => {
     const analysisResults = TestUtils.typeAnalyzeSampleFiles(['solverHigherOrder14.py']);
+
+    TestUtils.validateResults(analysisResults, 0);
+});
+
+test('SolverHigherOrder15', () => {
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['solverHigherOrder15.py']);
 
     TestUtils.validateResults(analysisResults, 0);
 });
