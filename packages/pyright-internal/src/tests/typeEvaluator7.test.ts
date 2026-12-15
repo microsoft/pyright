@@ -2056,7 +2056,7 @@ test('TypedDict30', () => {
 test('TypedDict34', () => {
     const analysisResults = TestUtils.typeAnalyzeSampleFiles(['typedDict34.py']);
 
-    TestUtils.validateResults(analysisResults, 1);
+    TestUtils.validateResults(analysisResults, 5);
 });
 
 test('TypedDictCallableJoin1', () => {

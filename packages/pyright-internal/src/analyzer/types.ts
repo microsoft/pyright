@@ -1261,21 +1261,31 @@ export namespace ClassType {
 
     // Determines whether typed dict class type1 is a narrower form of type2,
     // i.e. all of the "narrowed entries" found within type2 are also found
-    // within type1.
+    // within type1 with compatible entry metadata and value types.
     export function isTypedDictNarrower(type1: ClassType, type2: ClassType): boolean {
         const tdEntries2 = type2.priv.typedDictNarrowedEntries;
         if (!tdEntries2) {
             return true;
         }
 
-        const tdEntries1 = type1.priv.typedDictNarrowedEntries ?? new Map<string, TypedDictEntry>();
+        const tdEntries1 = type1.priv.typedDictNarrowedEntries;
 
         let key: string;
         let entry2: TypedDictEntry;
         for ([key, entry2] of tdEntries2.entries()) {
             if (entry2.isProvided) {
-                const entry1 = tdEntries1.get(key);
-                if (!entry1?.isProvided) {
+                const entry1 = tdEntries1?.get(key);
+                if (
+                    !entry1?.isProvided ||
+                    entry1.isRequired !== entry2.isRequired ||
+                    entry1.isReadOnly !== entry2.isReadOnly ||
+                    !isTypeSame(entry1.valueType, entry2.valueType, {
+                        honorIsTypeArgExplicit: true,
+                        honorTypeForm: true,
+                        honorCallBehavior: true,
+                        honorTypedDictNarrowedValues: true,
+                    })
+                ) {
                     return false;
                 }
             }
@@ -4499,9 +4509,21 @@ function _addTypeIfUnique(unionType: UnionType, typeToAdd: UnionableType, elideR
 
             // If the typeToAdd is a TypedDict that is the same class as the
             // existing type, see if one of them is a proper subset of the other.
-            if (ClassType.isTypedDictClass(type) && ClassType.isSameGenericClass(type, typeToAdd)) {
-                // Do not proceed if the TypedDicts are generic and have different type arguments.
-                if (_isTypedDictTypeArgsSame(type, typeToAdd)) {
+            if (
+                ClassType.isTypedDictClass(type) &&
+                ClassType.isSameGenericClass(type, typeToAdd) &&
+                (type.priv.typedDictNarrowedEntries || typeToAdd.priv.typedDictNarrowedEntries)
+            ) {
+                // Do not proceed if the TypedDicts differ in type arguments or outer class metadata.
+                if (
+                    isTypeSame(type, typeToAdd, {
+                        ignoreTypedDictNarrowEntries: true,
+                        honorIsTypeArgExplicit: true,
+                        honorTypeForm: true,
+                        honorCallBehavior: true,
+                        honorTypedDictNarrowedValues: true,
+                    })
+                ) {
                     if (ClassType.isTypedDictNarrower(typeToAdd, type)) {
                         return;
                     } else if (ClassType.isTypedDictNarrower(type, typeToAdd)) {
@@ -4528,32 +4550,6 @@ function _addTypeIfUnique(unionType: UnionType, typeToAdd: UnionableType, elideR
     }
 
     UnionType.addType(unionType, typeToAdd);
-}
-
-// Determines whether two TypedDict classes have the same type arguments.
-// Narrowed copies of a generic TypedDict share their type args, so they
-// can be combined like those of a non-generic TypedDict. Without this,
-// each "in" or assignment narrowing doubles the size of the union.
-function _isTypedDictTypeArgsSame(type1: ClassType, type2: ClassType): boolean {
-    const typeArgs1 = type1.priv.typeArgs;
-    const typeArgs2 = type2.priv.typeArgs;
-
-    if (typeArgs1 === typeArgs2) {
-        return true;
-    }
-
-    if (!typeArgs1 || !typeArgs2 || typeArgs1.length !== typeArgs2.length) {
-        return false;
-    }
-
-    return typeArgs1.every((typeArg, index) =>
-        isTypeSame(typeArg, typeArgs2[index], {
-            honorIsTypeArgExplicit: true,
-            honorTypeForm: true,
-            honorCallBehavior: true,
-            honorTypedDictNarrowedValues: true,
-        })
-    );
 }
 
 function _addLiteralTypeIfUnique<T extends string | number | bigint>(
