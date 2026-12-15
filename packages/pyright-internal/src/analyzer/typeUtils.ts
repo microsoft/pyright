@@ -443,7 +443,7 @@ export function mapSubtypes(
                 } else {
                     // Do our best to retain type aliases.
                     if (isUnion(newType)) {
-                        UnionType.addTypeAliasSource(newType, type);
+                        newType = UnionType.cloneWithTypeAliasSource(newType, type);
                     }
                 }
 

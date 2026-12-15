@@ -209,7 +209,7 @@ export function projectOverloadResultBaseline(
                 if (subtypes.some((subtype, index) => subtype !== value.priv.subtypes[index])) {
                     result = combineTypes(subtypes);
                     if (result.category === TypeCategory.Union) {
-                        UnionType.addTypeAliasSource(result, value);
+                        result = UnionType.cloneWithTypeAliasSource(result, value);
                     }
                 }
                 break;
