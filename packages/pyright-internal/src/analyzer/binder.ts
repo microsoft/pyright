@@ -296,11 +296,13 @@ export class Binder extends ParseTreeWalker {
     // match expression.
     private _currentMatchSubjExpr: ExpressionNode | undefined;
 
+    // If we're binding a suite made unreachable by the static condition
+    // of an if or while statement, this is that statement (the first "if"
+    // of an "elif" chain).
+    private _unreachableBindingNode: IfNode | WhileNode | undefined;
+
     // Aliases of "typing" and "typing_extensions".
     private _typingImportAliases: string[] = [];
-
-    // Aliases of "sys".
-    private _sysImportAliases: string[] = [];
 
     // Aliases of "dataclasses".
     private _dataclassesImportAliases: string[] = [];
@@ -334,13 +336,6 @@ export class Binder extends ParseTreeWalker {
 
     // Flow node that is used for unreachable code.
     private static _unreachableStaticConditionFlowNode: FlowNode = {
-        flags: FlowFlags.UnreachableStaticCondition,
-        id: getUniqueFlowNodeId(),
-    };
-
-    // Code made unreachable by a condition that depends on TYPE_CHECKING
-    // (for example "if not TYPE_CHECKING:"). It runs at runtime.
-    private static _unreachableTypeCheckingFlowNode: FlowNode = {
         flags: FlowFlags.UnreachableStaticCondition,
         id: getUniqueFlowNodeId(),
     };
@@ -1584,36 +1579,33 @@ export class Binder extends ParseTreeWalker {
         const postIfLabel = this._createBranchLabel(preIfFlowNode);
 
         postIfLabel.affectedExpressions = this._trackCodeFlowExpressions(() => {
+            this._bindConditional(node.d.testExpr, thenLabel, elseLabel);
+
             // Determine if the test condition is always true or always false. If so,
             // we can treat either the then or the else clause as unconditional.
             const constExprValue = StaticExpressions.evaluateStaticBoolLikeExpression(
                 node.d.testExpr,
                 this._fileInfo.executionEnvironment,
                 this._fileInfo.definedConstants,
-                this._typingImportAliases,
-                this._sysImportAliases
+                this._nodeInfo
             );
             this._nodeInfo.setStaticConditionValue(node, constExprValue);
-
-            this._bindConditional(node.d.testExpr, thenLabel, elseLabel);
 
             // Handle the if clause.
             this._currentFlowNode =
                 constExprValue === false
-                    ? this._getUnreachableStaticConditionFlowNode(node.d.testExpr, constExprValue)
+                    ? Binder._unreachableStaticConditionFlowNode
                     : this._finishFlowLabel(thenLabel);
-            this.walk(node.d.ifSuite);
+            this._walkStaticConditionSuite(node, node.d.ifSuite, constExprValue === false);
             this._addAntecedent(postIfLabel, this._currentFlowNode);
 
             // Now handle the else clause if it's present. If there
             // are chained "else if" statements, they'll be handled
             // recursively here.
             this._currentFlowNode =
-                constExprValue === true
-                    ? this._getUnreachableStaticConditionFlowNode(node.d.testExpr, constExprValue)
-                    : this._finishFlowLabel(elseLabel);
+                constExprValue === true ? Binder._unreachableStaticConditionFlowNode : this._finishFlowLabel(elseLabel);
             if (node.d.elseSuite) {
-                this.walk(node.d.elseSuite);
+                this._walkStaticConditionSuite(node, node.d.elseSuite, constExprValue === true);
             } else {
                 this._bindNeverCondition(node.d.testExpr, postIfLabel, /* isPositiveTest */ false);
             }
@@ -1629,38 +1621,33 @@ export class Binder extends ParseTreeWalker {
         const elseLabel = this._createBranchLabel();
         const postWhileLabel = this._createBranchLabel();
 
-        // Determine if the test condition is always true or always false. If so,
-        // we can treat either the while or the else clause as unconditional.
-        const constExprValue = StaticExpressions.evaluateStaticBoolLikeExpression(
-            node.d.testExpr,
-            this._fileInfo.executionEnvironment,
-            this._fileInfo.definedConstants,
-            this._typingImportAliases,
-            this._sysImportAliases
-        );
-
         const preLoopLabel = this._createLoopLabel();
         this._addAntecedent(preLoopLabel, this._currentFlowNode!);
         this._currentFlowNode = preLoopLabel;
 
         this._bindConditional(node.d.testExpr, thenLabel, elseLabel);
 
+        // Determine if the test condition is always true or always false. If so,
+        // we can treat either the while or the else clause as unconditional.
+        const constExprValue = StaticExpressions.evaluateStaticBoolLikeExpression(
+            node.d.testExpr,
+            this._fileInfo.executionEnvironment,
+            this._fileInfo.definedConstants,
+            this._nodeInfo
+        );
+
         // Handle the while clause.
         this._currentFlowNode =
-            constExprValue === false
-                ? this._getUnreachableStaticConditionFlowNode(node.d.testExpr, constExprValue)
-                : this._finishFlowLabel(thenLabel);
+            constExprValue === false ? Binder._unreachableStaticConditionFlowNode : this._finishFlowLabel(thenLabel);
         this._bindLoopStatement(preLoopLabel, postWhileLabel, () => {
-            this.walk(node.d.whileSuite);
+            this._walkStaticConditionSuite(node, node.d.whileSuite, constExprValue === false);
         });
         this._addAntecedent(preLoopLabel, this._currentFlowNode);
 
         this._currentFlowNode =
-            constExprValue === true
-                ? this._getUnreachableStaticConditionFlowNode(node.d.testExpr, constExprValue)
-                : this._finishFlowLabel(elseLabel);
+            constExprValue === true ? Binder._unreachableStaticConditionFlowNode : this._finishFlowLabel(elseLabel);
         if (node.d.elseSuite) {
-            this.walk(node.d.elseSuite);
+            this._walkStaticConditionSuite(node, node.d.elseSuite, constExprValue === true);
         }
         this._addAntecedent(postWhileLabel, this._currentFlowNode);
         this._currentFlowNode = this._finishFlowLabel(postWhileLabel);
@@ -1998,8 +1985,6 @@ export class Binder extends ParseTreeWalker {
             if (node.d.module.d.nameParts.length === 1) {
                 if (firstNamePartValue === 'typing' || firstNamePartValue === 'typing_extensions') {
                     this._typingImportAliases.push(node.d.alias?.d.value ?? firstNamePartValue);
-                } else if (firstNamePartValue === 'sys') {
-                    this._sysImportAliases.push(node.d.alias?.d.value ?? firstNamePartValue);
                 } else if (firstNamePartValue === 'dataclasses') {
                     this._dataclassesImportAliases.push(node.d.alias?.d.value ?? firstNamePartValue);
                 }
@@ -3119,14 +3104,7 @@ export class Binder extends ParseTreeWalker {
                     // Assignments in unreachable code still make names local, matching
                     // CPython. Bind those names without type-checking the dead code.
                     if (this._currentScope.type === ScopeType.Function || this._currentScope.type === ScopeType.Class) {
-                        // Code that is unreachable only because TYPE_CHECKING is assumed
-                        // true (e.g. "if not TYPE_CHECKING:") runs at runtime, so binding
-                        // its names would make them always unbound. Directives are still
-                        // processed because they apply to the entire scope.
-                        this._bindNamesInUnreachableCode(
-                            statement,
-                            /* bindNames */ this._currentFlowNode !== Binder._unreachableTypeCheckingFlowNode
-                        );
+                        this._bindNamesInUnreachableCode(statement);
                     }
                 }
             }
@@ -3135,24 +3113,29 @@ export class Binder extends ParseTreeWalker {
         return false;
     }
 
-    private _getUnreachableStaticConditionFlowNode(testExpr: ExpressionNode, constExprValue: boolean): FlowNode {
-        // The condition depends on TYPE_CHECKING if its value changes when
-        // TYPE_CHECKING is false, as it is at runtime.
-        const runtimeValue = StaticExpressions.evaluateStaticBoolLikeExpression(
-            testExpr,
-            this._fileInfo.executionEnvironment,
-            this._fileInfo.definedConstants,
-            this._typingImportAliases,
-            this._sysImportAliases,
-            /* typeCheckingValue */ false
-        );
+    // Walks a suite of an if or while statement. If the static condition
+    // makes the suite unreachable, names it binds record the statement.
+    private _walkStaticConditionSuite(node: IfNode | WhileNode, suite: ParseNode, isUnreachable: boolean) {
+        if (!isUnreachable) {
+            this.walk(suite);
+            return;
+        }
 
-        return runtimeValue !== constExprValue
-            ? Binder._unreachableTypeCheckingFlowNode
-            : Binder._unreachableStaticConditionFlowNode;
+        let statementNode = node;
+        while (
+            statementNode.parent?.nodeType === ParseNodeType.If &&
+            statementNode.parent.d.elseSuite === statementNode
+        ) {
+            statementNode = statementNode.parent;
+        }
+
+        const prevUnreachableBindingNode = this._unreachableBindingNode;
+        this._unreachableBindingNode = statementNode;
+        this.walk(suite);
+        this._unreachableBindingNode = prevUnreachableBindingNode;
     }
 
-    private _bindNamesInUnreachableCode(node: ParseNode, bindNames: boolean) {
+    private _bindNamesInUnreachableCode(node: ParseNode) {
         // Directives apply to the entire scope, so process global and
         // nonlocal declarations before binding any names.
         new UnreachableDirectiveFinder(
@@ -3165,10 +3148,6 @@ export class Binder extends ParseTreeWalker {
                 }
             }
         ).walk(node);
-
-        if (!bindNames) {
-            return;
-        }
 
         const bindTarget = (target: ExpressionNode) => {
             this._bindPossibleTupleNamedTarget(target);
@@ -3373,8 +3352,7 @@ export class Binder extends ParseTreeWalker {
             expression,
             this._fileInfo.executionEnvironment,
             this._fileInfo.definedConstants,
-            this._typingImportAliases,
-            this._sysImportAliases
+            this._nodeInfo
         );
         if (
             (staticValue === true && flags & FlowFlags.FalseCondition) ||
@@ -3975,6 +3953,10 @@ export class Binder extends ParseTreeWalker {
                 if (addedSymbols) {
                     addedSymbols.set(name, symbol);
                 }
+            }
+
+            if (this._unreachableBindingNode && scope.type === ScopeType.Function && this._isCodeUnreachable()) {
+                symbol.addUnreachableBindingNode(this._unreachableBindingNode);
             }
 
             return symbol;

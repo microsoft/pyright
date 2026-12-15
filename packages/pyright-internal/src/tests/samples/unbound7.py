@@ -161,34 +161,24 @@ if TYPE_CHECKING:
 
 
 def example_with_not_type_checking_import():
-    # This should not generate an error; the branch is unreachable only
-    # because TYPE_CHECKING is assumed true, and it runs at runtime, so its
-    # binding does not make the name always unbound.
     if not TYPE_CHECKING:
         import datetime as config_dependency
     return config_dependency.datetime(2020, 1, 1)
 
 
 def example_with_version_check():
-    # This should generate an error; the branch is unreachable for the
-    # configured Python version, and the assignment still makes
-    # "variable" local, so reading it raises UnboundLocalError.
     if sys.version_info < (3, 0):
         variable = "local"
     return variable
 
 
 def example_with_literal_condition():
-    # This should generate an error; "if False" is unreachable in every
-    # configuration, so the assignment makes "variable" an unbound local.
     if False:
         variable = "local"
     return variable
 
 
 def example_with_literal_and_type_checking():
-    # This should generate an error; the condition is false whether or
-    # not TYPE_CHECKING is true.
     if False and TYPE_CHECKING:
         variable = "local"
     return variable
@@ -222,12 +212,30 @@ runtime_only_value = "outer"
 
 
 def example_with_read_before_runtime_only_assignment():
-    # Known tradeoff, matching Pyright 1.1.413: this should not generate an
-    # error, although CPython raises UnboundLocalError here. Assignments in
-    # branches skipped only because TYPE_CHECKING is assumed true do not
-    # create local bindings, so the read resolves to the module variable.
+    # This should generate an error.
     result = runtime_only_value
-    reveal_type(result, expected_text="str")
     if not TYPE_CHECKING:
         runtime_only_value = "local"
     return result
+
+
+def example_with_read_in_reachable_else():
+    if not TYPE_CHECKING:
+        runtime_only_value = "local"
+    else:
+        # This should generate an error.
+        return runtime_only_value
+
+
+def example_with_read_after_unreachable_elif(flag: bool):
+    if flag:
+        pass
+    elif sys.version_info < (3, 0):
+        variable = "local"
+    reveal_type(variable, expected_text="str")
+
+
+def example_with_read_after_unreachable_while():
+    while False:
+        variable = "local"
+    reveal_type(variable, expected_text="str")

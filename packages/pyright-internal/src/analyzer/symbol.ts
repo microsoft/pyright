@@ -9,7 +9,7 @@
  * in the program.
  */
 
-import { NameNode } from '../parser/parseNodes';
+import { IfNode, NameNode, WhileNode } from '../parser/parseNodes';
 import { Declaration, DeclarationType } from './declaration';
 import { areDeclarationsSame, hasTypeForDeclaration } from './declarationUtils';
 import { Type } from './types';
@@ -119,6 +119,9 @@ export class Symbol {
     // the typing or typing_extensions module (e.g. "Final")?
     private _typingSymbolAlias?: string;
 
+    // Statements whose statically unreachable branch binds this symbol.
+    private _unreachableBindingNodes?: (IfNode | WhileNode)[];
+
     constructor(flags: SymbolFlags) {
         this.id = getUniqueSymbolId();
         this._flags = flags;
@@ -140,6 +143,17 @@ export class Symbol {
 
     isUnboundInOtherScope() {
         return !!(this._flags & SymbolFlags.UnboundInOtherScope);
+    }
+
+    addUnreachableBindingNode(node: IfNode | WhileNode) {
+        this._unreachableBindingNodes ??= [];
+        if (!this._unreachableBindingNodes.includes(node)) {
+            this._unreachableBindingNodes.push(node);
+        }
+    }
+
+    getUnreachableBindingNodes(): readonly (IfNode | WhileNode)[] {
+        return this._unreachableBindingNodes ?? [];
     }
 
     setIsExternallyHidden() {
