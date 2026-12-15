@@ -47,6 +47,22 @@ test('Ellipsis1', () => {
     TestUtils.validateResults(analysisResults, 10);
 });
 
+test('Ellipsis2', () => {
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['ellipsis2.pyi']);
+
+    TestUtils.validateResults(analysisResults, 2);
+});
+
+test('Ellipsis3', () => {
+    const configOptions = new ConfigOptions(Uri.empty());
+
+    // The imported module is a stub-only sample.
+    configOptions.diagnosticRuleSet.reportMissingModuleSource = 'none';
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['ellipsis3.py'], configOptions);
+
+    TestUtils.validateResults(analysisResults, 4);
+});
+
 test('Generator1', () => {
     const analysisResults = TestUtils.typeAnalyzeSampleFiles(['generator1.py']);
 
@@ -1027,7 +1043,7 @@ test('MethodOverride1', () => {
 
     configOptions.diagnosticRuleSet.reportIncompatibleMethodOverride = 'error';
     analysisResults = TestUtils.typeAnalyzeSampleFiles(['methodOverride1.py'], configOptions);
-    TestUtils.validateResults(analysisResults, 43);
+    TestUtils.validateResults(analysisResults, 45);
 });
 
 test('MethodOverrideCallable1', () => {

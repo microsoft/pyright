@@ -49,6 +49,25 @@
             ]
         },
         {
+            "github_url": "https://github.com/langchain-ai/langchain",
+            "commit": "22f34bc63be764bfc3208adae4d44868d9225112",
+            "check_paths": [
+                "libs/core/langchain_core",
+                "libs/langchain/langchain_classic",
+                "libs/text-splitters/langchain_text_splitters"
+            ],
+            "install": false,
+            "deps": [
+                "langsmith",
+                "tenacity",
+                "jsonpatch",
+                "pyyaml",
+                "typing-extensions",
+                "packaging",
+                "pydantic"
+            ]
+        },
+        {
             "github_url": "https://github.com/numpy/numpy",
             "commit": "db6ccacf630dd90f7c498e0d924bd47b66c83746",
             "check_paths": [
@@ -64,6 +83,15 @@
             ]
         },
         {
+            "github_url": "https://github.com/openai/openai-python",
+            "name": "openai",
+            "commit": "606208213935df7e5c6cea1f23547fc78d42bb9f",
+            "check_paths": [
+                "src/openai"
+            ],
+            "install": true
+        },
+        {
             "github_url": "https://github.com/pandas-dev/pandas",
             "commit": "982854070758cd2015fc9e64395684546b1c5444",
             "check_paths": [
@@ -77,6 +105,20 @@
                 "types-PyMySQL",
                 "types-setuptools",
                 "pytest"
+            ]
+        },
+        {
+            "github_url": "https://github.com/pydantic/pydantic",
+            "commit": "25159a92911c8460af656975e2605d969cd2d0bc",
+            "check_paths": [
+                "pydantic"
+            ],
+            "install": true,
+            "deps": [
+                "annotated-types",
+                "pydantic-core",
+                "typing-extensions",
+                "typing-inspection"
             ]
         },
         {
@@ -106,6 +148,17 @@
                 "idna",
                 "urllib3",
                 "certifi"
+            ]
+        },
+        {
+            "github_url": "https://github.com/sqlalchemy/sqlalchemy",
+            "commit": "99a142150b56c48f2912cd4439c2cb5aff01e38b",
+            "check_paths": [
+                "lib/sqlalchemy"
+            ],
+            "install": false,
+            "deps": [
+                "typing-extensions"
             ]
         },
         {

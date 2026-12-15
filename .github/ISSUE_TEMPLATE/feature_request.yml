@@ -1,0 +1,23 @@
+name: Feature request
+description: Suggest an idea or improvement
+labels:
+    - enhancement request
+body:
+    - type: markdown
+      attributes:
+          value: |
+              For questions about Pyright behavior, use [Pyright Discussions](https://github.com/microsoft/pyright/discussions).
+    - type: textarea
+      id: problem
+      attributes:
+          label: Is your feature request related to a problem?
+          description: Describe the problem clearly and concisely.
+      validations:
+          required: true
+    - type: textarea
+      id: solution
+      attributes:
+          label: Describe the solution you'd like
+          description: Describe the solution you would like clearly and concisely.
+      validations:
+          required: true
