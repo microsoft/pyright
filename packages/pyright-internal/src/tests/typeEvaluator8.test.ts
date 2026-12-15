@@ -1404,6 +1404,14 @@ test('StaticExpression4', () => {
     TestUtils.validateResults(analysisResults, 1);
 });
 
+test('StaticExpression5', () => {
+    const configOptions = new ConfigOptions(Uri.empty());
+    configOptions.defaultPythonPlatform = 'Linux';
+
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['staticExpression5.py'], configOptions);
+    TestUtils.validateResults(analysisResults, 1);
+});
+
 test('StaticExpressionLiteral1', () => {
     const analysisResults = TestUtils.typeAnalyzeSampleFiles(['staticExpressionLiteral1.py']);
 

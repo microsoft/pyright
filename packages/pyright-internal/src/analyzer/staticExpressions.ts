@@ -543,15 +543,13 @@ function _isImportedModuleName(node: NameNode, moduleName: string, nodeInfo: Ana
     }
 
     const declarations = symbolWithScope.symbol.getDeclarations();
-    const isModuleImport = (decl: Declaration) =>
-        decl.type === DeclarationType.Alias && decl.moduleName === moduleName && !decl.symbolName;
-    if (!declarations.some(isModuleImport)) {
+    if (!declarations.some((decl) => _isModuleImportDecl(decl, moduleName))) {
         return false;
     }
 
     const rebindingDecls = declarations.filter(
         (decl) =>
-            !isModuleImport(decl) &&
+            !_isModuleImportDecl(decl, moduleName) &&
             !(decl.type === DeclarationType.Variable && !!decl.typeAnnotationNode && !decl.inferredTypeSource)
     );
 
@@ -604,7 +602,14 @@ function _isImportedModuleName(node: NameNode, moduleName: string, nodeInfo: Ana
     }
 
     const flowNode = getFlowNode(node, nodeInfo);
-    return !!flowNode && _isBoundByModuleImport(flowNode, node, symbolWithScope.symbol.id, moduleName);
+    return (
+        !!flowNode &&
+        _isBoundByModuleImport(flowNode, node, symbolWithScope.symbol.id, moduleName, declarations, rebindingDecls)
+    );
+}
+
+function _isModuleImportDecl(decl: Declaration, moduleName: string): boolean {
+    return decl.type === DeclarationType.Alias && decl.moduleName === moduleName && !decl.symbolName;
 }
 
 // Determines whether a declaration is in a function, lambda or generator,
@@ -625,7 +630,21 @@ function _canRebindOutsideCodeFlow(declNode: ParseNode, node: ParseNode): boolea
 
 // Determines whether every path to the node binds its symbol last by an
 // import of the module.
-function _isBoundByModuleImport(flowNode: FlowNode, node: NameNode, symbolId: number, moduleName: string): boolean {
+function _isBoundByModuleImport(
+    flowNode: FlowNode,
+    node: NameNode,
+    symbolId: number,
+    moduleName: string,
+    declarations: Declaration[],
+    rebindingDecls: Declaration[]
+): boolean {
+    // A wildcard import that the binder merges into an existing alias of the
+    // same module adds no declaration. It binds the module if every module
+    // alias of the symbol is of the module.
+    const isMergedWildcardImportOfModule = !rebindingDecls.some(
+        (decl) => decl.type === DeclarationType.Alias && !decl.symbolName
+    );
+
     const visitedFlowNodeIds = new Set<number>();
     const pendingFlowNodes = [flowNode];
 
@@ -664,11 +683,20 @@ function _isBoundByModuleImport(flowNode: FlowNode, node: NameNode, symbolId: nu
                 }
             }
 
-            if (
-                curFlowNode.flags & FlowFlags.WildcardImport &&
-                (curFlowNode as FlowWildcardImport).names.includes(node.d.value)
-            ) {
-                return false;
+            if (curFlowNode.flags & FlowFlags.WildcardImport) {
+                const wildcardImportFlowNode = curFlowNode as FlowWildcardImport;
+                if (wildcardImportFlowNode.names.includes(node.d.value)) {
+                    // A wildcard import of a module alias that isn't merged
+                    // adds a copy of its declaration.
+                    const wildcardDecl = declarations.find((decl) => decl.node === wildcardImportFlowNode.node);
+                    if (
+                        wildcardDecl ? !_isModuleImportDecl(wildcardDecl, moduleName) : !isMergedWildcardImportOfModule
+                    ) {
+                        return false;
+                    }
+
+                    break;
+                }
             }
 
             if (curFlowNode.flags & (FlowFlags.BranchLabel | FlowFlags.LoopLabel)) {
