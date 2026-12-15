@@ -262,8 +262,20 @@ function validateNewAndInitMethods(
     // a complete result.
     let reportedNewMethodErrors = false;
 
-    // Validate __new__ if it is present.
-    if (newMethodTypeResult) {
+    // Validate __new__ unless it is a synthesized placeholder for object.__new__.
+    // This placeholder accepts arbitrary arguments and always returns
+    // an instance of the constructed class, so validating its arguments only
+    // causes them to be evaluated speculatively before __init__ evaluates them
+    // again. Generic classes retain the speculative pass because it can affect
+    // loop-carried type inference.
+    if (
+        newMethodTypeResult &&
+        !(
+            type.shared.typeParams.length === 0 &&
+            isFunction(newMethodTypeResult.type) &&
+            FunctionType.isSynthesizedDefaultNew(newMethodTypeResult.type)
+        )
+    ) {
         // Use speculative mode for arg expressions because we don't know whether
         // we'll need to re-evaluate these expressions later for __init__.
         const newCallResult = validateNewMethod(

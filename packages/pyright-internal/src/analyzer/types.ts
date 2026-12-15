@@ -1874,6 +1874,10 @@ export const enum FunctionTypeFlags {
 
     // Function defined in one of the core stdlib modules.
     BuiltIn = 1 << 20,
+
+    // Synthesized placeholder __new__ method that accepts arbitrary arguments
+    // and returns an instance of the constructed class (e.g. dataclass __new__).
+    SynthesizedDefaultNew = 1 << 21,
 }
 
 interface FunctionDetailsShared {
@@ -2443,6 +2447,10 @@ export namespace FunctionType {
 
     export function isSynthesizedMethod(type: FunctionType): boolean {
         return (type.shared.flags & FunctionTypeFlags.SynthesizedMethod) !== 0;
+    }
+
+    export function isSynthesizedDefaultNew(type: FunctionType): boolean {
+        return (type.shared.flags & FunctionTypeFlags.SynthesizedDefaultNew) !== 0;
     }
 
     export function isTypeCheckOnly(type: FunctionType): boolean {
