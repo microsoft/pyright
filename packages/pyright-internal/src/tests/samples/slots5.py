@@ -146,8 +146,10 @@ class WithContextAndChained:
             pass
 
     def use(self):
-        reveal_type(self.a, expected_text="int")
-        reveal_type(self.b, expected_text="int")
+        a: int = self.a
+        b: int = self.b
+        reveal_type(a, expected_text="int")
+        reveal_type(b, expected_text="int")
 
 
 class Foreign:
@@ -255,3 +257,56 @@ class SelfRefSlot:
 
     def use(self):
         reveal_type(self.value, expected_text="Unbound")
+
+
+class ClsAliasNotInstance:
+    __slots__ = ("value",)
+
+    def __new__(cls) -> type[Self]:
+        local = cls
+        local.value = 1
+        return local
+
+    def use(self):
+        reveal_type(self.value, expected_text="Unbound")
+
+
+class LateOtherReturn:
+    __slots__ = ("value",)
+
+    def __new__(cls, flag: bool) -> Self:
+        self = object.__new__(cls)
+        other = object.__new__(cls)
+        self.value = 1
+        if flag:
+            return other
+        return self
+
+    def use(self):
+        reveal_type(self.value, expected_text="Unbound")
+
+
+class ReboundAfterAssign:
+    __slots__ = ("value",)
+
+    def __new__(cls) -> Self:
+        self = object.__new__(cls)
+        self.value = 1
+        self = object.__new__(cls)
+        return self
+
+    def use(self):
+        reveal_type(self.value, expected_text="Unbound")
+
+
+class ComprehensionTargetNotTopLevel:
+    __slots__ = ("value",)
+
+    def __new__(cls, items: list[int]) -> Self:
+        self = object.__new__(cls)
+        _ = [0 for self.value in items]
+        return self
+
+    def use(self):
+        reveal_type(self.value, expected_text="Unbound")
+

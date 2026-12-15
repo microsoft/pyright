@@ -24605,19 +24605,23 @@ export function createTypeEvaluator(
         });
     }
 
-    function isValidNewMemberAccessDeclaration(decl: VariableDeclaration): boolean {
+    function checkNewMemberAccessDeclaration(decl: VariableDeclaration): {
+        isValid: boolean;
+        isIncomplete: boolean;
+        isSpeculative: boolean;
+    } {
         const memberAccess = decl.node.parent;
         if (!memberAccess || memberAccess.nodeType !== ParseNodeType.MemberAccess) {
-            return false;
+            return { isValid: false, isIncomplete: false, isSpeculative: false };
         }
 
         const enclosingClass = ParseTreeUtils.getEnclosingClass(decl.node);
         if (!enclosingClass) {
-            return false;
+            return { isValid: false, isIncomplete: false, isSpeculative: false };
         }
 
         if (activeNewMemberAccessDecls.has(decl.node)) {
-            return false;
+            return { isValid: false, isIncomplete: true, isSpeculative: false };
         }
 
         activeNewMemberAccessDecls.add(decl.node);
@@ -24631,12 +24635,17 @@ export function createTypeEvaluator(
                         ?.getDeclarations()
                         .some((d) => d.type === DeclarationType.Variable && d.isExplicitBinding)
                 ) {
-                    return false;
+                    return { isValid: false, isIncomplete: false, isSpeculative: false };
                 }
             }
 
-            const leftType = getTypeOfExpression(memberAccess.d.leftExpr).type;
-            return isConcreteInstanceOfClassNode(leftType, enclosingClass);
+            const leftResult = getTypeOfExpression(memberAccess.d.leftExpr);
+            const isSpeculative = isSpeculativeModeInUse(memberAccess.d.leftExpr);
+            return {
+                isValid: isConcreteInstanceOfClassNode(leftResult.type, enclosingClass),
+                isIncomplete: !!leftResult.isIncomplete,
+                isSpeculative,
+            };
         } finally {
             activeNewMemberAccessDecls.delete(decl.node);
         }
@@ -24702,6 +24711,8 @@ export function createTypeEvaluator(
         const declsToConsider: Declaration[] = [];
         let includesVariableDecl = false;
         let includesIllegalTypeAliasDecl = false;
+        let includesIncompleteNewMemberCheck = false;
+        let includesSpeculativeNewMemberCheck = false;
 
         let sawExplicitTypeAlias = false;
         decls.forEach((decl, index) => {
@@ -24741,12 +24752,17 @@ export function createTypeEvaluator(
                 return;
             }
 
-            if (
-                decl.type === DeclarationType.Variable &&
-                decl.isDefinedByNewMemberAccess &&
-                !isValidNewMemberAccessDeclaration(decl)
-            ) {
-                return;
+            if (decl.type === DeclarationType.Variable && decl.isDefinedByNewMemberAccess) {
+                const newMemberCheck = checkNewMemberAccessDeclaration(decl);
+                if (newMemberCheck.isIncomplete) {
+                    includesIncompleteNewMemberCheck = true;
+                }
+                if (newMemberCheck.isSpeculative) {
+                    includesSpeculativeNewMemberCheck = true;
+                }
+                if (!newMemberCheck.isValid) {
+                    return;
+                }
             }
 
             if (usageNode !== undefined) {
@@ -24809,11 +24825,17 @@ export function createTypeEvaluator(
         }
 
         const result = getTypeOfSymbolForDecls(symbol, declsToConsider, effectiveTypeCacheKey);
+        if (includesIncompleteNewMemberCheck) {
+            result.isIncomplete = true;
+        }
+        if (includesSpeculativeNewMemberCheck) {
+            result.includesSpeculativeResult = true;
+        }
         result.includesVariableDecl = includesVariableDecl;
         result.includesIllegalTypeAliasDecl = includesIllegalTypeAliasDecl;
 
         // Add the result to the effective type cache if it doesn't include speculative results.
-        if (!result.includesSpeculativeResult) {
+        if (!result.includesSpeculativeResult && !includesIncompleteNewMemberCheck) {
             addToEffectiveTypeCache(result);
         }
 

@@ -2366,7 +2366,12 @@ export function isConcreteInstanceOfClassNode(type: Type, classNode: ClassNode |
     doForEachSubtype(type, (subtype) => {
         if (isTypeVar(subtype)) {
             const boundType = subtype.shared.boundType;
-            if (boundType && isClassInstance(boundType) && boundType.shared.declaration?.node === classNode) {
+            if (
+                TypeBase.isInstance(subtype) &&
+                boundType &&
+                isClassInstance(boundType) &&
+                boundType.shared.declaration?.node === classNode
+            ) {
                 isValid = true;
                 return;
             }

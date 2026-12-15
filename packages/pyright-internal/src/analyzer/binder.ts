@@ -313,6 +313,15 @@ export class Binder extends ParseTreeWalker {
     // and the names they alias to.
     private _dataclassesSymbolAliases: Map<string, string> = new Map<string, string>();
 
+    // Cached return and rebinding positions for __new__ methods.
+    private _newMethodFlowInfo = new Map<
+        number,
+        {
+            returns: { start: number; returnName: string | undefined }[];
+            rebindings: { start: number; name: string }[];
+        }
+    >();
+
     // List of names statically assigned to __all__ symbol.
     private _dunderAllNames: string[] | undefined;
 
@@ -4536,13 +4545,41 @@ export class Binder extends ParseTreeWalker {
 
         // Only consider top-level assignments in __new__ so conditional initialization
         // stays conservative (matching reportUninitializedInstanceVariable expectations).
-        let memberAssignment: ParseNode | undefined = target;
-        while (memberAssignment && memberAssignment.nodeType !== ParseNodeType.Assignment) {
+        // Walk upward only through valid assignment-target wrappers so comprehension
+        // targets or walrus expressions cannot climb into an enclosing assignment.
+        let curTarget: ParseNode = target;
+        while (curTarget.parent) {
+            const parent: ParseNode = curTarget.parent;
+            if (
+                parent.nodeType === ParseNodeType.Tuple ||
+                parent.nodeType === ParseNodeType.List ||
+                parent.nodeType === ParseNodeType.Unpack
+            ) {
+                curTarget = parent;
+            } else if (parent.nodeType === ParseNodeType.TypeAnnotation && parent.d.valueExpr === curTarget) {
+                curTarget = parent;
+            } else {
+                break;
+            }
+        }
+
+        if (
+            !curTarget.parent ||
+            curTarget.parent.nodeType !== ParseNodeType.Assignment ||
+            curTarget.parent.d.leftExpr !== curTarget
+        ) {
+            return;
+        }
+
+        let memberAssignment: ParseNode = curTarget.parent;
+        while (
+            memberAssignment.parent?.nodeType === ParseNodeType.Assignment &&
+            memberAssignment.parent.d.rightExpr === memberAssignment
+        ) {
             memberAssignment = memberAssignment.parent;
         }
 
         if (
-            !memberAssignment ||
             memberAssignment.parent?.nodeType !== ParseNodeType.StatementList ||
             memberAssignment.parent.parent !== methodNode.d.suite
         ) {
@@ -4581,43 +4618,107 @@ export class Binder extends ParseTreeWalker {
         instanceName: string,
         assignmentStart: number
     ): boolean {
-        let hasEarlyReturn = false;
-        let hasSubsequentInstanceReturn = false;
+        let flowInfo = this._newMethodFlowInfo.get(methodNode.id);
+        if (!flowInfo) {
+            const returns: { start: number; returnName: string | undefined }[] = [];
+            const rebindings: { start: number; name: string }[] = [];
 
-        const visitNode = (curNode: ParseNode) => {
-            if (hasEarlyReturn) {
-                return;
-            }
+            const collectTargetNames = (targetNode: ParseNode, start: number) => {
+                switch (targetNode.nodeType) {
+                    case ParseNodeType.Name:
+                        rebindings.push({ start, name: targetNode.d.value });
+                        break;
+                    case ParseNodeType.Tuple:
+                        targetNode.d.items.forEach((expr) => collectTargetNames(expr, start));
+                        break;
+                    case ParseNodeType.List:
+                        targetNode.d.items.forEach((entry) => collectTargetNames(entry, start));
+                        break;
+                    case ParseNodeType.Unpack:
+                        collectTargetNames(targetNode.d.expr, start);
+                        break;
+                    case ParseNodeType.TypeAnnotation:
+                        collectTargetNames(targetNode.d.valueExpr, start);
+                        break;
+                }
+            };
 
-            if (
-                curNode.nodeType === ParseNodeType.Function ||
-                curNode.nodeType === ParseNodeType.Class ||
-                curNode.nodeType === ParseNodeType.Lambda
-            ) {
-                return;
-            }
-
-            if (curNode.nodeType === ParseNodeType.Return) {
-                if (curNode.start < assignmentStart) {
-                    hasEarlyReturn = true;
+            const visitNode = (curNode: ParseNode) => {
+                if (
+                    curNode.nodeType === ParseNodeType.Function ||
+                    curNode.nodeType === ParseNodeType.Class ||
+                    curNode.nodeType === ParseNodeType.Lambda
+                ) {
                     return;
                 }
 
-                if (curNode.d.expr?.nodeType === ParseNodeType.Name && curNode.d.expr.d.value === instanceName) {
-                    hasSubsequentInstanceReturn = true;
+                switch (curNode.nodeType) {
+                    case ParseNodeType.Return:
+                        returns.push({
+                            start: curNode.start,
+                            returnName:
+                                curNode.d.expr?.nodeType === ParseNodeType.Name ? curNode.d.expr.d.value : undefined,
+                        });
+                        return;
+                    case ParseNodeType.Assignment:
+                        collectTargetNames(curNode.d.leftExpr, curNode.start);
+                        break;
+                    case ParseNodeType.AugmentedAssignment:
+                        collectTargetNames(curNode.d.leftExpr, curNode.start);
+                        break;
+                    case ParseNodeType.AssignmentExpression:
+                        rebindings.push({ start: curNode.start, name: curNode.d.name.d.value });
+                        break;
+                    case ParseNodeType.For:
+                    case ParseNodeType.ComprehensionFor:
+                        collectTargetNames(curNode.d.targetExpr, curNode.start);
+                        break;
+                    case ParseNodeType.WithItem:
+                        if (curNode.d.target) {
+                            collectTargetNames(curNode.d.target, curNode.start);
+                        }
+                        break;
+                    case ParseNodeType.Except:
+                        if (curNode.d.name) {
+                            rebindings.push({ start: curNode.start, name: curNode.d.name.d.value });
+                        }
+                        break;
+                    case ParseNodeType.Del:
+                        curNode.d.targets.forEach((expr) => collectTargetNames(expr, curNode.start));
+                        break;
                 }
-                return;
+
+                getChildNodes(curNode).forEach((child) => {
+                    if (child) {
+                        visitNode(child);
+                    }
+                });
+            };
+
+            visitNode(methodNode.d.suite);
+            flowInfo = { returns, rebindings };
+            this._newMethodFlowInfo.set(methodNode.id, flowInfo);
+        }
+
+        let hasSubsequentInstanceReturn = false;
+        for (const ret of flowInfo.returns) {
+            if (ret.start < assignmentStart || ret.returnName !== instanceName) {
+                return false;
             }
+            hasSubsequentInstanceReturn = true;
+        }
 
-            getChildNodes(curNode).forEach((child) => {
-                if (child) {
-                    visitNode(child);
-                }
-            });
-        };
+        if (!hasSubsequentInstanceReturn) {
+            return false;
+        }
 
-        visitNode(methodNode.d.suite);
-        return !hasEarlyReturn && hasSubsequentInstanceReturn;
+        for (const rebinding of flowInfo.rebindings) {
+            if (rebinding.start >= assignmentStart && rebinding.name === instanceName) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private _addImplicitImportsToLoaderActions(importResult: ImportResult, loaderActions: ModuleLoaderActions) {

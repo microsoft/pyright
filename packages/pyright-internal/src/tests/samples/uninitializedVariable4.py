@@ -1,6 +1,6 @@
 # This sample tests instance variables initialized in __new__.
 
-from typing import Self
+from typing import Final, Self
 
 
 class A:
@@ -51,3 +51,69 @@ class ForeignReturnUninit(ForeignParent):
         local = super().__new__(cls)
         local.value = 1
         return local
+
+
+class ClsAliasUninit:
+    __slots__ = ("value",)
+    value: int  # This should generate an error (uninitialized).
+
+    def __new__(cls) -> type[Self]:
+        local = cls
+        local.value = 1
+        return local
+
+
+class LateOtherReturnUninit:
+    __slots__ = ("value",)
+    value: int  # This should generate an error (uninitialized).
+
+    def __new__(cls, flag: bool) -> Self:
+        self = object.__new__(cls)
+        other = object.__new__(cls)
+        self.value = 1
+        if flag:
+            return other
+        return self
+
+
+class ReboundAfterAssignUninit:
+    __slots__ = ("value",)
+    value: int  # This should generate an error (uninitialized).
+
+    def __new__(cls) -> Self:
+        self = object.__new__(cls)
+        self.value = 1
+        self = object.__new__(cls)
+        return self
+
+
+class ComprehensionTargetUninit:
+    __slots__ = ("value",)
+    value: int  # This should generate an error (uninitialized).
+
+    def __new__(cls, items: list[int]) -> Self:
+        self = object.__new__(cls)
+        _ = [0 for self.value in items]
+        return self
+
+
+class FinalForeignReceiver:
+    __slots__ = ("value",)
+    value: Final[int]  # This should generate errors (Final unassigned + uninitialized).
+
+    def __new__(cls) -> Foreign:
+        other = Foreign()
+        other.value = 1
+        return other
+
+
+class ChainedInit:
+    __slots__ = ("a", "b")
+    a: int
+    b: int
+
+    def __new__(cls, value: int) -> Self:
+        self = super().__new__(cls)
+        self.a = self.b = value
+        return self
+
