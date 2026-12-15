@@ -732,7 +732,7 @@ test('Tuple19', () => {
 test('Tuple20', () => {
     const analysisResults = TestUtils.typeAnalyzeSampleFiles(['tuple20.py']);
 
-    TestUtils.validateResults(analysisResults, 7);
+    TestUtils.validateResults(analysisResults, 8);
 });
 
 test('NamedTuple1', () => {

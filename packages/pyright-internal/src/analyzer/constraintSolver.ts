@@ -1051,15 +1051,17 @@ function assignConstrainedTypeVar(
     // instead of falling through to the covariant constraint loop below.
     const isInvariant = (flags & AssignTypeFlags.Invariant) !== 0;
     const isContravariant = (flags & AssignTypeFlags.Contravariant) !== 0;
+    const isPopulateExpectedType = (flags & AssignTypeFlags.PopulateExpectedType) !== 0;
+    const isUpperBound = isPopulateExpectedType ? !isContravariant : isContravariant;
     if (isNever(concreteSrcType)) {
-        if (!isInvariant && !isContravariant) {
+        if (!isInvariant && !isUpperBound) {
             return true;
         }
 
-        const hasMatchingConstraint = destType.shared.constraints.some(
-            (constraint) => isNever(constraint) || isAnyOrUnknown(constraint)
-        );
-        if (!hasMatchingConstraint) {
+        const matchingConstraint =
+            destType.shared.constraints.find((constraint) => isNever(constraint)) ??
+            destType.shared.constraints.find((constraint) => isAnyOrUnknown(constraint));
+        if (!matchingConstraint || (curLowerBound && !isAnyOrUnknown(curLowerBound) && !isNever(curLowerBound))) {
             diag?.addMessage(
                 LocAddendum.typeConstrainedTypeVar().format({
                     type: evaluator.printType(srcType),
@@ -1068,6 +1070,9 @@ function assignConstrainedTypeVar(
             );
             return false;
         }
+
+        constraints?.setBounds(destType, matchingConstraint, curUpperBound);
+        return true;
     }
 
     if (isTypeVar(srcType)) {

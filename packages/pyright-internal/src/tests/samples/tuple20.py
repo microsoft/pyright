@@ -1,7 +1,7 @@
 # This sample tests that an empty tuple (or an unpacked variadic tuple matching
 # zero elements) uses Never rather than Any for the variadic slot.
 
-from typing import AnyStr, Callable, overload
+from typing import Any, AnyStr, Callable, Never, overload
 
 
 def inv_test(x: list[tuple[()]]) -> list[tuple[int, ...]]:
@@ -147,4 +147,57 @@ def g_higher(cb: Callable[[tuple[()]], None]) -> None:
 
 reveal_type(higher(g_higher, "hello"), expected_text="str")
 reveal_type(higher(g_higher, 1), expected_text="int")
+
+
+class Contra[T]:
+    def consume(self, x: T) -> None: ...
+
+
+def make_pair_with_contra[U: (int, str)](
+    f: Callable[[U], U],
+) -> tuple[Contra[U], U]:
+    raise NotImplementedError
+
+
+def helper_never_int(p: tuple[Contra[Never], int]) -> None: ...
+
+
+helper_never_int(make_pair_with_contra(lambda s: reveal_type(s, expected_text="int")))
+
+
+def inv_with_never[T: (int, Never)](xs: list[T]) -> T:
+    raise NotImplementedError
+
+
+def cb_with_never[T: (int, Never)](cb: Callable[[T], None]) -> T:
+    raise NotImplementedError
+
+
+def inv_tuple_with_never[T: (int, Never)](xs: list[tuple[T, ...]]) -> T:
+    raise NotImplementedError
+
+
+def inv_any_first[T: (Any, int)](xs: list[T]) -> T:
+    raise NotImplementedError
+
+
+def inv_any_second[T: (int, Any)](xs: list[T]) -> T:
+    raise NotImplementedError
+
+
+def inv_any_first_locked[T: (Any, int)](v: T, xs: list[T]) -> T:
+    return v
+
+
+def check_never_constraints(
+    never_list: list[Never],
+    never_cb: Callable[[Never], None],
+) -> None:
+    reveal_type(inv_with_never(never_list), expected_text="Never")
+    reveal_type(cb_with_never(never_cb), expected_text="Never")
+    reveal_type(inv_tuple_with_never(empty_tuples), expected_text="Never")
+    reveal_type(inv_any_first(never_list), expected_text="Any")
+    reveal_type(inv_any_second(never_list), expected_text="Any")
+    # This should generate an error because T is already locked to int.
+    inv_any_first_locked(1, never_list)
 
