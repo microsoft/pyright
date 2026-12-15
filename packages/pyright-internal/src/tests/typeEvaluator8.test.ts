@@ -570,6 +570,12 @@ test('Enum22', () => {
     );
 });
 
+test('Enum23', () => {
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['enum23.py']);
+
+    TestUtils.validateResults(analysisResults, 2);
+});
+
 test('Optional1', () => {
     const configOptions = new ConfigOptions(Uri.empty());
 

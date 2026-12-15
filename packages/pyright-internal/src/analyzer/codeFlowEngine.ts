@@ -307,10 +307,11 @@ export function getCodeFlowEngine(
             let flowNodeTypeCache: CodeFlowTypeCache;
             if (
                 reference !== undefined &&
-                reference.nodeType === ParseNodeType.Name &&
+                (reference.nodeType === ParseNodeType.Name ||
+                    reference.nodeType === ParseNodeType.AssignmentExpression) &&
                 options?.targetSymbolId !== undefined
             ) {
-                referenceKey = reference.d.value;
+                referenceKey = reference.nodeType === ParseNodeType.Name ? reference.d.value : reference.d.name.d.value;
                 flowNodeTypeCache = getFlowNodeTypeCacheForName(referenceKey, options.targetSymbolId);
             } else {
                 referenceKey = reference !== undefined ? createKeyForReference(reference) : undefined;

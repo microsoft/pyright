@@ -890,7 +890,7 @@ export function createTypeCompatibility(context: Context) {
             // If the srcType is a literal, try to use the fast-path lookup
             // in case the destType is a union with hundreds of literals.
             return true;
-        } else if (!requiresSpecialization(destType) || (!constraints && !diag)) {
+        } else if ((!constraints && !diag) || !requiresSpecialization(destType)) {
             // Does the union contain any type variables that need to be solved?
             // If not (or if there is no constraint tracker to populate and no diagnostic
             // ordering to preserve), we can stop at the first matching subtype.

@@ -1728,9 +1728,10 @@ export namespace ClassType {
             !isBuiltIn(parentClassType, 'Generic') &&
             !isBuiltIn(parentClassType, 'object') &&
             !isBuiltIn(parentClassType, 'property') &&
-            !(subclassDepth > 0 && isBuiltIn(parentClassType, 'type'))
+            !isBuiltIn(parentClassType, 'type')
         ) {
             let found = false;
+            let hasUnknown = false;
             const parentHasLiteral = parentClassType.priv.literalValue !== undefined;
             for (let i = 1; i < mro.length; i++) {
                 const mroClass = mro[i];
@@ -1740,17 +1741,19 @@ export namespace ClassType {
                         break;
                     }
                 } else if (isAnyOrUnknown(mroClass)) {
-                    found = true;
+                    hasUnknown = true;
                     break;
                 }
             }
 
-            if (!found) {
-                return false;
-            }
+            if (!hasUnknown) {
+                if (!found) {
+                    return false;
+                }
 
-            if (!inheritanceChain) {
-                return true;
+                if (!inheritanceChain) {
+                    return true;
+                }
             }
         }
 
@@ -2867,6 +2870,10 @@ export namespace TypeCondition {
     }
 }
 
+function _getEnumLiteralMapKey(classType: ClassType, enumLiteral: EnumLiteral): string {
+    return `${classType.shared.typeSourceId}:${enumLiteral.getName()}`;
+}
+
 export interface LiteralTypes {
     literalStrMap: Map<string, UnionableType> | undefined;
     literalIntMap: Map<bigint | number, UnionableType> | undefined;
@@ -2944,7 +2951,7 @@ export namespace UnionType {
                     literalMaps.literalEnumMap = new Map<string, UnionableType>();
                 }
                 const enumLiteral = newType.priv.literalValue as EnumLiteral;
-                literalMaps.literalEnumMap.set(enumLiteral.getName(), newType);
+                literalMaps.literalEnumMap.set(_getEnumLiteralMapKey(newType, enumLiteral), newType);
             }
         }
 
@@ -2981,7 +2988,7 @@ export namespace UnionType {
                 return literalMaps.literalIntMap.has(subtype.priv.literalValue as number | bigint);
             } else if (ClassType.isEnumClass(subtype) && literalMaps.literalEnumMap !== undefined) {
                 const enumLiteral = subtype.priv.literalValue as EnumLiteral;
-                return literalMaps.literalEnumMap.has(enumLiteral.getName());
+                return literalMaps.literalEnumMap.has(_getEnumLiteralMapKey(subtype, enumLiteral));
             }
         }
 
@@ -4484,7 +4491,12 @@ function _addTypeIfUnique(unionType: UnionType, typeToAdd: UnionableType, elideR
             literalMaps.literalEnumMap !== undefined
         ) {
             const enumLiteral = typeToAdd.priv.literalValue as EnumLiteral;
-            _addLiteralTypeIfUnique(unionType, literalMaps.literalEnumMap, enumLiteral.getName(), typeToAdd);
+            _addLiteralTypeIfUnique(
+                unionType,
+                literalMaps.literalEnumMap,
+                _getEnumLiteralMapKey(typeToAdd, enumLiteral),
+                typeToAdd
+            );
             return;
         }
     }
