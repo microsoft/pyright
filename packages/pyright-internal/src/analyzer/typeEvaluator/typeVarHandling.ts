@@ -459,11 +459,11 @@ export function createTypeVarHandling(context: Context) {
             return type;
         }
 
-        const newType = combineTypes(newSubtypes);
+        let newType = combineTypes(newSubtypes);
 
         // Do our best to retain type aliases.
         if (newType.category === TypeCategory.Union) {
-            UnionType.addTypeAliasSource(newType, type);
+            newType = UnionType.cloneWithTypeAliasSource(newType, type);
         }
         return newType;
     }

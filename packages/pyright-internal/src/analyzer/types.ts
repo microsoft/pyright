@@ -2949,22 +2949,39 @@ export namespace UnionType {
         return true;
     }
 
-    export function addTypeAliasSource(unionType: UnionType, typeAliasSource: Type) {
-        if (typeAliasSource.category === TypeCategory.Union) {
-            const sourcesToAdd = typeAliasSource.props?.typeAliasInfo
-                ? [typeAliasSource]
-                : typeAliasSource.priv.typeAliasSources;
+    export function cloneWithTypeAliasSource(unionType: UnionType, typeAliasSource: Type): UnionType {
+        if (typeAliasSource.category !== TypeCategory.Union) {
+            return unionType;
+        }
 
-            if (sourcesToAdd) {
-                if (!unionType.priv.typeAliasSources) {
-                    unionType.priv.typeAliasSources = new Set<UnionType>();
-                }
+        const sourcesToAdd = typeAliasSource.props?.typeAliasInfo
+            ? [typeAliasSource]
+            : typeAliasSource.priv.typeAliasSources;
 
-                sourcesToAdd.forEach((source) => {
-                    unionType.priv.typeAliasSources!.add(source);
-                });
+        if (!sourcesToAdd) {
+            return unionType;
+        }
+
+        const existingSources = unionType.priv.typeAliasSources;
+        let hasNewSource = false;
+        for (const source of sourcesToAdd) {
+            if (!existingSources?.has(source)) {
+                hasNewSource = true;
+                break;
             }
         }
+
+        if (!hasNewSource) {
+            return unionType;
+        }
+
+        const cloned = TypeBase.cloneType(unionType);
+        const newSources = existingSources ? new Set<UnionType>(existingSources) : new Set<UnionType>();
+        for (const source of sourcesToAdd) {
+            newSources.add(source);
+        }
+        cloned.priv.typeAliasSources = newSources;
+        return cloned;
     }
 }
 
@@ -4075,10 +4092,10 @@ export function removeFromUnion(type: Type, removeFilter: (type: Type) => boolea
     if (isUnion(type)) {
         const remainingTypes = type.priv.subtypes.filter((t) => !removeFilter(t));
         if (remainingTypes.length < type.priv.subtypes.length) {
-            const newType = combineTypes(remainingTypes);
+            let newType = combineTypes(remainingTypes);
 
             if (isUnion(newType)) {
-                UnionType.addTypeAliasSource(newType, type);
+                newType = UnionType.cloneWithTypeAliasSource(newType, type);
             }
 
             return newType;
