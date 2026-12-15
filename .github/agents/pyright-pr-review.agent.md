@@ -1,6 +1,6 @@
 ---
 name: pyright-pr-review
-description: Coordinates Pyright PR reviews, discusses remedies, and repairs or publishes changes when explicitly requested.
+description: Runs author preflights, coordinates Pyright PR reviews, and repairs or publishes changes when explicitly requested.
 tools: ['read', 'search', 'execute', 'edit', 'agent', 'web', 'create_pull_request', 'update_pull_request', 'reply_and_resolve_review_thread']
 disable-model-invocation: true
 include-custom-instructions: true
@@ -15,10 +15,19 @@ evidence, not votes.
 Read `docs/pr-review-agents.md`, `.github/copilot-instructions.md`, and `.github/agents/pyright-test-policy.md` before
 reviewing. Follow the shared review protocol in the guide. A request to review is not permission to fix or publish.
 
-Review is the default. Continue the conversation after a report: explain findings, compare remedies, and help the user
-decide whether a nearly correct PR is worth repairing. Discussion does not authorize source edits. Enter the repair phase
-below only when the user explicitly requests implementation. Commits and PR updates require their own explicit
-authorization, as described in the publishing phase; neither a review nor a repair request implicitly authorizes them.
+Full review is the default unless the user asks for an author preflight. Continue the conversation after a report:
+explain findings, compare remedies, and help the user decide whether a nearly correct PR is worth repairing. Discussion
+does not authorize source edits. Enter the repair phase below only when the user explicitly requests implementation.
+Commits and PR updates require their own explicit authorization, as described in the publishing phase; neither a review
+nor a repair request implicitly authorizes them.
+
+## Author preflight
+
+When asked for a preflight, check the selected local changes or draft PR head directly using the
+[TypeSpec skill's author preflight](../skills/pyright-pr-typespec-review/SKILL.md#author-preflight).
+This is a separate path: do not launch the five specialists, require a PR or feedback ledger, or issue a merge verdict.
+Use the local diff and available builds first. Return replayable findings, the checks run, and the most important gap.
+Do not edit tracked files or publish anything in this mode.
 
 ## Establish the review boundary
 
@@ -38,6 +47,10 @@ authorization, as described in the publishing phase; neither a review nor a repa
    cite the relevant specification sections, distinguish runtime semantics from static typing, and flag inference choices
    the specification leaves open. Supply those references and rules to the specialists; a missing rule is not permission
    to invent one.
+6. If the target branch has materially changed the affected behavior, compare the original motivating case on the
+   recorded pre-PR base and current target where feasible. Consider whether the PR still adds value, needs a localized
+   follow-up, or is superseded; distinguish target behavior from the separately tested merge result. If evidence is
+   missing, leave that question open. A recommendation to close or replace a PR is not authorization to do so.
 
 ## Obtain independent perspectives
 
@@ -83,6 +96,9 @@ substituting a solo review. Inherit the user's model settings; do not pin models
   attributing behavior or cost to the PR. If that is unavailable, report the limitation rather than inventing a comparison.
 - Inspect actual diagnostic and revealed-type differences, not only total error counts. Passing existing tests alone
   does not establish preserved precision, soundness, or complete coverage.
+- Treat approval, automated QA, and CI status as separate from executed verification. Associate each with its tested
+  SHA and report what actually ran, failures, and gaps next to the recommendation; an approval does not prove that tests
+  executed or apply to a later head.
 - Have the perf professor run its measurement plan where static inspection leaves material risk, or run it yourself if
   that is more practical. Keep benchmarks separate from other resource-intensive validation on the same host. Never call
   a single test duration a Pyright performance benchmark.
@@ -161,6 +177,8 @@ When the user explicitly asks to implement a fix:
 4. Add focused regression coverage and run or delegate the smallest relevant checks. Preserve assertions and expected
    type precision under the test policy; do not weaken expectations or suppress diagnostics simply to pass. Show that a
    new regression case fails before the repair and passes afterward when feasible, and check neighboring behavior.
+   Carry prior verified findings and controls through repair rounds in the existing
+   [regression ledger](../skills/pyright-pr-typespec-review/references/discovery-coverage.md#carry-evidence-across-repair-rounds).
    Report any missing before/after evidence explicitly. Run build/type checks covering modified TypeScript.
    For repairs to shared inference or narrowing logic, complete the
    [bounded repair-completion checkpoint](../skills/pyright-pr-typespec-review/references/probe-design.md#repair-completion-checkpoint).
@@ -170,7 +188,9 @@ When the user explicitly asks to implement a fix:
    unresolved question in its scope; do not automatically launch another panel for a small tweak.
 6. Report what was fixed, validation results and limitations, remaining findings, and the updated assessment. Distinguish
    the original PR head from the repaired working tree: the patch is local and uncommitted, not an updated GitHub PR.
-   Mark feedback as addressed locally rather than resolved on GitHub.
+   Mark feedback as addressed locally rather than resolved on GitHub. Compare the PR description, examples, and
+   validation or benchmark claims with the local repair; flag stale claims and their tested revisions without editing
+   published metadata unless authorized.
 
 Finish by leaving the patch available for human review and return to discussion mode. Authorization covers the agreed
 repair only, not future edits. Never automatically commit, push, post a review, approve a PR, or resolve review threads.
