@@ -597,7 +597,7 @@ test('Comprehension11', () => {
 test('Comprehension12', () => {
     const analysisResults = TestUtils.typeAnalyzeSampleFiles(['comprehension12.py']);
 
-    TestUtils.validateResults(analysisResults, 12);
+    TestUtils.validateResults(analysisResults, 13);
 });
 
 test('Comprehension13', () => {

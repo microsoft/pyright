@@ -115,6 +115,10 @@ class AsyncGeneratorFinder extends ParseTreeWalker {
 
     override visitComprehension(node: ComprehensionNode): boolean {
         if (node.d.isGenerator) {
+            // A nested generator expression's leftmost iterable executes eagerly in the enclosing scope.
+            if (node.d.forIfNodes[0]?.nodeType === ParseNodeType.ComprehensionFor) {
+                this.walk(node.d.forIfNodes[0].d.iterableExpr);
+            }
             return false;
         }
 
@@ -930,12 +934,15 @@ export function createCollectionInference(context: Context) {
         });
         let type: Type = UnknownType.create();
 
-        if (node.d.isGenerator) {
+        if (!isAsync && node.d.isGenerator) {
             const asyncGeneratorFinder = new AsyncGeneratorFinder();
             asyncGeneratorFinder.walk(node.d.expr);
+            if (node.d.forIfNodes[0]?.nodeType === ParseNodeType.ComprehensionFor) {
+                asyncGeneratorFinder.walk(node.d.forIfNodes[0].d.targetExpr);
+            }
             asyncGeneratorFinder.walkMultiple(node.d.forIfNodes.slice(1));
             isAsync ||= asyncGeneratorFinder.found;
-        } else if (ParseTreeUtils.containsAwaitNode(node.d.expr)) {
+        } else if (!isAsync && ParseTreeUtils.containsAwaitNode(node.d.expr)) {
             isAsync = true;
         }
 

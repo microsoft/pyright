@@ -81,3 +81,26 @@ async def nested_async_comprehensions(values: AsyncIterable[int]) -> None:
     next(body())  # This should generate an error because an async generator isn't a synchronous iterator.
     async for value in body():
         reveal_type(value, expected_text="list[int]")
+
+
+async def get_vals() -> list[int]:
+    return [1]
+
+
+async def get_idx() -> int:
+    return 0
+
+
+async def nested_generator_eager_first_iterable(values: AsyncIterable[int]) -> None:
+    nested_await = ((x for x in await get_vals()) for _ in [0])
+    reveal_type(nested_await, expected_text="AsyncGenerator[Generator[int, None, None], None]")
+    next(nested_await)  # This should generate an error.
+    async for inner in nested_await:
+        reveal_type(inner, expected_text="Generator[int, None, None]")
+
+    nested_async_comp = ((x for x in [v async for v in values]) for _ in [0])
+    reveal_type(nested_async_comp, expected_text="AsyncGenerator[Generator[int, None, None], None]")
+
+    target_buf = [0]
+    target_await = (target_buf for target_buf[await get_idx()] in [0])
+    reveal_type(target_await, expected_text="AsyncGenerator[list[int], None]")
