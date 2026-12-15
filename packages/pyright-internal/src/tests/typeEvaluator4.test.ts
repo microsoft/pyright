@@ -140,6 +140,16 @@ test('CallSite14', () => {
     TestUtils.validateResults(analysisResults, 0);
 });
 
+test('CallSite15', () => {
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['callSite15.py']);
+    TestUtils.validateResults(analysisResults, 0, 0, 4);
+});
+
+test('CallSite16', () => {
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['callSite16.py']);
+    TestUtils.validateResults(analysisResults, 4);
+});
+
 test('FString1', () => {
     const configOptions = new ConfigOptions(Uri.empty());
 

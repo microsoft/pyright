@@ -17951,10 +17951,49 @@ export function createTypeEvaluator(
                 if (contextualReturnType) {
                     returnType = contextualReturnType;
 
-                    if (type.shared.declaration?.node) {
-                        // Externalize any TypeVars that appear in the type.
-                        const liveScopeIds = getTypeVarScopesForNode(type.shared.declaration.node);
-                        returnType = makeTypeVarsFree(returnType, liveScopeIds);
+                    if (declNode) {
+                        const liveScopeIds = getTypeVarScopesForNode(declNode);
+                        const callSiteScopeIds = getTypeVarScopesForNode(callSiteInfo.errorNode);
+                        const calleeScopeId = type.shared.typeVarScopeId;
+                        const methodClass = type.shared.methodClass;
+                        const methodClassScopeId = methodClass?.shared.typeVarScopeId;
+
+                        let isReceiverSameBoundClassScope = false;
+                        if (
+                            methodClassScopeId &&
+                            methodClass &&
+                            type.priv.boundToType &&
+                            type.priv.boundToType.shared.typeVarScopeId === methodClassScopeId
+                        ) {
+                            const typeParams = methodClass.shared.typeParams;
+                            const typeArgs = type.priv.boundToType.priv.typeArgs;
+                            const boundMethodClassScopeId = TypeVarType.makeBoundScopeId(methodClassScopeId);
+                            if (!typeArgs) {
+                                isReceiverSameBoundClassScope = true;
+                            } else if (typeArgs.length === typeParams.length) {
+                                isReceiverSameBoundClassScope = typeArgs.every(
+                                    (arg, index) =>
+                                        isTypeVar(arg) &&
+                                        arg.priv.scopeId === boundMethodClassScopeId &&
+                                        arg.shared === typeParams[index].shared
+                                );
+                            }
+                        }
+
+                        // Externalize TypeVars that are out of scope at the call site,
+                        // always free the callee's own TypeVars (for recursive calls), and
+                        // free methodClass TypeVars unless the receiver shares the same
+                        // bound class TypeVars.
+                        const scopesToFree = liveScopeIds.filter((scopeId) => {
+                            if (scopeId === methodClassScopeId) {
+                                return !isReceiverSameBoundClassScope || !callSiteScopeIds.includes(scopeId);
+                            }
+                            if (scopeId === calleeScopeId) {
+                                return true;
+                            }
+                            return !callSiteScopeIds.includes(scopeId);
+                        });
+                        returnType = makeTypeVarsFree(returnType, scopesToFree);
                     }
                 }
             }
