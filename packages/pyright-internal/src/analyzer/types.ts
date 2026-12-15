@@ -1320,13 +1320,19 @@ export namespace ClassType {
         }
 
         if (className !== undefined) {
-            const classArray = Array.isArray(className) ? className : [className];
-            return classArray.some(
-                (name) =>
-                    name === classType.shared.name ||
-                    name === classType.shared.fullName ||
-                    name === classType.priv.aliasName
-            );
+            const sharedName = classType.shared.name;
+            const sharedFullName = classType.shared.fullName;
+            const aliasName = classType.priv.aliasName;
+            if (typeof className === 'string') {
+                return className === sharedName || className === sharedFullName || className === aliasName;
+            }
+            for (let i = 0; i < className.length; i++) {
+                const name = className[i];
+                if (name === sharedName || name === sharedFullName || name === aliasName) {
+                    return true;
+                }
+            }
+            return false;
         }
 
         return true;
@@ -1710,6 +1716,45 @@ export namespace ClassType {
                 inheritanceChain.push(subclassType);
             }
             return true;
+        }
+
+        // Fast path using the precomputed flat MRO to avoid exponential diamond
+        // DFS over baseClasses, especially on the common negative case.
+        // Skip Generic because computeMroLinearization can filter Generic out
+        // of the MRO while leaving it in baseClasses.
+        const mro = subclassType.shared.mro;
+        if (
+            mro.length > 1 &&
+            !isBuiltIn(parentClassType, 'Generic') &&
+            !isBuiltIn(parentClassType, 'object') &&
+            !isBuiltIn(parentClassType, 'property') &&
+            !isBuiltIn(parentClassType, 'type')
+        ) {
+            let found = false;
+            let hasUnknown = false;
+            const parentHasLiteral = parentClassType.priv.literalValue !== undefined;
+            for (let i = 1; i < mro.length; i++) {
+                const mroClass = mro[i];
+                if (isInstantiableClass(mroClass)) {
+                    if (!parentHasLiteral && isSameGenericClass(mroClass, parentClassType)) {
+                        found = true;
+                        break;
+                    }
+                } else if (isAnyOrUnknown(mroClass)) {
+                    hasUnknown = true;
+                    break;
+                }
+            }
+
+            if (!hasUnknown) {
+                if (!found) {
+                    return false;
+                }
+
+                if (!inheritanceChain) {
+                    return true;
+                }
+            }
         }
 
         for (const baseClass of subclassType.shared.baseClasses) {
@@ -2499,8 +2544,18 @@ export namespace FunctionType {
         }
 
         if (name !== undefined) {
-            const functionArray = Array.isArray(name) ? name : [name];
-            return functionArray.some((name) => name === type.shared.name || name === type.shared.fullName);
+            const sharedName = type.shared.name;
+            const sharedFullName = type.shared.fullName;
+            if (typeof name === 'string') {
+                return name === sharedName || name === sharedFullName;
+            }
+            for (let i = 0; i < name.length; i++) {
+                const n = name[i];
+                if (n === sharedName || n === sharedFullName) {
+                    return true;
+                }
+            }
+            return false;
         }
 
         return true;
@@ -2815,6 +2870,10 @@ export namespace TypeCondition {
     }
 }
 
+function _getEnumLiteralMapKey(classType: ClassType, enumLiteral: EnumLiteral): string {
+    return `${classType.shared.typeSourceId}:${enumLiteral.getName()}`;
+}
+
 export interface LiteralTypes {
     literalStrMap: Map<string, UnionableType> | undefined;
     literalIntMap: Map<bigint | number, UnionableType> | undefined;
@@ -2892,7 +2951,7 @@ export namespace UnionType {
                     literalMaps.literalEnumMap = new Map<string, UnionableType>();
                 }
                 const enumLiteral = newType.priv.literalValue as EnumLiteral;
-                literalMaps.literalEnumMap.set(enumLiteral.getName(), newType);
+                literalMaps.literalEnumMap.set(_getEnumLiteralMapKey(newType, enumLiteral), newType);
             }
         }
 
@@ -2929,7 +2988,7 @@ export namespace UnionType {
                 return literalMaps.literalIntMap.has(subtype.priv.literalValue as number | bigint);
             } else if (ClassType.isEnumClass(subtype) && literalMaps.literalEnumMap !== undefined) {
                 const enumLiteral = subtype.priv.literalValue as EnumLiteral;
-                return literalMaps.literalEnumMap.has(enumLiteral.getName());
+                return literalMaps.literalEnumMap.has(_getEnumLiteralMapKey(subtype, enumLiteral));
             }
         }
 
@@ -4432,7 +4491,12 @@ function _addTypeIfUnique(unionType: UnionType, typeToAdd: UnionableType, elideR
             literalMaps.literalEnumMap !== undefined
         ) {
             const enumLiteral = typeToAdd.priv.literalValue as EnumLiteral;
-            _addLiteralTypeIfUnique(unionType, literalMaps.literalEnumMap, enumLiteral.getName(), typeToAdd);
+            _addLiteralTypeIfUnique(
+                unionType,
+                literalMaps.literalEnumMap,
+                _getEnumLiteralMapKey(typeToAdd, enumLiteral),
+                typeToAdd
+            );
             return;
         }
     }
