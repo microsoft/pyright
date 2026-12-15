@@ -29,6 +29,7 @@ import {
     isOverloaded,
     isTypeSame,
     isTypeVar,
+    isUnion,
     OverloadedType,
     OverloadResultType,
     Type,
@@ -193,6 +194,66 @@ test('Solved generic aliases retain identity unless an argument changes', () => 
             assert.strictEqual(FunctionType.getParamType(source, 0), typeParams[1]);
         }
     }
+});
+
+test('Solved flattened union aliases update typeAliasSources without leaking stale TypeVars', () => {
+    const typeParamT = TypeVarType.cloneForScopeId(
+        TypeVarType.createInstance('T'),
+        'class-scope',
+        'C',
+        TypeVarScopeType.Class
+    );
+    const typeParamU = TypeVarType.cloneForScopeId(
+        TypeVarType.createInstance('U'),
+        'func-scope',
+        'f',
+        TypeVarScopeType.Function
+    );
+    const plain = ClassType.cloneAsInstance(createClass('Plain'));
+    const otherClass = createClass('Other');
+    otherClass.shared.typeSourceId = 1;
+    const other = ClassType.cloneAsInstance(otherClass);
+    const replacement = ClassType.cloneAsInstance(createClass('Replacement'));
+
+    const aliasUnion = combineTypes([plain, other]);
+    assert.ok(isUnion(aliasUnion));
+    const aliasSource = TypeBase.cloneForTypeAlias(aliasUnion, {
+        shared: {
+            name: 'Alias',
+            fullName: 'test.Alias',
+            moduleName: 'test',
+            fileUri: Uri.empty(),
+            typeVarScopeId: 'alias-scope',
+            isTypeAliasType: true,
+            typeParams: [typeParamT],
+            computedVariance: undefined,
+        },
+        typeArgs: [typeParamT],
+    });
+    const flattened = combineTypes([aliasSource, typeParamU]);
+    assert.ok(isUnion(flattened));
+    assert.strictEqual(flattened.priv.typeAliasSources?.size, 1);
+
+    const unrelatedSolution = new ConstraintSolution();
+    const unrelatedVar = TypeVarType.cloneForScopeId(
+        TypeVarType.createInstance('V'),
+        'unrelated-scope',
+        'V',
+        TypeVarScopeType.Function
+    );
+    unrelatedSolution.setType(unrelatedVar, replacement);
+    assert.strictEqual(applySolvedTypeVars(flattened, unrelatedSolution), flattened);
+
+    const solution = new ConstraintSolution();
+    solution.setType(typeParamT, replacement);
+    const result = applySolvedTypeVars(flattened, solution);
+
+    assert.ok(isUnion(result));
+    assert.notStrictEqual(result, flattened);
+    assert.strictEqual(result.priv.typeAliasSources?.size, 1);
+    const updatedSource = [...result.priv.typeAliasSources!][0];
+    assert.strictEqual(updatedSource.props?.typeAliasInfo?.typeArgs?.[0], replacement);
+    assert.strictEqual([...flattened.priv.typeAliasSources!][0].props?.typeAliasInfo?.typeArgs?.[0], typeParamT);
 });
 
 test('Solved callable types preserve parameters and defaults before the first replacement', () => {

@@ -797,6 +797,16 @@ test('TypeAlias22', () => {
     TestUtils.validateResults(analysisResults, 6);
 });
 
+test('TypeAlias23', () => {
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['typeAlias23.py']);
+
+    TestUtils.validateResults(analysisResults, 2);
+    for (const error of analysisResults[0].errors) {
+        assert.ok(error.message.includes('Alias[int] | set[U@union]'), error.message);
+        assert.ok(!error.message.includes('T@C'), error.message);
+    }
+});
+
 test('RecursiveTypeAlias1', () => {
     const analysisResults = TestUtils.typeAnalyzeSampleFiles(['recursiveTypeAlias1.py']);
 
