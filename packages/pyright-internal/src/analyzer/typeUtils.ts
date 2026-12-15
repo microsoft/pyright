@@ -3925,26 +3925,60 @@ export class TypeVarTransformer {
     }
 
     transformGenericTypeAlias(type: Type, recursionCount: number) {
-        const aliasInfo = type.props?.typeAliasInfo;
+        let updatedType = type;
+
+        const aliasInfo = updatedType.props?.typeAliasInfo;
         if (
-            !aliasInfo ||
-            !aliasInfo.shared.typeParams ||
-            !aliasInfo.typeArgs ||
-            (isTypeVar(type) && type.shared.recursiveAlias)
+            aliasInfo &&
+            aliasInfo.shared.typeParams &&
+            aliasInfo.typeArgs &&
+            !(isTypeVar(updatedType) && updatedType.shared.recursiveAlias)
         ) {
-            return type;
+            let requiresUpdate = false;
+            const newTypeArgs = aliasInfo.typeArgs.map((typeArg) => {
+                const updatedTypeArg = this.apply(typeArg, recursionCount);
+                if (typeArg !== updatedTypeArg) {
+                    requiresUpdate = true;
+                }
+                return updatedTypeArg;
+            });
+
+            if (requiresUpdate) {
+                updatedType = TypeBase.cloneForTypeAlias(updatedType, { ...aliasInfo, typeArgs: newTypeArgs });
+            }
         }
 
-        let requiresUpdate = false;
-        const newTypeArgs = aliasInfo.typeArgs.map((typeArg) => {
-            const updatedType = this.apply(typeArg, recursionCount);
-            if (type !== updatedType) {
-                requiresUpdate = true;
+        if (isUnion(updatedType) && updatedType.priv.typeAliasSources) {
+            let newTypeAliasSources: Set<UnionType> | undefined;
+            const existingSources = updatedType.priv.typeAliasSources;
+            for (const source of existingSources) {
+                const updatedSource = this.apply(source, recursionCount);
+                if (updatedSource !== source) {
+                    if (!newTypeAliasSources) {
+                        newTypeAliasSources = new Set<UnionType>();
+                        for (const priorSource of existingSources) {
+                            if (priorSource === source) {
+                                break;
+                            }
+                            newTypeAliasSources.add(priorSource);
+                        }
+                    }
+                    if (isUnion(updatedSource)) {
+                        newTypeAliasSources.add(updatedSource);
+                    }
+                } else if (newTypeAliasSources) {
+                    newTypeAliasSources.add(source);
+                }
             }
-            return updatedType;
-        });
 
-        return requiresUpdate ? TypeBase.cloneForTypeAlias(type, { ...aliasInfo, typeArgs: newTypeArgs }) : type;
+            if (newTypeAliasSources) {
+                const clonedUnion = TypeBase.cloneType(updatedType);
+                clonedUnion.priv.typeAliasSources = newTypeAliasSources.size > 0 ? newTypeAliasSources : undefined;
+                updatedType = clonedUnion;
+            }
+        }
+
+        return updatedType;
     }
 
     transformConditionalType(type: Type, recursionCount: number): Type {
