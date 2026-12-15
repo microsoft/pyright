@@ -1052,6 +1052,37 @@ function assignConstrainedTypeVar(
     const curLowerBound = curEntry?.lowerBound;
     let retainLiterals = false;
 
+    // Never is assignable to any constraint in a covariant context without
+    // locking the TypeVar to a specific constraint. In invariant or
+    // contravariant contexts, Never is only compatible if one of the
+    // constraints itself is Never, Any, or Unknown; otherwise reject it
+    // instead of falling through to the covariant constraint loop below.
+    const isInvariant = (flags & AssignTypeFlags.Invariant) !== 0;
+    const isContravariant = (flags & AssignTypeFlags.Contravariant) !== 0;
+    const isPopulateExpectedType = (flags & AssignTypeFlags.PopulateExpectedType) !== 0;
+    const isUpperBound = isPopulateExpectedType ? !isContravariant : isContravariant;
+    if (isNever(concreteSrcType)) {
+        if (!isInvariant && !isUpperBound) {
+            return true;
+        }
+
+        const matchingConstraint =
+            destType.shared.constraints.find((constraint) => isNever(constraint)) ??
+            destType.shared.constraints.find((constraint) => isAnyOrUnknown(constraint));
+        if (!matchingConstraint || (curLowerBound && !isAnyOrUnknown(curLowerBound) && !isNever(curLowerBound))) {
+            diag?.addMessage(
+                LocAddendum.typeConstrainedTypeVar().format({
+                    type: evaluator.printType(srcType),
+                    name: destType.shared.name,
+                })
+            );
+            return false;
+        }
+
+        constraints?.setBounds(destType, matchingConstraint, curUpperBound);
+        return true;
+    }
+
     if (isTypeVar(srcType)) {
         if (
             evaluator.assignType(
