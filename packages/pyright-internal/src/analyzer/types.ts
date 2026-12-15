@@ -4352,35 +4352,39 @@ function _combineWideTypes(
             }
 
             if (classByName !== undefined) {
-                let candidates: number | readonly number[] | undefined;
-                if (isClass(subtype)) {
-                    if (ClassType.isBuiltIn(subtype)) {
-                        const sameName = classByName.get(subtype.shared.fullName);
-                        let hasNonBuiltInCollision = false;
-                        if (typeof sameName === 'number') {
-                            hasNonBuiltInCollision = !ClassType.isBuiltIn(
-                                newUnionType.priv.subtypes[sameName] as ClassType
-                            );
-                        } else if (sameName !== undefined) {
-                            for (let k = 0; k < sameName.length; k++) {
-                                if (!ClassType.isBuiltIn(newUnionType.priv.subtypes[sameName[k]] as ClassType)) {
-                                    hasNonBuiltInCollision = true;
-                                    break;
+                if (_isLiteralMapCandidate(newUnionType, subtype)) {
+                    _addTypeIfUniqueIndexed(newUnionType, subtype, elideRedundantLiterals, emptyCandidateIndices);
+                } else {
+                    let candidates: number | readonly number[] | undefined;
+                    if (isClass(subtype)) {
+                        if (ClassType.isBuiltIn(subtype)) {
+                            const sameName = classByName.get(subtype.shared.fullName);
+                            let hasNonBuiltInCollision = false;
+                            if (typeof sameName === 'number') {
+                                hasNonBuiltInCollision = !ClassType.isBuiltIn(
+                                    newUnionType.priv.subtypes[sameName] as ClassType
+                                );
+                            } else if (sameName !== undefined) {
+                                for (let k = 0; k < sameName.length; k++) {
+                                    if (!ClassType.isBuiltIn(newUnionType.priv.subtypes[sameName[k]] as ClassType)) {
+                                        hasNonBuiltInCollision = true;
+                                        break;
+                                    }
                                 }
                             }
+                            candidates = hasNonBuiltInCollision ? undefined : builtInClassIndices;
+                        } else {
+                            candidates = classByName.get(subtype.shared.fullName) ?? emptyCandidateIndices;
                         }
-                        candidates = hasNonBuiltInCollision ? undefined : builtInClassIndices;
                     } else {
-                        candidates = classByName.get(subtype.shared.fullName) ?? emptyCandidateIndices;
+                        candidates = nonClassIndices;
                     }
-                } else {
-                    candidates = nonClassIndices;
-                }
 
-                if (candidates === undefined) {
-                    _addTypeIfUnique(newUnionType, subtype, elideRedundantLiterals);
-                } else {
-                    _addTypeIfUniqueIndexed(newUnionType, subtype, elideRedundantLiterals, candidates);
+                    if (candidates === undefined) {
+                        _addTypeIfUnique(newUnionType, subtype, elideRedundantLiterals);
+                    } else {
+                        _addTypeIfUniqueIndexed(newUnionType, subtype, elideRedundantLiterals, candidates);
+                    }
                 }
             } else {
                 _addTypeIfUnique(newUnionType, subtype, elideRedundantLiterals);

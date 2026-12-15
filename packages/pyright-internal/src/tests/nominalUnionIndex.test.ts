@@ -136,6 +136,11 @@ test('NominalUnionIndexHeterogeneousUnions', () => {
     );
     compare([...classes, sameNameNonBuiltIn, strCls]);
     compare([...classes, strCls, sameNameNonBuiltIn]);
+
+    const wideStrLiterals = Array.from({ length: 200 }, (_, i) => ClassType.cloneWithLiteral(strCls, `s${i}`));
+    compare([...classes, ...wideStrLiterals, wideStrLiterals[0]]);
+    compare([...classes, ...wideStrLiterals, strCls], undefined, true);
+    compare([...classes, ...wideStrLiterals, strCls], undefined, false);
 });
 
 test('NominalUnionIndexNativeDiagnosticParity', () => {
