@@ -151,3 +151,83 @@ class ClassWithUnreachableAssignment:
 # This should not be Unbound; dead class-body assignments do not create
 # attributes, so __getattr__ is used.
 reveal_type(ClassWithUnreachableAssignment().dead_attr, expected_text="int")
+
+
+import sys
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import datetime as config_dependency
+
+
+def example_with_not_type_checking_import():
+    # This should not generate an error; the branch is unreachable only
+    # because TYPE_CHECKING is assumed true, and it runs at runtime, so its
+    # binding does not make the name always unbound.
+    if not TYPE_CHECKING:
+        import datetime as config_dependency
+    return config_dependency.datetime(2020, 1, 1)
+
+
+def example_with_version_check():
+    # This should generate an error; the branch is unreachable for the
+    # configured Python version, and the assignment still makes
+    # "variable" local, so reading it raises UnboundLocalError.
+    if sys.version_info < (3, 0):
+        variable = "local"
+    return variable
+
+
+def example_with_literal_condition():
+    # This should generate an error; "if False" is unreachable in every
+    # configuration, so the assignment makes "variable" an unbound local.
+    if False:
+        variable = "local"
+    return variable
+
+
+def example_with_literal_and_type_checking():
+    # This should generate an error; the condition is false whether or
+    # not TYPE_CHECKING is true.
+    if False and TYPE_CHECKING:
+        variable = "local"
+    return variable
+
+
+global_in_runtime_branch = 1
+
+
+def example_with_global_in_runtime_branch():
+    # The global directive applies to the whole function even though the
+    # branch is skipped during analysis.
+    if not TYPE_CHECKING:
+        global global_in_runtime_branch
+    reveal_type(global_in_runtime_branch, expected_text="int")
+    global_in_runtime_branch = 2
+
+
+def example_with_nonlocal_in_runtime_branch():
+    outer_value = 1
+
+    def inner():
+        if not TYPE_CHECKING:
+            nonlocal outer_value
+        reveal_type(outer_value, expected_text="int")
+        outer_value = 2
+
+    return inner
+
+
+runtime_only_value = "outer"
+
+
+def example_with_read_before_runtime_only_assignment():
+    # Known tradeoff, matching Pyright 1.1.413: this should not generate an
+    # error, although CPython raises UnboundLocalError here. Assignments in
+    # branches skipped only because TYPE_CHECKING is assumed true do not
+    # create local bindings, so the read resolves to the module variable.
+    result = runtime_only_value
+    reveal_type(result, expected_text="str")
+    if not TYPE_CHECKING:
+        runtime_only_value = "local"
+    return result

@@ -34,9 +34,13 @@ For a consequential changed branch, write down:
 - The stronger conclusion used to accept, reject, transform, or skip something.
 - A concrete witness that could separate those two claims, and a control where the implication is valid.
 
+For a shortcut, also name the work it replaces and the behavior that must stay equivalent. Keep its guard true while varying a condition it does not check, such as binding identity, specialization, or evaluation state. Verify what downstream consumers observe, not just whether the fast path returns a value. For example, an identifier spelled `issubclass` does not prove it binds to the builtin; a shadowed callable can leave a branch reachable that builtin-specific narrowing would incorrectly skip. Check the diagnostic inside that branch.
+
 For example, failure of containment in both directions does not prove that two sets are disjoint. Construct a shared member instead of treating failed containment checks as an overlap oracle. Similarly, finding an applicable operation does not by itself establish its result type, runtime completion, or permission to discard later alternatives. Read and exercise the actual contracts; these are reasoning prompts, not presumed bugs in every use of such helpers.
 
 Trace where the new result goes next. A positional check followed by an aggregate check, or a precise result reduced to a boolean and then recomputed, can lose the fact that justified the earlier decision. Probe the boundary between those stages as well as the stages separately. Reuse of an existing helper is not sufficient evidence that it establishes the new caller's required property.
+
+For shared state, make the sequence part of the repro. For example, run a starred tuple match before an independent match that relies on the same cached tuple shape. Compare the second match with and without the first so that a passing standalone match cannot hide the state leak. For aliases, distinguish mutating the current object from mutating an old alias after rebinding.
 
 ## Coverage belongs to a hypothesis and a combination
 
@@ -54,6 +58,22 @@ The record can be much smaller than the test set: group equivalent cases when th
 After a failure, retain its triggering relation while varying relevant surroundings. Renaming identifiers, rebinding a receiver, nesting a value, or changing an equivalent spelling can be useful transformations when the affected paths justify them. Check that each transformation still satisfies the original oracle; syntax changes are not automatically semantics-preserving. Include nearby controls that remove the triggering relation while keeping the surroundings similar.
 
 One discovered defect can have several meaningful variants. Record their coverage without counting every variant as an independent root cause. Do not substitute a safe variant for an unsafe one, a concrete case for a generic case, or checking a value's container for checking its elements.
+
+## Carry evidence across repair rounds
+
+When a review or repair spans revisions, reuse the coverage record as a compact regression ledger. Include each verified
+finding and the relevant motivating, invalid-neighbor, and unaffected-control cases, not just the latest reported failure.
+For each entry retain its source or feedback link, independent expectation, relevant baseline and candidate revisions or
+local snapshot, exact observation, and current status. Keep historical results: a case fixed in one revision is not
+proof that a later repair still preserves it.
+
+After a repair, identify which ledger cases reach changed decisions or consumers and replay those cases on the new
+snapshot; reuse results only when the inputs, configuration and affected path remain compatible. Compare with the
+pre-repair snapshot for the repair's effect and the pre-PR baseline when needed to attribute a regression. Record passed,
+failed, and untested cases separately; if an original repro, baseline, or compatible build is unavailable, state the gap.
+Do not silently remove a case because its feedback thread was resolved. An unrelated local edit or missing evidence must
+not be attributed to the repair. This is the existing coverage record, not a second mandatory report or full-suite rerun
+after every edit.
 
 ## Follow information into its consumers
 
