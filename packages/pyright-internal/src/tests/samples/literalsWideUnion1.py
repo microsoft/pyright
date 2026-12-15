@@ -1,4 +1,4 @@
-from typing import Literal, assert_type
+from typing import Literal, Protocol, assert_type
 
 Shared = Literal[
     "m00", "m01", "m02", "m03", "m04", "m05", "m06", "m07",
@@ -36,3 +36,16 @@ def append_extra(values: list[Early]) -> None:
 def check_invariant(values: list[Shared]) -> None:
     # This should generate an error: append_extra can write outside Shared.
     append_extra(values)
+
+
+class EarlyHolder(Protocol):
+    value: Early
+
+
+class LateHolder:
+    value: Late
+
+
+def check_invariant_partial_overlap(holder: LateHolder) -> None:
+    # This should generate an error blaming Literal['z'], not an already-matched member.
+    early: EarlyHolder = holder

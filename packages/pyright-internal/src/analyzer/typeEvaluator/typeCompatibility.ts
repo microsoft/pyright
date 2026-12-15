@@ -634,6 +634,7 @@ export function createTypeCompatibility(context: Context) {
             });
             if (matchedStrings?.size) {
                 remainingSrcSubtypes = sortedSrcTypes.filter((subtype) => !matchedStrings.has(subtype));
+                sortedSrcTypes = remainingSrcSubtypes;
             }
 
             // For all remaining source subtypes, attempt to find a dest subtype
