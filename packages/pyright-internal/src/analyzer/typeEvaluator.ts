@@ -309,6 +309,7 @@ import {
     getUnknownForTypeVar,
     InferenceContext,
     invertVariance,
+    isConcreteInstanceOfClassNode,
     isDescriptorInstance,
     isEffectivelyInstantiable,
     isEllipsisType,
@@ -550,6 +551,7 @@ export function createTypeEvaluator(
     const speculativeTypeTracker = new SpeculativeTypeTracker();
     const suppressedNodeStack: SuppressedNodeStackEntry[] = [];
     const assignClassToSelfStack: AssignClassToSelfInfo[] = [];
+    const activeNewMemberAccessDecls = new Set<ParseNode>();
 
     let functionRecursionMap = new Map<number, FunctionRecursionInfo[]>();
     let codeFlowAnalyzerCache = new Map<number, CodeFlowAnalyzerCacheEntry[]>();
@@ -17351,6 +17353,52 @@ export function createTypeEvaluator(
         return memberResolution.includesVariableTypeDecl(decls);
     }
 
+    function checkNewMemberAccessDeclaration(decl: VariableDeclaration): {
+        isValid: boolean;
+        isIncomplete: boolean;
+        isSpeculative: boolean;
+    } {
+        const memberAccess = decl.node.parent;
+        if (!memberAccess || memberAccess.nodeType !== ParseNodeType.MemberAccess) {
+            return { isValid: false, isIncomplete: false, isSpeculative: false };
+        }
+
+        const enclosingClass = ParseTreeUtils.getEnclosingClass(decl.node);
+        if (!enclosingClass) {
+            return { isValid: false, isIncomplete: false, isSpeculative: false };
+        }
+
+        if (activeNewMemberAccessDecls.has(decl.node)) {
+            return { isValid: false, isIncomplete: true, isSpeculative: false };
+        }
+
+        activeNewMemberAccessDecls.add(decl.node);
+        try {
+            if (memberAccess.d.leftExpr.nodeType === ParseNodeType.Name) {
+                const leftSymbol = getScopeForNode(memberAccess.d.leftExpr)?.lookUpSymbol(
+                    memberAccess.d.leftExpr.d.value
+                );
+                if (
+                    leftSymbol
+                        ?.getDeclarations()
+                        .some((d) => d.type === DeclarationType.Variable && d.isExplicitBinding)
+                ) {
+                    return { isValid: false, isIncomplete: false, isSpeculative: false };
+                }
+            }
+
+            const leftResult = getTypeOfExpression(memberAccess.d.leftExpr);
+            const isSpeculative = isSpeculativeModeInUse(memberAccess.d.leftExpr);
+            return {
+                isValid: isConcreteInstanceOfClassNode(leftResult.type, enclosingClass),
+                isIncomplete: !!leftResult.isIncomplete,
+                isSpeculative,
+            };
+        } finally {
+            activeNewMemberAccessDecls.delete(decl.node);
+        }
+    }
+
     function inferTypeOfSymbolForUsage(symbol: Symbol, usageNode?: NameNode, useLastDecl = false): EffectiveTypeResult {
         // Look in the inferred type cache to see if we've computed this already.
         let cacheEntries = effectiveTypeCache.get(symbol.id);
@@ -17411,6 +17459,8 @@ export function createTypeEvaluator(
         const declsToConsider: Declaration[] = [];
         let includesVariableDecl = false;
         let includesIllegalTypeAliasDecl = false;
+        let includesIncompleteNewMemberCheck = false;
+        let includesSpeculativeNewMemberCheck = false;
 
         let sawExplicitTypeAlias = false;
         decls.forEach((decl, index) => {
@@ -17448,6 +17498,19 @@ export function createTypeEvaluator(
                 decl.isDefinedByMemberAccess
             ) {
                 return;
+            }
+
+            if (decl.type === DeclarationType.Variable && decl.isDefinedByNewMemberAccess) {
+                const newMemberCheck = checkNewMemberAccessDeclaration(decl);
+                if (newMemberCheck.isIncomplete) {
+                    includesIncompleteNewMemberCheck = true;
+                }
+                if (newMemberCheck.isSpeculative) {
+                    includesSpeculativeNewMemberCheck = true;
+                }
+                if (!newMemberCheck.isValid) {
+                    return;
+                }
             }
 
             if (usageNode !== undefined) {
@@ -17510,11 +17573,17 @@ export function createTypeEvaluator(
         }
 
         const result = getTypeOfSymbolForDecls(symbol, declsToConsider, effectiveTypeCacheKey);
+        if (includesIncompleteNewMemberCheck) {
+            result.isIncomplete = true;
+        }
+        if (includesSpeculativeNewMemberCheck) {
+            result.includesSpeculativeResult = true;
+        }
         result.includesVariableDecl = includesVariableDecl;
         result.includesIllegalTypeAliasDecl = includesIllegalTypeAliasDecl;
 
         // Add the result to the effective type cache if it doesn't include speculative results.
-        if (!result.includesSpeculativeResult) {
+        if (!result.includesSpeculativeResult && !includesIncompleteNewMemberCheck) {
             addToEffectiveTypeCache(result);
         }
 

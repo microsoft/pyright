@@ -96,7 +96,13 @@ import { ConstraintSolution } from './constraintSolution';
 import { ConstraintTracker } from './constraintTracker';
 import { getBoundCallMethod, getBoundInitMethod, getBoundNewMethod } from './constructors';
 import { addInheritedDataClassEntries } from './dataClasses';
-import { Declaration, DeclarationType, isAliasDeclaration, isVariableDeclaration } from './declaration';
+import {
+    Declaration,
+    DeclarationType,
+    isAliasDeclaration,
+    isVariableDeclaration,
+    VariableDeclaration,
+} from './declaration';
 import { getNameNodeForDeclaration } from './declarationUtils';
 import { deprecatedAliases, deprecatedSpecialForms } from './deprecatedSymbols';
 import { getEnumDeclaredValueType, isEnumClassWithMembers, transformTypeForEnumMember } from './enums';
@@ -186,6 +192,7 @@ import {
     getSpecializedTupleType,
     getTypeVarArgsRecursive,
     getTypeVarScopeIds,
+    isConcreteInstanceOfClassNode,
     isInstantiableMetaclass,
     isLiteralType,
     isLiteralTypeOrUnion,
@@ -3422,6 +3429,10 @@ export class Checker extends ParseTreeWalker {
             let reportRedeclaration = false;
 
             if (decl.type === DeclarationType.Variable) {
+                if (decl.isDefinedByNewMemberAccess && !this._isValidNewMemberAccessDeclaration(decl)) {
+                    return;
+                }
+
                 if (decl.inferredTypeSource) {
                     if (sawAssignment) {
                         let exemptAssignment = false;
@@ -5446,7 +5457,7 @@ export class Checker extends ParseTreeWalker {
             const decls = localSymbol.getDeclarations();
 
             // If the symbol is assigned (or at least declared) within the
-            // class body or within the __init__ method, it can be ignored.
+            // class body or within the __init__ or __new__ method, it can be ignored.
             if (
                 decls.find((decl) => {
                     const containingClass = ParseTreeUtils.getEnclosingClassOrFunction(decl.node);
@@ -5483,6 +5494,15 @@ export class Checker extends ParseTreeWalker {
                     }
 
                     if (containingClass.d.name.d.value === '__init__') {
+                        return true;
+                    }
+
+                    if (
+                        containingClass.d.name.d.value === '__new__' &&
+                        decl.type === DeclarationType.Variable &&
+                        decl.isDefinedByNewMemberAccess &&
+                        this._isValidNewMemberAccessDeclaration(decl, node)
+                    ) {
                         return true;
                     }
 
@@ -5530,7 +5550,14 @@ export class Checker extends ParseTreeWalker {
                 }
             } else {
                 // Do one or more declarations involve assignments?
-                if (decls.some((decl) => decl.type === DeclarationType.Variable && !!decl.inferredTypeSource)) {
+                if (
+                    decls.some(
+                        (decl) =>
+                            decl.type === DeclarationType.Variable &&
+                            !!decl.inferredTypeSource &&
+                            (!decl.isDefinedByNewMemberAccess || this._isValidNewMemberAccessDeclaration(decl))
+                    )
+                ) {
                     return;
                 }
             }
@@ -5690,6 +5717,38 @@ export class Checker extends ParseTreeWalker {
                 });
             }
         });
+    }
+
+    private _isValidNewMemberAccessDeclaration(decl: VariableDeclaration, classNode?: ClassNode): boolean {
+        const memberAccess = decl.node.parent;
+        if (!memberAccess || memberAccess.nodeType !== ParseNodeType.MemberAccess) {
+            return false;
+        }
+
+        const containingMethod = ParseTreeUtils.getEnclosingFunction(decl.node);
+        if (!containingMethod || containingMethod.d.name.d.value !== '__new__') {
+            return false;
+        }
+
+        const targetClass = classNode ?? ParseTreeUtils.getEnclosingClass(containingMethod, /* stopAtFunction */ true);
+        if (!targetClass) {
+            return false;
+        }
+
+        const leftExpr = memberAccess.d.leftExpr;
+        const hasExplicitBinding =
+            leftExpr.nodeType === ParseNodeType.Name &&
+            this._nodeInfo
+                .getScope(containingMethod)
+                ?.lookUpSymbol(leftExpr.d.value)
+                ?.getDeclarations()
+                .some((d) => d.type === DeclarationType.Variable && d.isExplicitBinding);
+        if (hasExplicitBinding) {
+            return false;
+        }
+
+        const leftType = this._evaluator.getType(leftExpr);
+        return !!leftType && isConcreteInstanceOfClassNode(leftType, targetClass);
     }
 
     // Validates that the __init__ and __new__ method signatures are consistent.
