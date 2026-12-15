@@ -11948,7 +11948,7 @@ export function createTypeEvaluator(
                 /* sortSubtypes */ true
             );
 
-            if (matchingSubtypeResult && isSpeculativeModeInUse(node)) {
+            if (matchingSubtypeResult && isSpeculativeModeInUse(node) && canSkipDiagnosticForNode(node)) {
                 return matchingSubtypeResult;
             }
 
@@ -12048,7 +12048,12 @@ export function createTypeEvaluator(
                 /* sortSubtypes */ true
             );
 
-            if (matchingSubtypeResult && !matchingSubtypeResult.typeErrors && isSpeculativeModeInUse(node)) {
+            if (
+                matchingSubtypeResult &&
+                !matchingSubtypeResult.typeErrors &&
+                isSpeculativeModeInUse(node) &&
+                canSkipDiagnosticForNode(node)
+            ) {
                 return matchingSubtypeResult;
             }
 

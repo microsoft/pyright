@@ -1340,6 +1340,14 @@ test('Dictionary4', () => {
     TestUtils.validateResults(analysisResults, 0);
 });
 
+test('Dictionary5', () => {
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['dictionary5.py']);
+
+    TestUtils.validateResults(analysisResults, 2);
+    expect(analysisResults[0].errors[0].message).toContain('not hashable');
+    expect(analysisResults[0].errors[1].message).toContain('not hashable');
+});
+
 test('StaticExpression1', () => {
     const configOptions = new ConfigOptions(Uri.empty());
 
