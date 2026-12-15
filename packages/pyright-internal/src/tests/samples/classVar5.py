@@ -5,7 +5,7 @@
 # type safe, but mypy admits it. This should be clarified in the typing
 # spec.
 
-from typing import Callable, ClassVar, Self, TypeVar
+from typing import Any, Callable, ClassVar, Self, TypeVar
 
 
 class Parent:
@@ -57,6 +57,32 @@ def test_union_self(u: Baz | Child) -> None:
     u.items = []
     u.on_event = lambda x: None
     u.cb = lambda x: x
+
+
+class UnionSelfBase:
+    cb_opt: Callable[[Self], None] | None = None
+    cls_cb_opt: ClassVar[Callable[[Self], None] | None] = None
+    self_ref: Self
+
+
+class AlphaChild(UnionSelfBase):
+    pass
+
+
+class ZebraChild(UnionSelfBase):
+    pass
+
+
+def test_union_optional_callable_self(
+    u_alpha: UnionSelfBase | AlphaChild,
+    u_zebra: UnionSelfBase | ZebraChild,
+    cls_zebra: type[UnionSelfBase] | type[ZebraChild],
+    any_val: Any,
+) -> None:
+    u_alpha.cb_opt = lambda x: None
+    u_zebra.cb_opt = lambda x: None
+    cls_zebra.cls_cb_opt = lambda x: None
+    u_zebra.self_ref = any_val
 
 
 _T = TypeVar("_T")

@@ -2199,9 +2199,7 @@ export function createTypeEvaluator(
 
         if (classOrObjectBase) {
             if (memberAccessClass && isInstantiableClass(memberAccessClass)) {
-                const effectiveSelfType =
-                    selfType ??
-                    (specializeSelfFromBase || !isFunctionOrOverloaded(declaredType) ? classOrObjectBase : undefined);
+                const effectiveSelfType = selfType ?? (specializeSelfFromBase ? classOrObjectBase : undefined);
                 declaredType = partiallySpecializeType(
                     declaredType,
                     memberAccessClass,
