@@ -147,7 +147,7 @@ test('CallSite15', () => {
 
 test('CallSite16', () => {
     const analysisResults = TestUtils.typeAnalyzeSampleFiles(['callSite16.py']);
-    TestUtils.validateResults(analysisResults, 2);
+    TestUtils.validateResults(analysisResults, 4);
 });
 
 test('FString1', () => {

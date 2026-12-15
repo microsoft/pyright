@@ -3256,10 +3256,12 @@ export class Binder extends ParseTreeWalker {
 
         // Don't count unreachable antecedents. Code flow analysis stops
         // when it reaches one, so they add no paths.
-        const reachableAntecedentCount = node.antecedents.filter(
-            (antecedent) =>
-                !(antecedent.flags & (FlowFlags.UnreachableStructural | FlowFlags.UnreachableStaticCondition))
-        ).length;
+        let reachableAntecedentCount = 0;
+        for (const antecedent of node.antecedents) {
+            if (!(antecedent.flags & (FlowFlags.UnreachableStructural | FlowFlags.UnreachableStaticCondition))) {
+                reachableAntecedentCount++;
+            }
+        }
 
         // The cyclomatic complexity is the number of edges minus the
         // number of nodes in the graph. Add n-1 where n is the number
