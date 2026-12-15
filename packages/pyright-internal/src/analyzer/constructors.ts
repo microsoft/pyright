@@ -267,17 +267,13 @@ function validateNewAndInitMethods(
     // an instance of the constructed class, so validating its arguments only
     // causes them to be evaluated speculatively before __init__ evaluates them
     // again. Generic classes retain the speculative pass because it can affect
-    // loop-carried type inference. Specialization of a user-written __new__ can
-    // also synthesize a method with no scope, so require untyped default params.
+    // loop-carried type inference.
     if (
         newMethodTypeResult &&
         !(
             type.shared.typeParams.length === 0 &&
             isFunction(newMethodTypeResult.type) &&
-            FunctionType.hasDefaultParams(newMethodTypeResult.type) &&
-            FunctionType.isSynthesizedMethod(newMethodTypeResult.type) &&
-            !newMethodTypeResult.type.shared.typeVarScopeId &&
-            isDefaultNewMethod(newMethodTypeResult.type)
+            FunctionType.isSynthesizedDefaultNew(newMethodTypeResult.type)
         )
     ) {
         // Use speculative mode for arg expressions because we don't know whether

@@ -1,7 +1,7 @@
 # Specializing a TypeVarTuple can synthesize a function with no type-var
 # scope. Its typed variadic parameters still require __new__ validation.
 
-from typing import Generic, Self, TypeVarTuple
+from typing import Any, Generic, Self, TypeVarTuple
 
 Ts = TypeVarTuple("Ts")
 
@@ -48,3 +48,29 @@ class IntAllocation(Allocation[*tuple[int, ...]]): ...
 IntAllocation(1, 2, key="ok")
 IntAllocation("bad")  # E
 IntAllocation(key=1)  # E
+
+
+# A non-generic subclass of an untyped TypeVarTuple __new__-only class must
+# still run __new__ validation so argumentErrors are propagated to union calls
+# and downstream consumers (no dropped call errors or spurious reportUnhashable).
+class AnyNewOnly(Generic[*Ts]):
+    def __eq__(self, other: object) -> bool:
+        return True
+
+    def __new__(cls, *args: *Ts, **kwargs: Any) -> Self: ...
+
+
+class SubAnyNewOnly(AnyNewOnly[*tuple[Any, ...]]): ...
+
+
+class ArgsInit:
+    def __init__(self, *args: Any) -> None: ...
+
+
+def test_union_kwargs(cls: type[SubAnyNewOnly] | type[ArgsInit]) -> None:
+    cls(a=1, a=2)  # E (reportCallIssue on both union members)
+
+
+s = {SubAnyNewOnly(**1)}  # E (only reportCallIssue, not reportUnhashable)
+d = {SubAnyNewOnly(**1): 1}  # E (only reportCallIssue, not reportUnhashable)
+

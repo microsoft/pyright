@@ -1103,12 +1103,22 @@ test('ConstructorVariadicNew1', () => {
     configOptions.defaultPythonVersion = pythonVersion3_13;
     const analysisResults = TestUtils.typeAnalyzeSampleFiles(['constructorVariadicNew1.py'], configOptions);
 
-    TestUtils.validateResults(analysisResults, 12);
+    TestUtils.validateResults(analysisResults, 17);
     assert.deepStrictEqual(
         analysisResults[0].errors
             .map((diagnostic) => [diagnostic.range.start.line + 1, diagnostic.getRule()])
             .sort((a, b) => Number(a[0]) - Number(b[0])),
-        [19, 20, 22, 23, 27, 28, 37, 38, 40, 41, 49, 50].map((line) => [line, DiagnosticRule.reportArgumentType])
+        [
+            ...[19, 20, 22, 23, 27, 28, 37, 38, 40, 41, 49, 50].map((line) => [
+                line,
+                DiagnosticRule.reportArgumentType,
+            ]),
+            [71, DiagnosticRule.reportCallIssue],
+            [71, DiagnosticRule.reportCallIssue],
+            [71, DiagnosticRule.reportCallIssue],
+            [74, DiagnosticRule.reportCallIssue],
+            [75, DiagnosticRule.reportCallIssue],
+        ]
     );
 });
 
