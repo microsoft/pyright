@@ -58,6 +58,7 @@ import {
     getTypeVarScopeIds,
     isTupleClass,
     lookUpClassMember,
+    lookUpObjectMember,
     mapSubtypes,
     selfSpecializeClass,
     specializeTupleClass,
@@ -264,14 +265,18 @@ function validateNewAndInitMethods(
     let reportedNewMethodErrors = false;
 
     const canUseNewFastPaths =
-        !!newMethodTypeResult && isInReturnAnnotatedFunction(errorNode) && !evaluator.isSpeculativeModeInUse(errorNode);
+        !!newMethodTypeResult &&
+        isInReturnAnnotatedFunction(errorNode) &&
+        !evaluator.isSpeculativeModeInUse(/* node */ undefined);
 
     const hasCustomInit =
         canUseNewFastPaths &&
-        !!lookUpClassMember(
-            type,
+        !!lookUpObjectMember(
+            ClassType.cloneAsInstance(type),
             '__init__',
-            MemberAccessFlags.SkipInstanceMembers | MemberAccessFlags.SkipObjectBaseClass
+            MemberAccessFlags.SkipInstanceMembers |
+                MemberAccessFlags.SkipObjectBaseClass |
+                MemberAccessFlags.SkipAttributeAccessOverride
         );
 
     // If __new__ is a trivial placeholder `(cls, *args: Any/Unknown/object, **kwargs: ...) -> Self`
@@ -1225,16 +1230,16 @@ function shouldSkipInitEvaluation(evaluator: TypeEvaluator, classType: ClassType
     return skipInitCheck;
 }
 
-// Returns true if `node` is directly enclosed by a function with a declared
-// return annotation (not a lambda, class body, module scope, or unannotated
-// function).
+// Returns true if `node` is directly enclosed by the body of a function with a
+// declared return annotation (not a lambda, class body, module scope, parameter
+// default/annotation, decorator, or unannotated function).
 function isInReturnAnnotatedFunction(node: ParseNode): boolean {
     let curNode = node.parent;
     let prevNode: ParseNode | undefined = node;
 
     while (curNode) {
         if (curNode.nodeType === ParseNodeType.Function) {
-            if (!curNode.d.decorators.some((decorator) => decorator === prevNode)) {
+            if (prevNode === curNode.d.suite) {
                 return !!curNode.d.returnAnnotation || !!curNode.d.funcAnnotationComment;
             }
         } else if (curNode.nodeType === ParseNodeType.Lambda || curNode.nodeType === ParseNodeType.Class) {
