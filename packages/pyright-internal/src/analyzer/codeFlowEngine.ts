@@ -1512,16 +1512,15 @@ export function getCodeFlowEngine(
     ): Reachability {
         const visitedFlowNodeSet = new Set<number>();
         const closedFinallyGateSet = new Set<number>();
-        let isResultIncomplete = false;
+        let isLastResultIncomplete = false;
 
         if (enablePrintControlFlowGraph) {
             printControlFlowGraph(flowNode, /* reference */ undefined, 'getFlowNodeReachability');
         }
 
         function cacheReachabilityResult(targetFlowNode: FlowNode, reachability: Reachability): Reachability {
-            // If there is a finally gate set, ignoreNoReturn is set, or the traversal
-            // hit an incomplete/recursion fallback, do not cache the result.
-            if (ignoreNoReturn || closedFinallyGateSet.size > 0 || isResultIncomplete) {
+            // If there is a finally gate set or ignoreNoReturn is set, do not cache the result.
+            if (ignoreNoReturn || closedFinallyGateSet.size > 0) {
                 return reachability;
             }
 
@@ -1544,23 +1543,27 @@ export function getCodeFlowEngine(
             // Cut off the recursion at some point to prevent a stack overflow.
             const maxFlowNodeReachableRecursionCount = 64;
             if (recursionCount > maxFlowNodeReachableRecursionCount) {
-                isResultIncomplete = true;
+                isLastResultIncomplete = true;
                 return Reachability.Reachable;
             }
             recursionCount++;
 
             let curFlowNode = flowNode;
+            let localIncomplete = false;
 
             while (true) {
                 if (curFlowNode.flags & FlowFlags.UnreachableStructural) {
+                    isLastResultIncomplete = localIncomplete;
                     return Reachability.UnreachableStructural;
                 }
 
                 if (curFlowNode.flags & FlowFlags.UnreachableStaticCondition) {
+                    isLastResultIncomplete = localIncomplete;
                     return Reachability.UnreachableStaticCondition;
                 }
 
                 if (curFlowNode === sourceFlowNode) {
+                    isLastResultIncomplete = localIncomplete;
                     return Reachability.Reachable;
                 }
 
@@ -1570,11 +1573,13 @@ export function getCodeFlowEngine(
                     if (cacheEntry !== undefined) {
                         if (!sourceFlowNode) {
                             if (cacheEntry.reachability !== undefined) {
+                                isLastResultIncomplete = localIncomplete;
                                 return cacheEntry.reachability;
                             }
                         } else {
                             const reachabilityFrom = cacheEntry.reachabilityFrom.get(sourceFlowNode.id);
                             if (reachabilityFrom !== undefined) {
+                                isLastResultIncomplete = localIncomplete;
                                 return reachabilityFrom;
                             }
                         }
@@ -1582,8 +1587,10 @@ export function getCodeFlowEngine(
                 }
 
                 // If we've already visited this node, we can assume
-                // it wasn't reachable.
+                // it wasn't reachable. Mark incomplete so cycle cutoffs
+                // are not cached on enclosing branch/loop labels.
                 if (visitedFlowNodeSet.has(curFlowNode.id)) {
+                    isLastResultIncomplete = true;
                     return Reachability.UnreachableStructural;
                 }
 
@@ -1619,10 +1626,11 @@ export function getCodeFlowEngine(
                     });
 
                     if (typeResult?.isIncomplete) {
-                        isResultIncomplete = true;
+                        localIncomplete = true;
                     }
 
                     if (typeResult && isNever(typeResult.type)) {
+                        isLastResultIncomplete = localIncomplete;
                         return Reachability.UnreachableByAnalysis;
                     }
 
@@ -1665,7 +1673,7 @@ export function getCodeFlowEngine(
                             if (typeNarrowingCallback) {
                                 const refTypeInfo = evaluator.getTypeOfExpression(conditionalFlowNode.reference!);
                                 if (refTypeInfo.isIncomplete) {
-                                    isResultIncomplete = true;
+                                    localIncomplete = true;
                                 }
 
                                 const narrowedTypeResult = applyTypeNarrowingCallback(
@@ -1680,6 +1688,7 @@ export function getCodeFlowEngine(
                             }
 
                             if (isUnreachable) {
+                                isLastResultIncomplete = localIncomplete;
                                 return Reachability.UnreachableByAnalysis;
                             }
                         }
@@ -1696,6 +1705,7 @@ export function getCodeFlowEngine(
                     // it always raises an exception or otherwise doesn't return,
                     // so we can assume that the code before this is unreachable.
                     if (!ignoreNoReturn && isCallNoReturn(evaluator, callFlowNode)) {
+                        isLastResultIncomplete = localIncomplete;
                         return Reachability.UnreachableByAnalysis;
                     }
 
@@ -1713,6 +1723,7 @@ export function getCodeFlowEngine(
                                 isExceptionContextManager(evaluator, expr, contextMgrNode.isAsync)
                             )
                         ) {
+                            isLastResultIncomplete = localIncomplete;
                             return Reachability.UnreachableByAnalysis;
                         }
                     }
@@ -1720,32 +1731,50 @@ export function getCodeFlowEngine(
                     const labelNode = curFlowNode as FlowLabel;
                     let unreachableByType = false;
                     let unreachableByStaticCondition = false;
+                    let anyAntecedentIncomplete = false;
                     for (const antecedent of labelNode.antecedents) {
+                        isLastResultIncomplete = false;
                         const reachability = getFlowNodeReachabilityRecursive(antecedent, recursionCount);
                         if (reachability === Reachability.Reachable) {
-                            return cacheReachabilityResult(curFlowNode, reachability);
-                        } else if (reachability === Reachability.UnreachableByAnalysis) {
-                            unreachableByType = true;
-                        } else if (reachability === Reachability.UnreachableStaticCondition) {
-                            unreachableByStaticCondition = true;
+                            if (!isLastResultIncomplete) {
+                                cacheReachabilityResult(curFlowNode, reachability);
+                            }
+                            isLastResultIncomplete = localIncomplete || isLastResultIncomplete;
+                            return reachability;
+                        } else {
+                            if (isLastResultIncomplete) {
+                                anyAntecedentIncomplete = true;
+                            }
+                            if (reachability === Reachability.UnreachableByAnalysis) {
+                                unreachableByType = true;
+                            } else if (reachability === Reachability.UnreachableStaticCondition) {
+                                unreachableByStaticCondition = true;
+                            }
                         }
                     }
-                    return unreachableByType
+                    const result = unreachableByType
                         ? Reachability.UnreachableByAnalysis
                         : unreachableByStaticCondition
                         ? Reachability.UnreachableStaticCondition
                         : Reachability.UnreachableStructural;
+                    if (!anyAntecedentIncomplete) {
+                        cacheReachabilityResult(curFlowNode, result);
+                    }
+                    isLastResultIncomplete = localIncomplete || anyAntecedentIncomplete;
+                    return result;
                 }
 
                 if (curFlowNode.flags & FlowFlags.Start) {
                     // If we hit the start but were looking for a particular source flow
                     // node, return false. Otherwise, the start is what we're looking for.
+                    isLastResultIncomplete = localIncomplete;
                     return sourceFlowNode ? Reachability.UnreachableByAnalysis : Reachability.Reachable;
                 }
 
                 if (curFlowNode.flags & FlowFlags.PreFinallyGate) {
                     const preFinallyFlowNode = curFlowNode as FlowPreFinallyGate;
                     if (closedFinallyGateSet.has(preFinallyFlowNode.id)) {
+                        isLastResultIncomplete = localIncomplete;
                         return Reachability.UnreachableByAnalysis;
                     }
 
@@ -1759,7 +1788,10 @@ export function getCodeFlowEngine(
 
                     try {
                         closedFinallyGateSet.add(postFinallyFlowNode.preFinallyGate.id);
-                        return getFlowNodeReachabilityRecursive(postFinallyFlowNode.antecedent, recursionCount);
+                        isLastResultIncomplete = false;
+                        const result = getFlowNodeReachabilityRecursive(postFinallyFlowNode.antecedent, recursionCount);
+                        isLastResultIncomplete = localIncomplete || isLastResultIncomplete;
+                        return result;
                     } finally {
                         if (!wasGateClosed) {
                             closedFinallyGateSet.delete(postFinallyFlowNode.preFinallyGate.id);
@@ -1769,6 +1801,7 @@ export function getCodeFlowEngine(
 
                 // We shouldn't get here.
                 fail('Unexpected flow node flags');
+                isLastResultIncomplete = localIncomplete;
                 return Reachability.Reachable;
             }
         }
@@ -1780,7 +1813,9 @@ export function getCodeFlowEngine(
         isReachableRecursionSet.add(flowNode.id);
 
         try {
-            return cacheReachabilityResult(flowNode, getFlowNodeReachabilityRecursive(flowNode));
+            isLastResultIncomplete = false;
+            const result = getFlowNodeReachabilityRecursive(flowNode);
+            return isLastResultIncomplete ? result : cacheReachabilityResult(flowNode, result);
         } finally {
             isReachableRecursionSet.delete(flowNode.id);
         }
