@@ -610,6 +610,14 @@ test('Comprehension11', () => {
     TestUtils.validateResults(analysisResults, 0);
 });
 
+test('LiteralsWideUnion1', () => {
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['literalsWideUnion1.py']);
+    TestUtils.validateResults(analysisResults, 5);
+    const invariantMsg = analysisResults[0].errors[4].message;
+    expect(invariantMsg).toContain("Literal['z']");
+    expect(invariantMsg).not.toContain("Literal['m00']");
+});
+
 test('Literals1', () => {
     const analysisResults = TestUtils.typeAnalyzeSampleFiles(['literals1.py']);
 

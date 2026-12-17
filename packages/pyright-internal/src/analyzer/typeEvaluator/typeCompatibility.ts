@@ -49,6 +49,7 @@ import {
     isUnpacked,
     isUnpackedClass,
     isUnpackedTypeVarTuple,
+    maxTypeRecursionCount,
     TupleTypeArg,
     Type,
     TypeAliasInfo,
@@ -127,6 +128,47 @@ interface Context {
     ) => Type;
     readonly stripLiteralValue: (type: Type) => Type;
     readonly typePromotions: Map<string, string[]>;
+}
+
+type LiteralStrMap = NonNullable<UnionType['priv']['literalInstances']['literalStrMap']>;
+
+interface LiteralStrIndexCacheEntry {
+    subtypes: Type[];
+    index: LiteralStrMap;
+    valid: boolean;
+}
+
+const literalStrIndexCache = new WeakMap<UnionType, LiteralStrIndexCacheEntry>();
+
+function getStringLiteralIndex(union: UnionType): LiteralStrMap | undefined {
+    const index = union.priv.literalInstances.literalStrMap;
+    const subtypes = union.priv.subtypes;
+    if (!index || index.size !== subtypes.length) {
+        return undefined;
+    }
+
+    const cached = literalStrIndexCache.get(union);
+    if (cached && cached.subtypes === subtypes && cached.index === index) {
+        return cached.valid ? index : undefined;
+    }
+
+    // Some type transforms replace subtypes on a clone without rebuilding its literal maps.
+    let valid = true;
+    for (let i = 0; i < subtypes.length; i++) {
+        const subtype = subtypes[i];
+        if (
+            !isClassInstance(subtype) ||
+            typeof subtype.priv.literalValue !== 'string' ||
+            subtype.props?.condition ||
+            index.get(subtype.priv.literalValue) !== subtype
+        ) {
+            valid = false;
+            break;
+        }
+    }
+
+    literalStrIndexCache.set(union, { subtypes, index, valid });
+    return valid ? index : undefined;
 }
 
 // Checks assignability, accumulating constraints and diagnostics through evaluator callbacks.
@@ -570,11 +612,27 @@ export function createTypeCompatibility(context: Context) {
             let remainingSrcSubtypes: Type[] = sortedSrcTypes;
             let canUseFastPath = true;
 
+            // Above the equality recursion limit, even different literal values can compare equal.
+            const srcStrings =
+                recursionCount <= maxTypeRecursionCount && sortedSrcTypes.length >= 32
+                    ? getStringLiteralIndex(srcType)
+                    : undefined;
+            const matchedStrings = srcStrings && getStringLiteralIndex(destType) ? new Set<Type>() : undefined;
+
             // First attempt to match all of the non-generic types in the dest
             // to non-generic types in the source.
             sortTypes(destType.priv.subtypes).forEach((destSubtype) => {
                 if (requiresSpecialization(destSubtype)) {
                     remainingDestSubtypes.push(destSubtype);
+                } else if (matchedStrings && isClassInstance(destSubtype)) {
+                    const value = destSubtype.priv.literalValue;
+                    const srcSubtype = typeof value === 'string' ? srcStrings?.get(value) : undefined;
+                    if (srcSubtype && isTypeSame(srcSubtype, destSubtype, {}, recursionCount)) {
+                        matchedStrings.add(srcSubtype);
+                        matchedSomeSubtypes = true;
+                    } else {
+                        remainingDestSubtypes.push(destSubtype);
+                    }
                 } else {
                     const srcTypeIndex = remainingSrcSubtypes.findIndex((srcSubtype) =>
                         isTypeSame(srcSubtype, destSubtype, {}, recursionCount)
@@ -588,6 +646,10 @@ export function createTypeCompatibility(context: Context) {
                     }
                 }
             });
+            if (matchedStrings?.size) {
+                remainingSrcSubtypes = sortedSrcTypes.filter((subtype) => !matchedStrings.has(subtype));
+                sortedSrcTypes = remainingSrcSubtypes;
+            }
 
             // For all remaining source subtypes, attempt to find a dest subtype
             // whose primary type matches.
