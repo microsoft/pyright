@@ -84,6 +84,7 @@ interface ProtocolCompatibility {
     // Specialized source type or undefined if this entry applies
     // to all specializations
     srcType: ClassType | undefined;
+    isSrcInstantiable: boolean;
 
     // Specialized dest type
     destType: ClassType;
@@ -562,7 +563,10 @@ function getProtocolCompatibility(
         }
 
         if (entry.srcType === undefined) {
-            if (ClassType.isSameGenericClass(entry.destType, destType)) {
+            if (
+                entry.isSrcInstantiable === TypeBase.isInstantiable(srcType) &&
+                ClassType.isSameGenericClass(entry.destType, destType)
+            ) {
                 return entry;
             }
 
@@ -616,6 +620,7 @@ function setProtocolCompatibility(
             (entry) =>
                 !entry.isFastRejection &&
                 entry.flags === flags &&
+                entry.isSrcInstantiable === TypeBase.isInstantiable(srcType) &&
                 ClassType.isSameGenericClass(entry.destType, destType)
         )
     ) {
@@ -666,6 +671,7 @@ function setProtocolCompatibility(
     const newEntry: ProtocolCompatibility = {
         destType,
         srcType: isAlwaysIncompatible ? undefined : srcType,
+        isSrcInstantiable: TypeBase.isInstantiable(srcType),
         flags,
         preConstraints,
         postConstraints,
