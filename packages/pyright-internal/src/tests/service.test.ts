@@ -632,6 +632,64 @@ test('py.typed marker file delete causes invalidation', () => {
     assert.strictEqual(invalidatedReason, InvalidatedReason.SourceWatcherChanged);
 });
 
+test('explicit unlink event for an imported file causes invalidation', () => {
+    const code = `
+// @filename: caller.py
+//// from provider import v
+
+// @filename: provider.py
+//// v = 1
+    `;
+
+    const state = parseAndGetTestState(code, '/projectRoot').state;
+    const providerUri = Uri.file('/projectRoot/provider.py', state.serviceProvider);
+
+    const cmdOptions = new CommandLineOptions(state.workspace.rootUri, false);
+    cmdOptions.languageServerSettings.watchForSourceChanges = true;
+    state.workspace.service.setOptions(cmdOptions);
+
+    let invalidatedReason: InvalidatedReason | undefined;
+    state.workspace.service.test_setOnInvalidatedCallback((reason) => {
+        invalidatedReason = reason;
+    });
+
+    // Chokidar (used by CLI watch mode) reports deletions as explicit 'unlink' events.
+    state.testFS.unlinkSync(providerUri);
+    state.testFS.fireFileWatcherEvent(providerUri.toString(), 'unlink');
+
+    assert.strictEqual(invalidatedReason, InvalidatedReason.SourceWatcherChanged);
+});
+
+test('explicit unlinkDir event for a package folder causes invalidation', () => {
+    const code = `
+// @filename: caller.py
+//// from pkg.provider import v
+
+// @filename: pkg/__init__.py
+//// # empty
+
+// @filename: pkg/provider.py
+//// v = 1
+    `;
+
+    const state = parseAndGetTestState(code, '/projectRoot').state;
+    const pkgUri = Uri.file('/projectRoot/pkg', state.serviceProvider);
+
+    const cmdOptions = new CommandLineOptions(state.workspace.rootUri, false);
+    cmdOptions.languageServerSettings.watchForSourceChanges = true;
+    state.workspace.service.setOptions(cmdOptions);
+
+    let invalidatedReason: InvalidatedReason | undefined;
+    state.workspace.service.test_setOnInvalidatedCallback((reason) => {
+        invalidatedReason = reason;
+    });
+
+    state.testFS.rimrafSync(pkgUri.getFilePath());
+    state.testFS.fireFileWatcherEvent(pkgUri.toString(), 'unlinkDir');
+
+    assert.strictEqual(invalidatedReason, InvalidatedReason.SourceWatcherChanged);
+});
+
 test('random folder changed', () => {
     const code = `
 // @filename: notUsed.py
