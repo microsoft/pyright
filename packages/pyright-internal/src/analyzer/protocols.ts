@@ -558,6 +558,7 @@ function getProtocolCompatibility(
         return undefined;
     }
 
+    const hasConstraints = constraints !== undefined && !constraints.isEmpty();
     const destTypeFlags = destType.flags & TypeFlags.TypeCompatibilityMask;
     const srcTypeFlags = srcType.flags & TypeFlags.TypeCompatibilityMask;
     const destIsTypeArgExplicit = !!destType.priv.isTypeArgExplicit;
@@ -566,18 +567,28 @@ function getProtocolCompatibility(
     const srcTupleArgs = srcType.priv.tupleTypeArgs;
     const srcHasLiteral = srcType.priv.literalValue !== undefined;
 
+    let sawWildcard = false;
     for (let i = 0; i < entries.length; i++) {
         const entry = entries[i];
+        const entrySrcType = entry.srcType;
         if (entry.flags !== flags) {
+            if (entrySrcType === undefined) {
+                sawWildcard = true;
+            }
             continue;
         }
 
-        const entrySrcType = entry.srcType;
         if (entrySrcType === undefined) {
             if (ClassType.isSameGenericClass(entry.destType, destType)) {
                 return entry;
             }
 
+            sawWildcard = true;
+            continue;
+        }
+
+        const entryHasConstraints = entry.preConstraints !== undefined && !entry.preConstraints.isEmpty();
+        if (entryHasConstraints !== hasConstraints) {
             continue;
         }
 
@@ -612,6 +623,11 @@ function getProtocolCompatibility(
             (entrySrcType === srcType || isTypeSame(entrySrcType, srcType, protocolCompatibilitySameOptions)) &&
             isConstraintTrackerSame(constraints, entry.preConstraints)
         ) {
+            // Keep hot specific entries at the front without reordering past wildcard entries.
+            if (i > 0 && !sawWildcard) {
+                entries[i] = entries[0];
+                entries[0] = entry;
+            }
             return entry;
         }
     }

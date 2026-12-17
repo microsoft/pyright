@@ -1685,19 +1685,14 @@ export namespace ClassType {
         parentClassType: ClassType,
         inheritanceChain?: InheritanceChain
     ): boolean {
-        return isDerivedFromInternal(
-            subclassType,
-            parentClassType,
-            inheritanceChain,
-            !isBuiltInIsDerivedFromSpecial(parentClassType)
-        );
+        return isDerivedFromInternal(subclassType, parentClassType, inheritanceChain, /* canUseMroFilter */ undefined);
     }
 
     function isDerivedFromInternal(
         subclassType: ClassType,
         parentClassType: ClassType,
         inheritanceChain: InheritanceChain | undefined,
-        canUseMroFilter: boolean
+        canUseMroFilter: boolean | undefined
     ): boolean {
         // Is it the exact same class?
         if (isSameGenericClass(subclassType, parentClassType)) {
@@ -1759,30 +1754,30 @@ export namespace ClassType {
         // from parentClassType. Skip the filter when the MRO may be incomplete
         // (e.g., pending deferred class completion or partial evaluation).
         const mro = subclassType.shared.mro;
-        if (
-            canUseMroFilter &&
-            mro.length > 1 &&
-            !subclassType.shared.pendingDeferredMroCount &&
-            !isPartiallyEvaluated(subclassType)
-        ) {
-            const parentShared = parentClassType.shared;
-            const parentFullName = parentShared.fullName;
-            let mayMatch = false;
-            for (let i = 1; i < mro.length; i++) {
-                const mroClass = mro[i];
-                if (
-                    !isClass(mroClass) ||
-                    isPartiallyEvaluated(mroClass) ||
-                    mroClass.shared.pendingDeferredMroCount ||
-                    mroClass.shared === parentShared ||
-                    mroClass.shared.fullName === parentFullName
-                ) {
-                    mayMatch = true;
-                    break;
-                }
+        if (mro.length > 1 && !subclassType.shared.pendingDeferredMroCount && !isPartiallyEvaluated(subclassType)) {
+            if (canUseMroFilter === undefined) {
+                canUseMroFilter = !isBuiltInIsDerivedFromSpecial(parentClassType);
             }
-            if (!mayMatch) {
-                return false;
+            if (canUseMroFilter) {
+                const parentShared = parentClassType.shared;
+                const parentFullName = parentShared.fullName;
+                let mayMatch = false;
+                for (let i = 1; i < mro.length; i++) {
+                    const mroClass = mro[i];
+                    if (
+                        !isClass(mroClass) ||
+                        isPartiallyEvaluated(mroClass) ||
+                        mroClass.shared.pendingDeferredMroCount ||
+                        mroClass.shared === parentShared ||
+                        mroClass.shared.fullName === parentFullName
+                    ) {
+                        mayMatch = true;
+                        break;
+                    }
+                }
+                if (!mayMatch) {
+                    return false;
+                }
             }
         }
 
