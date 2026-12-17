@@ -793,13 +793,61 @@ export function createTypeEvaluator(
         if (isSpeculativeModeInUse(node)) {
             speculativeTypeTracker.trackEntry(typeCacheToUse, node.id);
             if (allowSpeculativeCaching) {
+                const speculativeExpectedType =
+                    !operationRouter && doesNodeIgnoreInferenceContext(node)
+                        ? undefined
+                        : inferenceContext?.expectedType;
                 speculativeTypeTracker.addSpeculativeType(
                     node,
                     typeResult,
                     incompleteGenCount,
-                    inferenceContext?.expectedType
+                    speculativeExpectedType
                 );
             }
+        }
+    }
+
+    function isInsideLambda(node: ParseNode): boolean {
+        let cur = node.parent;
+        while (cur) {
+            if (cur.nodeType === ParseNodeType.Lambda) {
+                return true;
+            }
+            if (
+                cur.nodeType === ParseNodeType.Function ||
+                cur.nodeType === ParseNodeType.Class ||
+                cur.nodeType === ParseNodeType.Module
+            ) {
+                return false;
+            }
+            cur = cur.parent;
+        }
+        return false;
+    }
+
+    // Expression node types whose evaluation in getTypeOfExpressionCore does not
+    // depend on inferenceContext (aside from TypeForm handling, which bypasses the
+    // speculative cache). Keying their speculative cache entries with undefined
+    // expectedType lets overload trials reuse the evaluated argument type across
+    // overloads with different parameter types. Exclude expressions inside lambdas
+    // because lambda parameter types can change across speculative callable trials.
+    function doesNodeIgnoreInferenceContext(node: ParseNode): boolean {
+        switch (node.nodeType) {
+            case ParseNodeType.Constant:
+            case ParseNodeType.Number:
+            case ParseNodeType.Ellipsis:
+            case ParseNodeType.String:
+                return true;
+            case ParseNodeType.Name:
+            case ParseNodeType.MemberAccess:
+            case ParseNodeType.Index:
+            case ParseNodeType.Slice:
+            case ParseNodeType.Yield:
+            case ParseNodeType.YieldFrom:
+            case ParseNodeType.FormatString:
+                return !isInsideLambda(node);
+            default:
+                return false;
         }
     }
 
@@ -1250,7 +1298,10 @@ export function createTypeEvaluator(
         // Is it cached in the speculative type cache?
         const specCacheEntry = useTypeFormCache
             ? undefined
-            : speculativeTypeTracker.getSpeculativeType(node, inferenceContext?.expectedType);
+            : speculativeTypeTracker.getSpeculativeType(
+                  node,
+                  !operationRouter && doesNodeIgnoreInferenceContext(node) ? undefined : inferenceContext?.expectedType
+              );
         if (specCacheEntry) {
             if (
                 !specCacheEntry.typeResult.isIncomplete ||
