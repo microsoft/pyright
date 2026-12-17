@@ -1550,6 +1550,9 @@ export function partiallySpecializeType(
     return result;
 }
 
+export function canSkipTypeVarTransform(type: Type): boolean {
+    return type.props === undefined && (type.cached?.requiresSpecialization === false || !requiresSpecialization(type));
+}
 export function addSolutionForSelfType(
     solution: ConstraintSolution,
     contextClassType: ClassType,

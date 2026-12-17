@@ -35,74 +35,92 @@ export interface TypeVarConstraints {
     retainLiterals?: boolean;
 }
 
+const constraintSameOptions = { honorIsTypeArgExplicit: true, honorTypeForm: true };
+
+function constraintTypesMatch(type1: Type | undefined, type2: Type | undefined): boolean {
+    if (type1 === type2) {
+        return true;
+    }
+    if (!type1 || !type2) {
+        return false;
+    }
+
+    return isTypeSame(type1, type2, constraintSameOptions);
+}
+
 // Records the constraints information for a set of type variables
 // associated with a callee's signature.
 export class ConstraintSet {
-    // Maps type variable IDs to their current constraints.
-    private _typeVarMap: Map<string, TypeVarConstraints>;
+    // Maps type variable IDs to their current constraints. Allocated lazily
+    // so empty constraint sets avoid a Map allocation.
+    private _typeVarMap: Map<string, TypeVarConstraints> | undefined;
 
     // A set of one or more TypeVar scope IDs that identify this constraint set.
     // This corresponds to the scope ID of the overload signature. Normally
-    // there will be only one scope ID associated with each signature, but
-    // we can have multiple if we are solving for multiple ParamSpecs. If
-    // there are two ParamSpecs P1 and P2 and both are bound to 3 overloads,
-    // we'll have 9 sets of TypeVars that we're solving, for all combinations
-    // of P1 and P2).
+    // there will be only one scope ID associated with each signature, so store
+    // a single scope ID inline and only allocate a Set when there are multiple
+    // (e.g. when solving for multiple ParamSpecs bound to multiple overloads).
+    private _singleScopeId: TypeVarScopeId | undefined;
     private _scopeIds: Set<string> | undefined;
-
-    constructor() {
-        this._typeVarMap = new Map<string, TypeVarConstraints>();
-    }
 
     clone() {
         const constraintSet = new ConstraintSet();
 
-        this._typeVarMap.forEach((value) => {
-            constraintSet.setBounds(value.typeVar, value.lowerBound, value.upperBound, value.retainLiterals);
-        });
+        if (this._typeVarMap && this._typeVarMap.size > 0) {
+            constraintSet._typeVarMap = new Map(this._typeVarMap);
+        }
 
         if (this._scopeIds) {
-            this._scopeIds.forEach((scopeId) => constraintSet.addScopeId(scopeId));
+            constraintSet._scopeIds = new Set(this._scopeIds);
+        } else {
+            constraintSet._singleScopeId = this._singleScopeId;
         }
 
         return constraintSet;
     }
 
-    isSame(other: ConstraintSet) {
-        if (this._typeVarMap.size !== other._typeVarMap.size) {
+    isSame(other: ConstraintSet, includeScopesAndRetainLiterals = false) {
+        const thisSize = this._typeVarMap ? this._typeVarMap.size : 0;
+        const otherSize = other._typeVarMap ? other._typeVarMap.size : 0;
+        if (thisSize !== otherSize) {
             return false;
         }
 
-        function typesMatch(type1: Type | undefined, type2: Type | undefined) {
-            if (!type1 || !type2) {
-                return type1 === type2;
-            }
-
-            return isTypeSame(type1, type2, { honorIsTypeArgExplicit: true, honorTypeForm: true });
+        if (includeScopesAndRetainLiterals && !this._hasSameScopeIds(other)) {
+            return false;
         }
 
-        let isSame = true;
-        this._typeVarMap.forEach((value, key) => {
-            const otherValue = other._typeVarMap.get(key);
+        if (thisSize === 0) {
+            return true;
+        }
+
+        const otherMap = other._typeVarMap!;
+        for (const [key, value] of this._typeVarMap!) {
+            const otherValue = otherMap.get(key);
             if (
                 !otherValue ||
-                !typesMatch(value.lowerBound, otherValue.lowerBound) ||
-                !typesMatch(value.upperBound, otherValue.upperBound)
+                (includeScopesAndRetainLiterals && value.retainLiterals !== otherValue.retainLiterals) ||
+                !constraintTypesMatch(value.lowerBound, otherValue.lowerBound) ||
+                !constraintTypesMatch(value.upperBound, otherValue.upperBound)
             ) {
-                isSame = false;
+                return false;
             }
-        });
+        }
 
-        return isSame;
+        return true;
     }
 
     isEmpty() {
-        return this._typeVarMap.size === 0;
+        return !this._typeVarMap || this._typeVarMap.size === 0;
     }
 
     // Provides a "score" - a value that values completeness (number
     // of type variables that are assigned) and simplicity.
     getScore() {
+        if (!this._typeVarMap || this._typeVarMap.size === 0) {
+            return 0;
+        }
+
         let score = 0;
 
         // Sum the scores for the defined type vars.
@@ -124,7 +142,8 @@ export class ConstraintSet {
 
     setBounds(typeVar: TypeVarType, lowerBound: Type | undefined, upperBound?: Type, retainLiterals?: boolean) {
         const key = TypeVarType.getNameWithScope(typeVar);
-        this._typeVarMap.set(key, {
+        const map = (this._typeVarMap ??= new Map<string, TypeVarConstraints>());
+        map.set(key, {
             typeVar,
             lowerBound,
             upperBound,
@@ -133,10 +152,13 @@ export class ConstraintSet {
     }
 
     doForEachTypeVar(cb: (entry: TypeVarConstraints) => void) {
-        this._typeVarMap.forEach(cb);
+        this._typeVarMap?.forEach(cb);
     }
 
     getTypeVar(typeVar: TypeVarType): TypeVarConstraints | undefined {
+        if (!this._typeVarMap || this._typeVarMap.size === 0) {
+            return undefined;
+        }
         const key = TypeVarType.getNameWithScope(typeVar);
         return this._typeVarMap.get(key);
     }
@@ -144,7 +166,7 @@ export class ConstraintSet {
     getTypeVars(): TypeVarConstraints[] {
         const entries: TypeVarConstraints[] = [];
 
-        this._typeVarMap.forEach((entry) => {
+        this._typeVarMap?.forEach((entry) => {
             entries.push(entry);
         });
 
@@ -152,26 +174,36 @@ export class ConstraintSet {
     }
 
     addScopeId(scopeId: TypeVarScopeId) {
-        if (!this._scopeIds) {
-            this._scopeIds = new Set<string>();
+        if (this._scopeIds) {
+            this._scopeIds.add(scopeId);
+        } else if (this._singleScopeId === undefined) {
+            this._singleScopeId = scopeId;
+        } else if (this._singleScopeId !== scopeId) {
+            this._scopeIds = new Set<string>([this._singleScopeId, scopeId]);
+            this._singleScopeId = undefined;
         }
-
-        this._scopeIds.add(scopeId);
     }
 
     hasScopeId(scopeId: TypeVarScopeId) {
-        if (!this._scopeIds) {
-            return false;
+        if (this._scopeIds) {
+            return this._scopeIds.has(scopeId);
         }
 
-        return this._scopeIds.has(scopeId);
+        return this._singleScopeId === scopeId;
     }
 
     getScopeIds() {
-        return new Set(this._scopeIds);
+        if (this._scopeIds) {
+            return new Set(this._scopeIds);
+        }
+        return this._singleScopeId !== undefined ? new Set([this._singleScopeId]) : new Set<string>();
     }
 
     hasUnificationVars() {
+        if (!this._typeVarMap || this._typeVarMap.size === 0) {
+            return false;
+        }
+
         for (const entry of this._typeVarMap.values()) {
             if (TypeVarType.isUnification(entry.typeVar)) {
                 return true;
@@ -180,44 +212,81 @@ export class ConstraintSet {
 
         return false;
     }
+
+    private _hasSameScopeIds(other: ConstraintSet): boolean {
+        if (!this._scopeIds && !other._scopeIds) {
+            return this._singleScopeId === other._singleScopeId;
+        }
+
+        if (!this._scopeIds || !other._scopeIds) {
+            return false;
+        }
+
+        if (this._scopeIds.size !== other._scopeIds.size) {
+            return false;
+        }
+
+        const otherIter = other._scopeIds.values();
+        for (const scopeId of this._scopeIds) {
+            if (scopeId !== otherIter.next().value) {
+                return false;
+            }
+        }
+
+        return true;
+    }
 }
 
 export class ConstraintTracker {
     private _constraintSets: ConstraintSet[];
 
-    constructor() {
-        this._constraintSets = [new ConstraintSet()];
+    constructor(constraintSets?: ConstraintSet[]) {
+        this._constraintSets = constraintSets ?? [new ConstraintSet()];
     }
 
     clone() {
-        const newTypeVarMap = new ConstraintTracker();
-
-        newTypeVarMap._constraintSets = this._constraintSets.map((set) => set.clone());
-
-        return newTypeVarMap;
+        const sets = this._constraintSets;
+        const len = sets.length;
+        const clonedSets = new Array<ConstraintSet>(len);
+        for (let i = 0; i < len; i++) {
+            clonedSets[i] = sets[i].clone();
+        }
+        return new ConstraintTracker(clonedSets);
     }
 
     cloneWithSignature(scopeId: TypeVarScopeId): ConstraintTracker {
-        const cloned = this.clone();
-
         if (scopeId) {
-            const filteredSets = this._constraintSets.filter((context) => context.hasScopeId(scopeId));
-
-            if (filteredSets.length > 0) {
-                cloned._constraintSets = filteredSets;
-            } else {
-                cloned._constraintSets.forEach((context) => {
-                    context.addScopeId(scopeId);
-                });
+            const sets = this._constraintSets;
+            let filteredSets: ConstraintSet[] | undefined;
+            for (let i = 0; i < sets.length; i++) {
+                if (sets[i].hasScopeId(scopeId)) {
+                    (filteredSets ??= []).push(sets[i]);
+                }
             }
+
+            if (filteredSets) {
+                return new ConstraintTracker(filteredSets);
+            }
+
+            const cloned = this.clone();
+            for (let i = 0; i < cloned._constraintSets.length; i++) {
+                cloned._constraintSets[i].addScopeId(scopeId);
+            }
+            return cloned;
         }
 
-        return cloned;
+        return this.clone();
     }
 
     // Copies a cloned type var context back into this object.
     copyFromClone(clone: ConstraintTracker) {
-        this._constraintSets = clone._constraintSets.map((context) => context.clone());
+        const sets = clone._constraintSets;
+        const len = sets.length;
+        const copied = new Array<ConstraintSet>(len);
+        for (let i = 0; i < len; i++) {
+            copied[i] = sets[i].clone();
+        }
+        this._constraintSets = copied;
     }
 
     copyBounds(entry: TypeVarConstraints) {
@@ -237,12 +306,20 @@ export class ConstraintTracker {
         }
     }
 
-    isSame(other: ConstraintTracker) {
-        if (other._constraintSets.length !== this._constraintSets.length) {
+    isSame(other: ConstraintTracker, includeScopesAndRetainLiterals = false) {
+        const sets = this._constraintSets;
+        const otherSets = other._constraintSets;
+        if (otherSets.length !== sets.length) {
             return false;
         }
 
-        return this._constraintSets.every((set, index) => set.isSame(other._constraintSets[index]));
+        for (let i = 0; i < sets.length; i++) {
+            if (!sets[i].isSame(otherSets[i], includeScopesAndRetainLiterals)) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     isEmpty() {
