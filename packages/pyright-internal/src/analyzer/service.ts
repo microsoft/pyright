@@ -1500,8 +1500,9 @@ export class AnalyzerService {
             path: Uri,
             wasSymlinkedDirectory: boolean
         ): { event: FileWatcherEventType; isFile: boolean } | undefined {
-            // Due to the way we implemented file watcher, we will only get 2 events; 'add' and 'change'.
-            // Here, we will convert those 2 to 3 events. 'add', 'change' and 'unlink';
+            // The language server's watcher reports only 'add' and 'change', so deletions are inferred when
+            // a 'change' path can't be stat'ed. Other watchers (e.g. chokidar in CLI watch mode) report
+            // 'unlink' and 'unlinkDir' explicitly. Normalize all of them to 'add', 'change' and 'unlink'.
             const stats = tryStat(fs, path);
             if (event === 'add') {
                 if (!stats) {
@@ -1513,11 +1514,14 @@ export class AnalyzerService {
                 return { event, isFile: stats.isFile() };
             }
 
-            if (event === 'change') {
+            if (event === 'change' || event === 'unlink' || event === 'unlinkDir') {
                 // If we got 'change', but can't access the path, then we consider it as delete.
                 if (!stats) {
                     // See whether it is a file that got deleted.
-                    const isFile = !!program.getSourceFile(path) || path.fileName === _pyTypedMarkerFileName;
+                    const isFile =
+                        event === 'unlink' ||
+                        (event === 'change' &&
+                            (!!program.getSourceFile(path) || path.fileName === _pyTypedMarkerFileName));
 
                     // If not, check whether it is a part of the workspace at all.
                     if (!isFile && !program.containsSourceFileIn(path) && !wasSymlinkedDirectory) {
@@ -1528,7 +1532,8 @@ export class AnalyzerService {
                     return { event: 'unlink', isFile };
                 }
 
-                return { event, isFile: stats.isFile() };
+                // The path exists again (e.g. it was recreated after an 'unlink'), so treat it as a change.
+                return { event: 'change', isFile: stats.isFile() };
             }
 
             // We have unknown event.
