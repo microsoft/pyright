@@ -138,6 +138,47 @@ interface Context {
     readonly typePromotions: Map<string, string[]>;
 }
 
+type LiteralStrMap = NonNullable<UnionType['priv']['literalInstances']['literalStrMap']>;
+
+interface LiteralStrIndexCacheEntry {
+    subtypes: Type[];
+    index: LiteralStrMap;
+    valid: boolean;
+}
+
+const literalStrIndexCache = new WeakMap<UnionType, LiteralStrIndexCacheEntry>();
+
+function getStringLiteralIndex(union: UnionType): LiteralStrMap | undefined {
+    const index = union.priv.literalInstances.literalStrMap;
+    const subtypes = union.priv.subtypes;
+    if (!index || index.size !== subtypes.length) {
+        return undefined;
+    }
+
+    const cached = literalStrIndexCache.get(union);
+    if (cached && cached.subtypes === subtypes && cached.index === index) {
+        return cached.valid ? index : undefined;
+    }
+
+    // Some type transforms replace subtypes on a clone without rebuilding its literal maps.
+    let valid = true;
+    for (let i = 0; i < subtypes.length; i++) {
+        const subtype = subtypes[i];
+        if (
+            !isClassInstance(subtype) ||
+            typeof subtype.priv.literalValue !== 'string' ||
+            subtype.props?.condition ||
+            index.get(subtype.priv.literalValue) !== subtype
+        ) {
+            valid = false;
+            break;
+        }
+    }
+
+    literalStrIndexCache.set(union, { subtypes, index, valid });
+    return valid ? index : undefined;
+}
+
 // Checks assignability, accumulating constraints and diagnostics through evaluator callbacks.
 export function createTypeCompatibility(context: Context) {
     const {
@@ -579,24 +620,6 @@ export function createTypeCompatibility(context: Context) {
             const remainingDestSubtypes: Type[] = [];
             let remainingSrcSubtypes: Type[] = sortedSrcTypes;
             let canUseFastPath = true;
-
-            function getStringLiteralIndex(union: UnionType) {
-                const index = union.priv.literalInstances.literalStrMap;
-                // Some type transforms replace subtypes on a clone without rebuilding its literal maps.
-                if (
-                    index?.size === union.priv.subtypes.length &&
-                    union.priv.subtypes.every(
-                        (subtype) =>
-                            isClassInstance(subtype) &&
-                            typeof subtype.priv.literalValue === 'string' &&
-                            !subtype.props?.condition &&
-                            index.get(subtype.priv.literalValue) === subtype
-                    )
-                ) {
-                    return index;
-                }
-                return undefined;
-            }
 
             // Above the equality recursion limit, even different literal values can compare equal.
             const srcStrings =
