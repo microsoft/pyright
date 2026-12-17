@@ -42,6 +42,7 @@ import {
     OverloadedType,
     Type,
     TypeBase,
+    TypeFlags,
     TypeVarType,
     UnknownType,
     Variance,
@@ -534,8 +535,10 @@ export function validateProtocolUnsafeOverlap(
 function makeProtocolCompatibilityCacheClassKey(classType: ClassType): string {
     // Create a unique key based on the full name of the class and its type source ID,
     // which is derived from the character offset of the class in the source file.
-    return `${classType.shared.fullName}.${classType.shared.typeSourceId}`;
+    return (classType.shared.protocolCompatibilityKey ??= `${classType.shared.fullName}.${classType.shared.typeSourceId}`);
 }
+
+const protocolCompatibilitySameOptions = { honorIsTypeArgExplicit: true, honorTypeForm: true };
 
 // Looks up the protocol compatibility in the cache. If it's not found,
 // return undefined.
@@ -556,24 +559,76 @@ function getProtocolCompatibility(
         return undefined;
     }
 
-    for (const entry of entries) {
+    const hasConstraints = constraints !== undefined && !constraints.isEmpty();
+    const destTypeFlags = destType.flags & TypeFlags.TypeCompatibilityMask;
+    const srcTypeFlags = srcType.flags & TypeFlags.TypeCompatibilityMask;
+    const destIsTypeArgExplicit = !!destType.priv.isTypeArgExplicit;
+    const srcIsTypeArgExplicit = !!srcType.priv.isTypeArgExplicit;
+    const destTupleArgs = destType.priv.tupleTypeArgs;
+    const srcTupleArgs = srcType.priv.tupleTypeArgs;
+    const srcHasLiteral = srcType.priv.literalValue !== undefined;
+
+    let sawWildcard = false;
+    for (let i = 0; i < entries.length; i++) {
+        const entry = entries[i];
+        const entrySrcType = entry.srcType;
         if (entry.flags !== flags) {
+            if (entrySrcType === undefined) {
+                sawWildcard = true;
+            }
             continue;
         }
 
-        if (entry.srcType === undefined) {
+        if (entrySrcType === undefined) {
             if (ClassType.isSameGenericClass(entry.destType, destType)) {
                 return entry;
             }
 
+            sawWildcard = true;
             continue;
         }
 
+        const entryHasConstraints = entry.preConstraints !== undefined && !entry.preConstraints.isEmpty();
+        if (entryHasConstraints !== hasConstraints) {
+            continue;
+        }
+
+        const entryDestType = entry.destType;
+        if (entryDestType !== destType) {
+            if (
+                (entryDestType.flags & TypeFlags.TypeCompatibilityMask) !== destTypeFlags ||
+                !!entryDestType.priv.isTypeArgExplicit !== destIsTypeArgExplicit ||
+                (entryDestType.priv.tupleTypeArgs !== undefined &&
+                    destTupleArgs !== undefined &&
+                    entryDestType.priv.tupleTypeArgs.length !== destTupleArgs.length)
+            ) {
+                continue;
+            }
+        }
+
+        if (entrySrcType !== srcType) {
+            if (
+                (entrySrcType.flags & TypeFlags.TypeCompatibilityMask) !== srcTypeFlags ||
+                !!entrySrcType.priv.isTypeArgExplicit !== srcIsTypeArgExplicit ||
+                (entrySrcType.priv.tupleTypeArgs !== undefined &&
+                    srcTupleArgs !== undefined &&
+                    entrySrcType.priv.tupleTypeArgs.length !== srcTupleArgs.length) ||
+                (entrySrcType.priv.literalValue !== undefined) !== srcHasLiteral
+            ) {
+                continue;
+            }
+        }
+
         if (
-            isTypeSame(entry.destType, destType, { honorIsTypeArgExplicit: true, honorTypeForm: true }) &&
-            isTypeSame(entry.srcType, srcType, { honorIsTypeArgExplicit: true, honorTypeForm: true }) &&
+            (entryDestType === destType || isTypeSame(entryDestType, destType, protocolCompatibilitySameOptions)) &&
+            (entrySrcType === srcType || isTypeSame(entrySrcType, srcType, protocolCompatibilitySameOptions)) &&
             isConstraintTrackerSame(constraints, entry.preConstraints)
         ) {
+            // Keep hot specific entries at the front without reordering past wildcard entries.
+            if (i > 0 && !sawWildcard) {
+                entries[i] = entries[0];
+                entries[0] = entry;
+            }
             return entry;
         }
     }
@@ -653,9 +708,9 @@ function setProtocolCompatibility(
             (entry) =>
                 entry.isFastRejection &&
                 entry.flags === flags &&
-                isTypeSame(entry.destType, destType, { honorIsTypeArgExplicit: true, honorTypeForm: true }) &&
+                isTypeSame(entry.destType, destType, protocolCompatibilitySameOptions) &&
                 entry.srcType !== undefined &&
-                isTypeSame(entry.srcType, srcType, { honorIsTypeArgExplicit: true, honorTypeForm: true }) &&
+                isTypeSame(entry.srcType, srcType, protocolCompatibilitySameOptions) &&
                 isConstraintTrackerSame(preConstraints, entry.preConstraints)
         );
         if (fastEntryIndex >= 0) {
