@@ -266,6 +266,7 @@ import {
     ParamSpecType,
     removeFromUnion,
     removeUnbound,
+    Truthiness,
     TupleTypeArg,
     Type,
     TypeAliasInfo,
@@ -1720,6 +1721,14 @@ export function createTypeEvaluator(
 
     function canBeTruthy(type: Type, recursionCount = 0): boolean {
         return evaluatorNarrowing.canBeTruthy(type, recursionCount);
+    }
+
+    function getTruthiness(type: Type): Truthiness {
+        return evaluatorNarrowing.getTruthiness(type);
+    }
+
+    function isReachabilityDecidedByTruthiness(type: Type): boolean {
+        return evaluatorNarrowing.isReachabilityDecidedByTruthiness(type);
     }
 
     // Filters a type such that that no part of it is definitely
@@ -19646,6 +19655,8 @@ export function createTypeEvaluator(
         evaluateTypeOfParam,
         canBeTruthy,
         canBeFalsy,
+        getTruthiness,
+        isReachabilityDecidedByTruthiness,
         stripLiteralValue,
         removeTruthinessFromType,
         removeFalsinessFromType,

@@ -839,6 +839,79 @@ export interface PropertyMethodInfo {
     classType: ClassType | undefined;
 }
 
+// The possible outcomes of bool(x) for an object x.
+export enum Truthiness {
+    AlwaysFalse,
+    AlwaysTrue,
+
+    // bool(x) could return either True or False.
+    Ambiguous,
+
+    // No object or boolean outcome is possible, as with a value of type Never.
+    Uninhabited,
+}
+
+export namespace Truthiness {
+    export function canBeTruthy(truthiness: Truthiness): boolean {
+        return truthiness === Truthiness.AlwaysTrue || truthiness === Truthiness.Ambiguous;
+    }
+
+    export function canBeFalsy(truthiness: Truthiness): boolean {
+        return truthiness === Truthiness.AlwaysFalse || truthiness === Truthiness.Ambiguous;
+    }
+
+    export function negate(truthiness: Truthiness): Truthiness {
+        switch (truthiness) {
+            case Truthiness.AlwaysTrue:
+                return Truthiness.AlwaysFalse;
+            case Truthiness.AlwaysFalse:
+                return Truthiness.AlwaysTrue;
+            default:
+                return truthiness;
+        }
+    }
+
+    export function union(left: Truthiness, right: Truthiness): Truthiness {
+        if (left === Truthiness.Uninhabited) {
+            return right;
+        }
+
+        if (right === Truthiness.Uninhabited || left === right) {
+            return left;
+        }
+
+        return Truthiness.Ambiguous;
+    }
+
+    export function and(left: Truthiness, right: Truthiness): Truthiness {
+        switch (left) {
+            case Truthiness.AlwaysTrue:
+                return right;
+            case Truthiness.AlwaysFalse:
+            case Truthiness.Uninhabited:
+                return left;
+            case Truthiness.Ambiguous:
+                return right === Truthiness.AlwaysFalse || right === Truthiness.Uninhabited
+                    ? Truthiness.AlwaysFalse
+                    : Truthiness.Ambiguous;
+        }
+    }
+
+    export function or(left: Truthiness, right: Truthiness): Truthiness {
+        switch (left) {
+            case Truthiness.AlwaysTrue:
+            case Truthiness.Uninhabited:
+                return left;
+            case Truthiness.AlwaysFalse:
+                return right;
+            case Truthiness.Ambiguous:
+                return right === Truthiness.AlwaysTrue || right === Truthiness.Uninhabited
+                    ? Truthiness.AlwaysTrue
+                    : Truthiness.Ambiguous;
+        }
+    }
+}
+
 export interface ClassDetailsPriv {
     // A generic class that has been completely or partially
     // specialized will have type arguments that correspond to

@@ -25,6 +25,7 @@ import {
     maxTypeRecursionCount,
     preserveInferredTupleLiterals,
     SentinelLiteral,
+    Truthiness,
     Type,
     TypeBase,
     TypeCategory,
@@ -33,6 +34,7 @@ import {
 } from '../types';
 import {
     ClassMember,
+    doForEachSubtype,
     isIncompleteUnknown,
     isLiteralType,
     isNoneInstance,
@@ -267,6 +269,41 @@ export function createEvaluatorNarrowing(context: Context) {
         }
     }
 
+    function getTruthiness(type: Type): Truthiness {
+        if (isNever(type)) {
+            return Truthiness.Uninhabited;
+        }
+
+        if (isUnion(type)) {
+            let truthiness = Truthiness.Uninhabited;
+            doForEachSubtype(type, (subtype) => {
+                truthiness = Truthiness.union(truthiness, getTruthiness(subtype));
+            });
+            return truthiness;
+        }
+
+        const truthyResult = canBeTruthy(type);
+        const falsyResult = canBeFalsy(type);
+
+        if (truthyResult && falsyResult) {
+            return Truthiness.Ambiguous;
+        }
+
+        if (truthyResult) {
+            return Truthiness.AlwaysTrue;
+        }
+
+        if (falsyResult) {
+            return Truthiness.AlwaysFalse;
+        }
+
+        return Truthiness.Uninhabited;
+    }
+
+    function isReachabilityDecidedByTruthiness(type: Type): boolean {
+        return false;
+    }
+
     function removeTruthinessFromType(type: Type): Type {
         return mapSubtypes(type, (subtype) => {
             const concreteSubtype = makeTopLevelTypeVarsConcrete(subtype);
@@ -475,6 +512,8 @@ export function createEvaluatorNarrowing(context: Context) {
     return {
         canBeFalsy,
         canBeTruthy,
+        getTruthiness,
+        isReachabilityDecidedByTruthiness,
         removeTruthinessFromType,
         removeFalsinessFromType,
         narrowTypeBasedOnAssignment,
