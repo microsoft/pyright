@@ -672,7 +672,9 @@ function narrowTypeBasedOnMappingPattern(
                             }
 
                             const tdEntries = getTypedDictMembersForClass(evaluator, mappingSubtypeInfo.typedDict!);
-                            const valueEntry = tdEntries.knownItems.get(keySubtype.priv.literalValue as string);
+                            const valueEntry =
+                                tdEntries.knownItems.get(keySubtype.priv.literalValue as string) ??
+                                tdEntries.extraItems;
                             if (valueEntry) {
                                 const narrowedValueType = narrowTypeBasedOnPattern(
                                     evaluator,
@@ -2181,7 +2183,9 @@ export function assignTypeToPatternTargets(
                                         evaluator,
                                         mappingSubtypeInfo.typedDict!
                                     );
-                                    const valueInfo = tdEntries.knownItems.get(keySubtype.priv.literalValue as string);
+                                    const valueInfo =
+                                        tdEntries.knownItems.get(keySubtype.priv.literalValue as string) ??
+                                        tdEntries.extraItems;
                                     valueTypes.push(valueInfo ? valueInfo.valueType : UnknownType.create());
                                 } else {
                                     valueTypes.push(UnknownType.create());
