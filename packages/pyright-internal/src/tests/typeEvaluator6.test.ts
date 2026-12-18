@@ -916,6 +916,14 @@ test('MatchMapping2', () => {
     );
 });
 
+test('MatchMapping4', () => {
+    const configOptions = new ConfigOptions(Uri.empty());
+
+    configOptions.defaultPythonVersion = pythonVersion3_15;
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['matchMapping4.py'], configOptions);
+    TestUtils.validateResults(analysisResults, 0, 0, 7);
+});
+
 test('MatchMapping3', () => {
     const configOptions = new ConfigOptions(Uri.empty());
 
