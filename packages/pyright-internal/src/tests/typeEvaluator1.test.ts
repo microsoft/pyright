@@ -797,6 +797,12 @@ test('TypeNarrowingFalsy1', () => {
     TestUtils.validateResults(analysisResults, 0);
 });
 
+test('TypeNarrowingFalsy2', () => {
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['typeNarrowingFalsy2.py']);
+
+    TestUtils.validateResults(analysisResults, 0, 0, undefined, undefined, 3);
+});
+
 test('TypeNarrowingLocalConst1', () => {
     const analysisResults = TestUtils.typeAnalyzeSampleFiles(['typeNarrowingLocalConst1.py']);
 

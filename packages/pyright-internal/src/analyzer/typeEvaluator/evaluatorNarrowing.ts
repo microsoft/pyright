@@ -282,6 +282,10 @@ export function createEvaluatorNarrowing(context: Context) {
             return truthiness;
         }
 
+        if (isClassInstance(type) && type.priv.truthiness !== undefined) {
+            return type.priv.truthiness;
+        }
+
         const truthyResult = canBeTruthy(type);
         const falsyResult = canBeFalsy(type);
 
@@ -301,7 +305,13 @@ export function createEvaluatorNarrowing(context: Context) {
     }
 
     function isReachabilityDecidedByTruthiness(type: Type): boolean {
-        return false;
+        return !findSubtype(
+            type,
+            (subtype) =>
+                !isClassInstance(subtype) ||
+                subtype.priv.truthiness === undefined ||
+                !lookUpObjectMember(subtype, '__bool__')
+        );
     }
 
     function removeTruthinessFromType(type: Type): Type {
@@ -347,7 +357,9 @@ export function createEvaluatorNarrowing(context: Context) {
 
             // If it's possible for the type to be falsy, include it.
             if (canBeFalsy(subtype)) {
-                return subtype;
+                return isClassInstance(subtype) && canBeTruthy(subtype)
+                    ? ClassType.cloneWithTruthiness(subtype, Truthiness.AlwaysFalse)
+                    : subtype;
             }
 
             return undefined;
@@ -396,13 +408,17 @@ export function createEvaluatorNarrowing(context: Context) {
                 // However, we're going to pragmatically assume that any classes
                 // other than `object` will not be overridden in this manner.
                 if (ClassType.isBuiltIn(concreteSubtype, 'object')) {
-                    return subtype;
+                    return isClassInstance(subtype)
+                        ? ClassType.cloneWithTruthiness(subtype, Truthiness.AlwaysTrue)
+                        : subtype;
                 }
             }
 
             // If it's possible for the type to be truthy, include it.
             if (canBeTruthy(subtype)) {
-                return subtype;
+                return isClassInstance(subtype) && canBeFalsy(subtype)
+                    ? ClassType.cloneWithTruthiness(subtype, Truthiness.AlwaysTrue)
+                    : subtype;
             }
 
             return undefined;

@@ -308,7 +308,10 @@ export function getCodeFlowEngine(
                         if (
                             prevIncompleteType.isIncompleteType &&
                             prevIncompleteType.type &&
-                            !isTypeSame(prevIncompleteType.type, type, { honorExactStringFlow: true })
+                            !isTypeSame(prevIncompleteType.type, type, {
+                                honorExactStringFlow: true,
+                                honorTruthiness: true,
+                            })
                         ) {
                             flowIncompleteGeneration++;
                         }
@@ -362,7 +365,7 @@ export function getCodeFlowEngine(
                     const oldEntry = incompleteEntries[index];
                     if (
                         oldEntry.isIncomplete !== isIncomplete ||
-                        !isTypeSame(oldEntry.type, type, { honorExactStringFlow: true })
+                        !isTypeSame(oldEntry.type, type, { honorExactStringFlow: true, honorTruthiness: true })
                     ) {
                         incompleteEntries[index] = { type, isIncomplete, isPending, evaluationCount };
                         flowIncompleteGeneration++;

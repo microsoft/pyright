@@ -39,6 +39,8 @@ export function stripLiteralValue(type: Type, strClass: Type | undefined): Type 
                 subtype = ClassType.cloneWithLiteral(subtype, /* value */ undefined);
             }
 
+            subtype = ClassType.cloneWithTruthiness(subtype, /* truthiness */ undefined);
+
             if (ClassType.isBuiltIn(subtype, 'LiteralString')) {
                 // Handle "LiteralString" specially.
                 if (strClass && isInstantiableClass(strClass)) {
