@@ -103,7 +103,7 @@ export function applyTypeNarrowingCallback(
 ): TypeNarrowingResult | undefined {
     const result = callback(type);
     const baseType = getInferredTupleLiteralBase(type);
-    if (baseType === type) {
+    if (baseType === type || (result && isNever(result.type))) {
         return result;
     }
 
