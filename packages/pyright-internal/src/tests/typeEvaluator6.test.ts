@@ -231,6 +231,18 @@ test('OverloadCall14', () => {
     );
 });
 
+test('OverloadCall15', () => {
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['overloadCall15.py']);
+    TestUtils.validateResults(analysisResults, 2);
+    assert.deepStrictEqual(
+        analysisResults[0].errors.map((diagnostic) => [diagnostic.range.start.line + 1, diagnostic.getRule()]),
+        [
+            [47, DiagnosticRule.reportCallIssue],
+            [47, DiagnosticRule.reportArgumentType],
+        ]
+    );
+});
+
 test('OverloadOverride1', () => {
     const analysisResults = TestUtils.typeAnalyzeSampleFiles(['overloadOverride1.py']);
     TestUtils.validateResults(analysisResults, 1);

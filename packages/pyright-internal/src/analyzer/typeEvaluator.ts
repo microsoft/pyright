@@ -18680,7 +18680,10 @@ export function createTypeEvaluator(
         }
 
         if (isAnyOrUnknown(srcType) && !srcType.props?.specialForm) {
-            if (constraints) {
+            if (
+                constraints &&
+                ((flags & AssignTypeFlags.SkipPopulateUnknownExpectedType) === 0 || !isUnknown(srcType))
+            ) {
                 // If it's an ellipsis type, convert it to a regular "Any"
                 // type. These are functionally equivalent, but "Any" looks
                 // better in the text representation.
