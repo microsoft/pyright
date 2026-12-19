@@ -31,7 +31,7 @@ def func1(x: int | list[int] | A | B | C | D | None) -> None:
     if x:
         reveal_type(x, expected_text="int | list[int] | A | B | D")
     else:
-        reveal_type(x, expected_text="list[int] | B | C | Literal[0] | None")
+        reveal_type(x, expected_text="list[int] | A | B | C | Literal[0] | None")
 
 
 def func2(maybe_int: int | None):
@@ -45,14 +45,14 @@ def func3_1(maybe_a: A | None):
     if bool(maybe_a):
         reveal_type(maybe_a, expected_text="A")
     else:
-        reveal_type(maybe_a, expected_text="None")
+        reveal_type(maybe_a, expected_text="A | None")
 
 
 def func3_2(maybe_a: A | None):
     if bool(maybe_a):
         reveal_type(maybe_a, expected_text="A")
     else:
-        reveal_type(maybe_a, expected_text="None")
+        reveal_type(maybe_a, expected_text="A | None")
 
 
 def func4(val: Iterable[int]) -> None:
@@ -66,7 +66,7 @@ def func5(val: tuple[int]) -> None:
     if val:
         reveal_type(val, expected_text="tuple[int]")
     else:
-        reveal_type(val, expected_text="Never")
+        reveal_type(val, expected_text="tuple[int]")
 
 
 def func6(val: tuple[int, ...]) -> None:
@@ -78,7 +78,7 @@ def func6(val: tuple[int, ...]) -> None:
 
 def func7(val: tuple[()]) -> None:
     if val:
-        reveal_type(val, expected_text="Never")
+        reveal_type(val, expected_text="tuple[()]")
     else:
         reveal_type(val, expected_text="tuple[()]")
 
@@ -91,7 +91,7 @@ def func8(val: NT1) -> None:
     if val:
         reveal_type(val, expected_text="NT1")
     else:
-        reveal_type(val, expected_text="Never")
+        reveal_type(val, expected_text="NT1")
 
 
 class NT2(NT1):
@@ -102,7 +102,7 @@ def func9(val: NT2) -> None:
     if val:
         reveal_type(val, expected_text="NT2")
     else:
-        reveal_type(val, expected_text="Never")
+        reveal_type(val, expected_text="NT2")
 
 
 class E:

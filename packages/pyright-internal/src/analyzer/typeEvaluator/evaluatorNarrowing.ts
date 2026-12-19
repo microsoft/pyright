@@ -6,6 +6,8 @@
  * evaluatorNarrowing implementation, using evaluator-owned dependencies and state.
  */
 
+import { getInfoReader } from '../analyzerNodeInfo';
+import { isEnumClassWithMembers } from '../enums';
 import { getTypedDictMembersForClass } from '../typedDicts';
 import { TypeEvaluator, TypeResult } from '../typeEvaluatorTypes';
 import {
@@ -39,8 +41,6 @@ import {
     isLiteralType,
     isNoneInstance,
     isSentinelLiteral,
-    isTupleClass,
-    isUnboundedTupleClass,
     lookUpObjectMember,
     mapSubtypes,
 } from '../typeUtils';
@@ -100,17 +100,6 @@ export function createEvaluatorNarrowing(context: Context) {
                     return false;
                 }
 
-                // Handle tuples specially.
-                if (isTupleClass(type) && type.priv.tupleTypeArgs) {
-                    return isUnboundedTupleClass(type) || type.priv.tupleTypeArgs.length === 0;
-                }
-
-                // Handle subclasses of tuple, such as NamedTuple.
-                const tupleBaseClass = type.shared.mro.find((mroClass) => !isClass(mroClass) || isTupleClass(mroClass));
-                if (tupleBaseClass && isClass(tupleBaseClass) && tupleBaseClass.priv.tupleTypeArgs) {
-                    return isUnboundedTupleClass(tupleBaseClass) || tupleBaseClass.priv.tupleTypeArgs.length === 0;
-                }
-
                 // Handle TypedDicts specially. If one or more entries are required
                 // or known to exist, we can say for sure that the type is not falsy.
                 if (ClassType.isTypedDictClass(type)) {
@@ -146,37 +135,7 @@ export function createEvaluatorNarrowing(context: Context) {
                     return true;
                 }
 
-                const lenMethod = lookUpObjectMember(type, '__len__');
-                if (lenMethod) {
-                    return true;
-                }
-
-                const boolMethod = lookUpObjectMember(type, '__bool__');
-                if (boolMethod) {
-                    const boolMethodType = getTypeOfMember(boolMethod);
-
-                    // If the __bool__ function unconditionally returns True, it can never be falsy.
-                    if (isFunction(boolMethodType) && boolMethodType.shared.declaredReturnType) {
-                        const returnType = boolMethodType.shared.declaredReturnType;
-                        if (
-                            isClassInstance(returnType) &&
-                            ClassType.isBuiltIn(returnType, 'bool') &&
-                            returnType.priv.literalValue === true
-                        ) {
-                            return false;
-                        }
-                    }
-
-                    return true;
-                }
-
-                // If the class is not final, it's possible that it could be overridden
-                // such that it is falsy. To be fully correct, we'd need to do the
-                // following:
-                // return !ClassType.isFinal(type);
-                // However, pragmatically if the class is not an `object`, it's typically
-                // OK to assume that it will not be overridden in this manner.
-                return ClassType.isBuiltIn(type, 'object');
+                return Truthiness.canBeFalsy(getInstanceTruthiness(type));
             }
         }
     }
@@ -220,11 +179,6 @@ export function createEvaluatorNarrowing(context: Context) {
                     return false;
                 }
 
-                // // Check for tuple[()] (an empty tuple).
-                if (type.priv.tupleTypeArgs && type.priv.tupleTypeArgs.length === 0) {
-                    return false;
-                }
-
                 // Check for bool, int, str and bytes literals that are never falsy.
                 if (type.priv.literalValue !== undefined) {
                     if (ClassType.isBuiltIn(type, ['bool', 'int', 'str', 'bytes'])) {
@@ -247,26 +201,59 @@ export function createEvaluatorNarrowing(context: Context) {
                     return true;
                 }
 
-                const boolMethod = lookUpObjectMember(type, '__bool__');
-                if (boolMethod) {
-                    const boolMethodType = getTypeOfMember(boolMethod);
-
-                    // If the __bool__ function unconditionally returns False, it can never be truthy.
-                    if (isFunction(boolMethodType) && boolMethodType.shared.declaredReturnType) {
-                        const returnType = boolMethodType.shared.declaredReturnType;
-                        if (
-                            isClassInstance(returnType) &&
-                            ClassType.isBuiltIn(returnType, 'bool') &&
-                            returnType.priv.literalValue === false
-                        ) {
-                            return false;
-                        }
-                    }
-                }
-
-                return true;
+                return Truthiness.canBeTruthy(getInstanceTruthiness(type));
             }
         }
+    }
+
+    function getInstanceTruthiness(type: ClassType): Truthiness {
+        const boolMethod = lookUpObjectMember(type, '__bool__');
+        if (boolMethod) {
+            const boolMethodType = getTypeOfMember(boolMethod);
+            const returnType = isFunction(boolMethodType) ? boolMethodType.shared.declaredReturnType : undefined;
+
+            if (
+                returnType &&
+                isClassInstance(returnType) &&
+                ClassType.isBuiltIn(returnType, 'bool') &&
+                returnType.priv.literalValue !== undefined
+            ) {
+                return returnType.priv.literalValue ? Truthiness.AlwaysTrue : Truthiness.AlwaysFalse;
+            }
+
+            return Truthiness.Ambiguous;
+        }
+
+        // If this class can be subclassed, its instances may belong to a subclass
+        // that defines __bool__, which bool() calls instead of __len__. Final
+        // classes and enum classes with members can't be subclassed.
+        if (
+            !ClassType.isFinal(type) &&
+            !isEnumClassWithMembers(evaluatorInterface, type, getInfoReader(evaluatorInterface))
+        ) {
+            return Truthiness.Ambiguous;
+        }
+
+        const lenMethod = lookUpObjectMember(type, '__len__');
+        if (lenMethod) {
+            const lenMethodType = getTypeOfMember(lenMethod);
+            const returnType = isFunction(lenMethodType) ? lenMethodType.shared.declaredReturnType : undefined;
+
+            if (
+                returnType &&
+                isClassInstance(returnType) &&
+                ClassType.isBuiltIn(returnType, 'int') &&
+                returnType.priv.literalValue !== undefined
+            ) {
+                return returnType.priv.literalValue && returnType.priv.literalValue !== BigInt(0)
+                    ? Truthiness.AlwaysTrue
+                    : Truthiness.AlwaysFalse;
+            }
+
+            return Truthiness.Ambiguous;
+        }
+
+        return Truthiness.AlwaysTrue;
     }
 
     function getTruthiness(type: Type): Truthiness {
