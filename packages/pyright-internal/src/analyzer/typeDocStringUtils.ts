@@ -236,7 +236,7 @@ export function resolveMethodDocInfo(
     // Step 2: inheritance — walk base classes (exclude builtin bases; the original class was
     // handled in step 1), applying Rule A per class.
     if (classType && memberName) {
-        for (const [mroClass] of getClassIterator(classType, ClassIteratorFlags.Default)) {
+        for (const mroClass of getClassIterator(classType, ClassIteratorFlags.Default)) {
             if (!isInstantiableClass(mroClass)) {
                 continue;
             }
@@ -290,7 +290,7 @@ export function resolveConstructorDocInfo(
     sourceMapper: SourceMapper,
     evaluator: TypeEvaluator
 ): FunctionDocStringInfo | undefined {
-    for (const [mroClass] of getClassIterator(classType, ClassIteratorFlags.Default)) {
+    for (const mroClass of getClassIterator(classType, ClassIteratorFlags.Default)) {
         if (!isInstantiableClass(mroClass)) {
             continue;
         }
@@ -456,7 +456,7 @@ export function getClassDocString(
     // surfaces only when the base doesn't ship a doc-less stub. This keeps the
     // Pyright diff surgical; the async path mirrors the same decision.
     if (docString === undefined && classType.shared.docString === undefined) {
-        for (const [mroClass] of getClassIterator(classType, ClassIteratorFlags.Default)) {
+        for (const mroClass of getClassIterator(classType, ClassIteratorFlags.Default)) {
             if (!isInstantiableClass(mroClass)) {
                 continue;
             }
@@ -517,7 +517,7 @@ function _getPropertyDocStringInherited(
 
     const classItr = getClassIterator(classType, ClassIteratorFlags.Default);
     // Walk the inheritance list starting with the current class searching for docStrings
-    for (const [mroClass] of classItr) {
+    for (const mroClass of classItr) {
         if (!isInstantiableClass(mroClass)) {
             continue;
         }

@@ -1845,7 +1845,7 @@ export function* getClassMemberIterator(
 
         const classItr = getClassIterator(classType, classFlags, skipMroClass);
 
-        for (const [mroClass, specializedMroClass] of classItr) {
+        for (const mroClass of classItr) {
             if (!isInstantiableClass(mroClass)) {
                 if (!declaredTypesOnly) {
                     const classType = isAnyOrUnknown(mroClass) ? mroClass : UnknownType.create();
@@ -1869,11 +1869,19 @@ export function* getClassMemberIterator(
                 continue;
             }
 
+            const memberFields = ClassType.getSymbolTable(mroClass);
+            if (!memberFields.has(memberName)) {
+                continue;
+            }
+
+            // If mroClass is an ancestor of classType, partially specialize
+            // it in the context of classType.
+            const specializedMroClass = partiallySpecializeType(mroClass, classType, /* typeClassType */ undefined);
+
             if (!isInstantiableClass(specializedMroClass)) {
                 continue;
             }
 
-            const memberFields = ClassType.getSymbolTable(specializedMroClass);
             const skipTdEntry =
                 (flags & MemberAccessFlags.SkipTypedDictEntries) !== 0 &&
                 specializedMroClass.shared.typedDictEntries?.knownItems.has(memberName);
@@ -2015,14 +2023,10 @@ export function* getClassIterator(classType: Type, flags = ClassIteratorFlags.De
                 }
             }
 
-            // If mroClass is an ancestor of classType, partially specialize
-            // it in the context of classType.
-            const specializedMroClass = partiallySpecializeType(mroClass, classType, /* typeClassType */ undefined);
-
             // Should we ignore members on the 'object' base class?
             if (flags & ClassIteratorFlags.SkipObjectBaseClass) {
-                if (isInstantiableClass(specializedMroClass)) {
-                    if (ClassType.isBuiltIn(specializedMroClass, 'object')) {
+                if (isInstantiableClass(mroClass)) {
+                    if (ClassType.isBuiltIn(mroClass, 'object')) {
                         break;
                     }
                 }
@@ -2030,14 +2034,14 @@ export function* getClassIterator(classType: Type, flags = ClassIteratorFlags.De
 
             // Should we ignore members on the 'type' base class?
             if (flags & ClassIteratorFlags.SkipTypeBaseClass) {
-                if (isInstantiableClass(specializedMroClass)) {
-                    if (ClassType.isBuiltIn(specializedMroClass, 'type')) {
+                if (isInstantiableClass(mroClass)) {
+                    if (ClassType.isBuiltIn(mroClass, 'type')) {
                         break;
                     }
                 }
             }
 
-            yield [mroClass, specializedMroClass];
+            yield mroClass;
 
             if ((flags & ClassIteratorFlags.SkipBaseClasses) !== 0) {
                 break;
