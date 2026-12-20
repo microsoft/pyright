@@ -206,6 +206,18 @@ export function createEvaluatorNarrowing(context: Context) {
         }
     }
 
+    // Literals, LiteralString values, instances of final classes and of enum classes
+    // with members, and instances narrowed by type(x) is C can't belong to a subclass.
+    function isExactClassInstance(type: ClassType): boolean {
+        return (
+            type.priv.literalValue !== undefined ||
+            ClassType.isBuiltIn(type, 'LiteralString') ||
+            !!type.priv.isExactClass ||
+            ClassType.isFinal(type) ||
+            isEnumClassWithMembers(evaluatorInterface, type, getInfoReader(evaluatorInterface))
+        );
+    }
+
     function getInstanceTruthiness(type: ClassType): Truthiness {
         const boolMethod = lookUpObjectMember(type, '__bool__');
         if (boolMethod) {
@@ -224,13 +236,9 @@ export function createEvaluatorNarrowing(context: Context) {
             return Truthiness.Ambiguous;
         }
 
-        // If this class can be subclassed, its instances may belong to a subclass
-        // that defines __bool__, which bool() calls instead of __len__. Final
-        // classes and enum classes with members can't be subclassed.
-        if (
-            !ClassType.isFinal(type) &&
-            !isEnumClassWithMembers(evaluatorInterface, type, getInfoReader(evaluatorInterface))
-        ) {
+        // Unless its runtime class is known exactly, an instance may belong to a
+        // subclass that defines __bool__, which bool() calls instead of __len__.
+        if (!isExactClassInstance(type)) {
             return Truthiness.Ambiguous;
         }
 
@@ -539,6 +547,7 @@ export function createEvaluatorNarrowing(context: Context) {
         canBeFalsy,
         canBeTruthy,
         getTruthiness,
+        isExactClassInstance,
         applyTruthinessToType,
         isReachabilityDecidedByTruthiness,
         removeTruthinessFromType,

@@ -2141,7 +2141,7 @@ export class Checker extends ParseTreeWalker {
         }
 
         // Use the common narrowing logic for containment.
-        const elementType = getElementTypeForContainerNarrowing(containerType);
+        const elementType = getElementTypeForContainerNarrowing(this._evaluator, containerType);
         if (!elementType) {
             return;
         }

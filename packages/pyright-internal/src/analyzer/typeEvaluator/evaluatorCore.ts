@@ -134,6 +134,7 @@ interface Context {
     readonly getTypeOfExpression: TypeEvaluator['getTypeOfExpression'];
     readonly getTypeOfExpressionExpectingType: (node: ExpressionNode, options?: ExpectedTypeOptions) => TypeResult;
     readonly inferReturnTypeIfNecessary: (type: Type) => void;
+    readonly isExactClassInstance: TypeEvaluator['isExactClassInstance'];
     readonly isTypeFormClass: (type: ClassType) => boolean;
     readonly isTypePromotionRelated: (leftType: ClassType, rightType: ClassType) => boolean;
     readonly makeTopLevelTypeVarsConcrete: (
@@ -176,6 +177,7 @@ export function createEvaluatorCore(contextDependencies: Context) {
         getTypeOfExpression,
         getTypeOfExpressionExpectingType,
         inferReturnTypeIfNecessary,
+        isExactClassInstance,
         isTypeFormClass,
         isTypePromotionRelated,
         makeTopLevelTypeVarsConcrete,
@@ -1384,9 +1386,13 @@ export function createEvaluatorCore(contextDependencies: Context) {
             return false;
         }
 
+        // A subclass can override __eq__ or __bool__, so values that compare equal
+        // share their truthiness only if they're identical or neither is a subclass.
         if (
-            ((isClassInstance(leftType) && leftType.priv.truthiness !== undefined) ||
-                (isClassInstance(rightType) && rightType.priv.truthiness !== undefined)) &&
+            isClassInstance(leftType) &&
+            isClassInstance(rightType) &&
+            (leftType.priv.truthiness !== undefined || rightType.priv.truthiness !== undefined) &&
+            (assumeIsOperator || (isExactClassInstance(leftType) && isExactClassInstance(rightType))) &&
             Truthiness.intersection(getTruthiness(leftType), getTruthiness(rightType)) === Truthiness.Uninhabited
         ) {
             return false;

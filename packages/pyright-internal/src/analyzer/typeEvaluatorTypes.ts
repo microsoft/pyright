@@ -725,6 +725,7 @@ export interface TypeEvaluator {
     canBeTruthy: (type: Type) => boolean;
     canBeFalsy: (type: Type) => boolean;
     getTruthiness: (type: Type) => Truthiness;
+    isExactClassInstance: (type: ClassType) => boolean;
     applyTruthinessToType: (destType: Type, srcType: Type) => Type;
     isReachabilityDecidedByTruthiness: (type: Type) => boolean;
     stripLiteralValue: (type: Type) => Type;

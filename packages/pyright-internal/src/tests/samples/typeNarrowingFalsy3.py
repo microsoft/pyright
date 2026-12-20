@@ -33,7 +33,7 @@ def func2(a: A):
 
 
 def func3(n: int):
-    if n:
+    if type(n) is int and n:
         if n == 1:
             reveal_type(n, expected_text="Literal[1]")
 
@@ -56,7 +56,7 @@ def func5(a: A):
 
 
 def func6(n: int):
-    if n:
+    if type(n) is int and n:
         # This should generate an error.
         if n == 0:
             pass

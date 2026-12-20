@@ -137,7 +137,7 @@ export interface TypeSameOptions {
     honorCallBehavior?: boolean;
     honorTypedDictNarrowedValues?: boolean;
     ignoreOverloadOwner?: boolean;
-    honorExactStringFlow?: boolean;
+    honorExactClass?: boolean;
 }
 
 export interface TypeAliasSharedInfo {
@@ -959,8 +959,9 @@ export interface ClassDetailsPriv {
     // of abstract or protocol classes.
     includeSubclasses?: boolean;
 
-    // An exact built-in str established by code flow. This must not escape flow analysis.
-    isExactStringFlow?: boolean;
+    // An instance whose runtime class is this class and not a subclass, as a
+    // type(x) is C test establishes.
+    isExactClass?: boolean;
 
     // This class type represents the class and any auto-promotion
     // types that PEP 484 indicates should be treated as subclasses
@@ -1193,13 +1194,13 @@ export namespace ClassType {
         return newClassType;
     }
 
-    export function cloneExactStringFlow(classType: ClassType, isExact: boolean) {
-        if (!!classType.priv.isExactStringFlow === isExact) {
+    export function cloneAsExactClass(classType: ClassType, isExact: boolean) {
+        if (!!classType.priv.isExactClass === isExact) {
             return classType;
         }
 
         const newClassType = TypeBase.cloneType(classType);
-        newClassType.priv.isExactStringFlow = isExact || undefined;
+        newClassType.priv.isExactClass = isExact || undefined;
         return newClassType;
     }
 
@@ -3781,10 +3782,7 @@ export function isTypeSame(type1: Type, type2: Type, options: TypeSameOptions = 
                 return false;
             }
 
-            if (
-                options.honorExactStringFlow &&
-                !!type1.priv.isExactStringFlow !== !!classType2.priv.isExactStringFlow
-            ) {
+            if (options.honorExactClass && !!type1.priv.isExactClass !== !!classType2.priv.isExactClass) {
                 return false;
             }
 
@@ -4285,7 +4283,13 @@ export function retainInferredTupleLiterals(type: Type, baseType: Type): Type {
         type = _combineTypes(
             type.priv.subtypes.map((subtype) =>
                 isClass(subtype) && subtype.priv.literalValue !== undefined
-                    ? retainInferredTupleLiterals(subtype, ClassType.cloneWithLiteral(subtype, /* value */ undefined))
+                    ? retainInferredTupleLiterals(
+                          subtype,
+                          ClassType.cloneAsExactClass(
+                              ClassType.cloneWithLiteral(subtype, /* value */ undefined),
+                              /* isExact */ true
+                          )
+                      )
                     : subtype
             )
         );
@@ -4572,14 +4576,9 @@ function _addTypeIfUnique(unionType: UnionType, typeToAdd: UnionableType, elideR
             if (isClass(merged) && isClass(typeToAdd)) {
                 merged = _mergeTruthiness(merged, typeToAdd);
             }
-            // An exact-string proof survives a join only if both paths carry it.
-            if (
-                isClass(merged) &&
-                isClass(typeToAdd) &&
-                merged.priv.isExactStringFlow &&
-                !typeToAdd.priv.isExactStringFlow
-            ) {
-                merged = ClassType.cloneExactStringFlow(merged, false);
+            // An exact-class proof survives a join only if both paths carry it.
+            if (isClass(merged) && isClass(typeToAdd) && merged.priv.isExactClass && !typeToAdd.priv.isExactClass) {
+                merged = ClassType.cloneAsExactClass(merged, false);
             }
             unionType.priv.subtypes[i] = merged;
             return;

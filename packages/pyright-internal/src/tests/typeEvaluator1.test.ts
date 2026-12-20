@@ -667,12 +667,12 @@ test('TypeNarrowingIn1', () => {
     const configOptions = new ConfigOptions(Uri.empty());
     const analysisResults = TestUtils.typeAnalyzeSampleFiles(['typeNarrowingIn1.py'], configOptions);
 
-    TestUtils.validateResults(analysisResults, 0);
+    TestUtils.validateResults(analysisResults, 1);
 
     configOptions.diagnosticRuleSet.disableBytesTypePromotions = false;
     const analysisResults2 = TestUtils.typeAnalyzeSampleFiles(['typeNarrowingIn1.py'], configOptions);
 
-    TestUtils.validateResults(analysisResults2, 0);
+    TestUtils.validateResults(analysisResults2, 1);
 });
 
 test('TypeNarrowingIn2', () => {
@@ -696,12 +696,12 @@ test('TypeNarrowingIn3', () => {
             [26, DiagnosticRule.reportAttributeAccessIssue],
             [34, DiagnosticRule.reportAttributeAccessIssue],
             [44, DiagnosticRule.reportAttributeAccessIssue],
-            [94, DiagnosticRule.reportArgumentType],
-            [102, DiagnosticRule.reportArgumentType],
-            [110, DiagnosticRule.reportArgumentType],
-            [120, DiagnosticRule.reportArgumentType],
-            [144, DiagnosticRule.reportUnnecessaryComparison],
+            [96, DiagnosticRule.reportArgumentType],
+            [104, DiagnosticRule.reportArgumentType],
+            [112, DiagnosticRule.reportArgumentType],
+            [122, DiagnosticRule.reportArgumentType],
             [146, DiagnosticRule.reportUnnecessaryComparison],
+            [148, DiagnosticRule.reportUnnecessaryComparison],
         ]
     );
 });
@@ -713,13 +713,13 @@ test('TypeNarrowingIn4', () => {
     assert.deepStrictEqual(
         analysisResults[0].errors.map((diagnostic) => [diagnostic.range.start.line + 1, diagnostic.getRule()]),
         [
-            [72, DiagnosticRule.reportOptionalMemberAccess],
-            [78, DiagnosticRule.reportOptionalMemberAccess],
-            [84, DiagnosticRule.reportOptionalMemberAccess],
-            [90, DiagnosticRule.reportOptionalMemberAccess],
-            [97, DiagnosticRule.reportOptionalMemberAccess],
-            [103, DiagnosticRule.reportOptionalMemberAccess],
-            [109, DiagnosticRule.reportAttributeAccessIssue],
+            [73, DiagnosticRule.reportOptionalMemberAccess],
+            [80, DiagnosticRule.reportOptionalMemberAccess],
+            [87, DiagnosticRule.reportOptionalMemberAccess],
+            [94, DiagnosticRule.reportOptionalMemberAccess],
+            [102, DiagnosticRule.reportOptionalMemberAccess],
+            [109, DiagnosticRule.reportOptionalMemberAccess],
+            [116, DiagnosticRule.reportAttributeAccessIssue],
         ]
     );
 });

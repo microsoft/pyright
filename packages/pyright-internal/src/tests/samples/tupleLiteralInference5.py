@@ -78,6 +78,7 @@ def annotated_control(value: Literal["a"]) -> None:
 
 
 def independent_guard_control(value: str) -> None:
+    assert type(value) is str
     if value == "a":
         result = value and "b"
         row = (result,)

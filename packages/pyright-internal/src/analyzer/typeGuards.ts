@@ -331,7 +331,7 @@ export function getTypeNarrowingCallback(
                             typeIsCallInfo.isOrIsNotOperator,
                             typeIsCallInfo.classTypeVar,
                             typeIsCallInfo.allowLegacyEquality,
-                            typeIsCallInfo.allowExactStringFlow
+                            typeIsCallInfo.allowExactClass
                         ),
                         isIncomplete: typeIsCallInfo.isIncomplete,
                     };
@@ -1821,8 +1821,8 @@ function narrowTypeForContainerType(
     return TypeEvaluatorNarrowing.narrowTypeForContainerType(evaluator, referenceType, containerType, isPositiveTest);
 }
 
-export function getElementTypeForContainerNarrowing(containerType: Type) {
-    return TypeEvaluatorNarrowing.getElementTypeForContainerNarrowing(containerType);
+export function getElementTypeForContainerNarrowing(evaluator: TypeEvaluator, containerType: Type) {
+    return TypeEvaluatorNarrowing.getElementTypeForContainerNarrowing(evaluator, containerType);
 }
 
 export function narrowTypeForContainerElementType(evaluator: TypeEvaluator, referenceType: Type, elementType: Type) {
@@ -1941,7 +1941,7 @@ function narrowTypeForTypeIs(
     isIsOperator: boolean,
     classTypeVar: TypeVarType | undefined,
     allowLegacyEquality: boolean,
-    allowExactStringFlow: boolean
+    allowExactClass: boolean
 ) {
     return TypeEvaluatorNarrowing.narrowTypeForTypeIs(
         evaluator,
@@ -1951,7 +1951,7 @@ function narrowTypeForTypeIs(
         isIsOperator,
         classTypeVar,
         allowLegacyEquality,
-        allowExactStringFlow
+        allowExactClass
     );
 }
 

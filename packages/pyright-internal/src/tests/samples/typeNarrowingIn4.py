@@ -67,30 +67,35 @@ def any_keys_reversed(
 
 
 def known_optional_any(value: Any, container: list[str] | list[None]):
+    assert type(container) is list
     if value in container:
         reveal_type(value, expected_text="Any | None")
         value.upper()
 
 
 def known_optional_unknown(value, container: list[str] | list[None]):
+    assert type(container) is list
     if value in container:
         reveal_type(value, expected_text="Unknown | None")
         value.upper()
 
 
 def known_optional_single(value: Any, container: list[str | None]):
+    assert type(container) is list
     if value in container:
         reveal_type(value, expected_text="Any | None")
         value.upper()
 
 
 def explicit_optional(value: Any | None, container: list[Any] | list[None]):
+    assert type(container) is list
     if value in container:
         reveal_type(value, expected_text="Any | None")
         value.upper()
 
 
 def explicit_optional_unknown(value, enabled: bool, container: list[Any] | list[None]):
+    assert type(container) is list
     optional = value if enabled else None
     if optional in container:
         reveal_type(optional, expected_text="Unknown | None")
@@ -98,24 +103,28 @@ def explicit_optional_unknown(value, enabled: bool, container: list[Any] | list[
 
 
 def finite_literals(value: Any, container: list[Literal["x"]] | tuple[Literal["y"], None]):
+    assert type(container) is list or type(container) is tuple
     if value in container:
         reveal_type(value, expected_text="Literal['x', 'y'] | None")
         value.upper()
 
 
 def none_only(value: Any, container: list[None] | tuple[None]):
+    assert type(container) is list or type(container) is tuple
     if value in container:
         reveal_type(value, expected_text="None")
         value.upper()
 
 
 def known_receiver(value: int | None, container: list[int] | tuple[int]):
+    assert type(container) is list or type(container) is tuple
     if value in container:
         reveal_type(value, expected_text="int")
         value.bit_length()
 
 
 def opaque_container(value: Any, container: list[Any] | list[None]):
+    assert type(container) is list
     if value in container:
         reveal_type(value, expected_text="Any")
         value.upper()
