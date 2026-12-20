@@ -76,6 +76,7 @@ import {
     maxTypeRecursionCount,
     OverloadedType,
     removeUnbound,
+    Truthiness,
     TupleTypeArg,
     Type,
     TypeBase,
@@ -119,6 +120,7 @@ interface Context {
     readonly getEffectiveTypeOfSymbol: (symbol: Symbol) => Type;
     readonly getScopeForNode: (node: ParseNode) => Scope | undefined;
     readonly getScopeIdForNode: (node: ParseNode) => string;
+    readonly getTruthiness: TypeEvaluator['getTruthiness'];
     readonly getTypeOfBoundMember: (
         errorNode: ExpressionNode | undefined,
         objectType: ClassType,
@@ -169,6 +171,7 @@ export function createEvaluatorCore(contextDependencies: Context) {
         getEffectiveTypeOfSymbol,
         getScopeForNode,
         getScopeIdForNode,
+        getTruthiness,
         getTypeOfBoundMember,
         getTypeOfExpression,
         getTypeOfExpressionExpectingType,
@@ -1378,6 +1381,14 @@ export function createEvaluatorCore(contextDependencies: Context) {
         }
 
         if (isNever(leftType) || isNever(rightType)) {
+            return false;
+        }
+
+        if (
+            ((isClassInstance(leftType) && leftType.priv.truthiness !== undefined) ||
+                (isClassInstance(rightType) && rightType.priv.truthiness !== undefined)) &&
+            Truthiness.intersection(getTruthiness(leftType), getTruthiness(rightType)) === Truthiness.Uninhabited
+        ) {
             return false;
         }
 

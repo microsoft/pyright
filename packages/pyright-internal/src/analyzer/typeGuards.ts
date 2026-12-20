@@ -1147,7 +1147,7 @@ function narrowTypeForInstanceOrSubclassInternal(
         );
 
         if (!resultRequiresAdj) {
-            return narrowedResult;
+            return evaluator.applyTruthinessToType(narrowedResult, subtype);
         }
 
         if (isAnyOrUnknown(narrowedResult)) {

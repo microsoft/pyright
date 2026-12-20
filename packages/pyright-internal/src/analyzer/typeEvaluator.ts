@@ -1727,6 +1727,10 @@ export function createTypeEvaluator(
         return evaluatorNarrowing.getTruthiness(type);
     }
 
+    function applyTruthinessToType(destType: Type, srcType: Type): Type {
+        return evaluatorNarrowing.applyTruthinessToType(destType, srcType);
+    }
+
     function isReachabilityDecidedByTruthiness(type: Type): boolean {
         return evaluatorNarrowing.isReachabilityDecidedByTruthiness(type);
     }
@@ -19656,6 +19660,7 @@ export function createTypeEvaluator(
         canBeTruthy,
         canBeFalsy,
         getTruthiness,
+        applyTruthinessToType,
         isReachabilityDecidedByTruthiness,
         stripLiteralValue,
         removeTruthinessFromType,
@@ -19901,6 +19906,7 @@ export function createTypeEvaluator(
         getEffectiveTypeOfSymbol,
         getScopeForNode,
         getScopeIdForNode,
+        getTruthiness,
         getTypeOfBoundMember,
         getTypeOfExpression,
         getTypeOfExpressionExpectingType,

@@ -1280,7 +1280,7 @@ function narrowTypeBasedOnClassPattern(
                         });
 
                         if (isMatchValid) {
-                            return resultType;
+                            return evaluator.applyTruthinessToType(resultType, subjectSubtypeExpanded);
                         }
                     }
 

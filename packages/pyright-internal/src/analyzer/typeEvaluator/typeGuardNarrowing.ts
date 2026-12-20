@@ -2432,7 +2432,7 @@ export function narrowTypeForLiteralComparison(
                     return subtype;
                 }
 
-                return literalType;
+                return evaluator.applyTruthinessToType(literalType, subtype);
             }
 
             // If we're able to enumerate all possible literal values
@@ -2453,7 +2453,7 @@ export function narrowTypeForLiteralComparison(
 
         if (isPositiveTest) {
             if (isClassInstance(subtype) && ClassType.isBuiltIn(subtype, 'LiteralString')) {
-                return literalType;
+                return evaluator.applyTruthinessToType(literalType, subtype);
             }
 
             if (isIsOperator || isNoneInstance(subtype)) {
@@ -2461,7 +2461,9 @@ export function narrowTypeForLiteralComparison(
 
                 const isSubtype = evaluator.assignType(compareType, literalType);
                 if (isSubtype) {
-                    return isClassInstance(subtype) && ClassType.isNewTypeClass(subtype) ? subtype : literalType;
+                    return isClassInstance(subtype) && ClassType.isNewTypeClass(subtype)
+                        ? subtype
+                        : evaluator.applyTruthinessToType(literalType, subtype);
                 }
                 return undefined;
             }

@@ -291,6 +291,29 @@ export function createEvaluatorNarrowing(context: Context) {
         return Truthiness.Uninhabited;
     }
 
+    function applyTruthinessToType(destType: Type, srcType: Type): Type {
+        if (!isClassInstance(srcType) || srcType.priv.truthiness === undefined) {
+            return destType;
+        }
+
+        const srcTruthiness = srcType.priv.truthiness;
+
+        return mapSubtypes(destType, (subtype) => {
+            if (!isClassInstance(subtype)) {
+                return subtype;
+            }
+
+            const truthiness = getTruthiness(subtype);
+            const intersection = Truthiness.intersection(truthiness, srcTruthiness);
+
+            if (intersection === Truthiness.Uninhabited) {
+                return undefined;
+            }
+
+            return intersection === truthiness ? subtype : ClassType.cloneWithTruthiness(subtype, intersection);
+        });
+    }
+
     function isReachabilityDecidedByTruthiness(type: Type): boolean {
         return !findSubtype(
             type,
@@ -516,6 +539,7 @@ export function createEvaluatorNarrowing(context: Context) {
         canBeFalsy,
         canBeTruthy,
         getTruthiness,
+        applyTruthinessToType,
         isReachabilityDecidedByTruthiness,
         removeTruthinessFromType,
         removeFalsinessFromType,

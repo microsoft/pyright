@@ -52,6 +52,15 @@ test('TruthinessUnion', () => {
     ]);
 });
 
-test('TruthinessNegate', () => {
-    assert.deepStrictEqual(operands.map(Truthiness.negate), [AlwaysFalse, AlwaysTrue, Ambiguous, Uninhabited]);
+test('TruthinessIntersection', () => {
+    assertTable(Truthiness.intersection, [
+        [AlwaysTrue, Uninhabited, AlwaysTrue, Uninhabited],
+        [Uninhabited, AlwaysFalse, AlwaysFalse, Uninhabited],
+        [AlwaysTrue, AlwaysFalse, Ambiguous, Uninhabited],
+        [Uninhabited, Uninhabited, Uninhabited, Uninhabited],
+    ]);
+});
+
+test('TruthinessNegation', () => {
+    assert.deepStrictEqual(operands.map(Truthiness.negation), [AlwaysFalse, AlwaysTrue, Ambiguous, Uninhabited]);
 });

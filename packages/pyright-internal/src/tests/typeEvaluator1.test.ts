@@ -803,6 +803,29 @@ test('TypeNarrowingFalsy2', () => {
     TestUtils.validateResults(analysisResults, 0, 0, undefined, undefined, 3);
 });
 
+test('TypeNarrowingFalsy3', () => {
+    const configOptions = new ConfigOptions(Uri.empty());
+    configOptions.diagnosticRuleSet.reportUnnecessaryIsInstance = 'error';
+    configOptions.diagnosticRuleSet.reportUnnecessaryCast = 'error';
+    configOptions.diagnosticRuleSet.reportUnnecessaryComparison = 'error';
+    configOptions.diagnosticRuleSet.reportUnnecessaryContains = 'error';
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['typeNarrowingFalsy3.py'], configOptions);
+
+    TestUtils.validateResults(analysisResults, 5, 0, undefined, undefined, 5);
+    expect(
+        analysisResults[0].errors
+            .slice()
+            .sort((a, b) => a.range.start.line - b.range.start.line)
+            .map((diagnostic) => [diagnostic.range.start.line + 1, diagnostic.getRule()])
+    ).toEqual([
+        [44, DiagnosticRule.reportUnnecessaryIsInstance],
+        [47, DiagnosticRule.reportUnnecessaryCast],
+        [54, DiagnosticRule.reportUnnecessaryComparison],
+        [61, DiagnosticRule.reportUnnecessaryComparison],
+        [65, DiagnosticRule.reportUnnecessaryContains],
+    ]);
+});
+
 test('TypeNarrowingLocalConst1', () => {
     const analysisResults = TestUtils.typeAnalyzeSampleFiles(['typeNarrowingLocalConst1.py']);
 

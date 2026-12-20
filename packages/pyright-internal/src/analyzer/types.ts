@@ -861,7 +861,7 @@ export namespace Truthiness {
         return truthiness === Truthiness.AlwaysFalse || truthiness === Truthiness.Ambiguous;
     }
 
-    export function negate(truthiness: Truthiness): Truthiness {
+    export function negation(truthiness: Truthiness): Truthiness {
         switch (truthiness) {
             case Truthiness.AlwaysTrue:
                 return Truthiness.AlwaysFalse;
@@ -882,6 +882,18 @@ export namespace Truthiness {
         }
 
         return Truthiness.Ambiguous;
+    }
+
+    export function intersection(left: Truthiness, right: Truthiness): Truthiness {
+        if (left === Truthiness.Ambiguous) {
+            return right;
+        }
+
+        if (right === Truthiness.Ambiguous || left === right) {
+            return left;
+        }
+
+        return Truthiness.Uninhabited;
     }
 
     export function and(left: Truthiness, right: Truthiness): Truthiness {
