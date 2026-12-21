@@ -170,7 +170,7 @@ import { assignProperty, createProperty } from './properties';
 import { assignClassToProtocol, assignModuleToProtocol, noteAssignTypeRecursionLimit } from './protocols';
 import { Scope, ScopeType, SymbolWithScope } from './scope';
 import * as ScopeUtils from './scopeUtils';
-import { createSentinelType } from './sentinel';
+import { createSentinelType, getSentinelClass, isSentinelClass } from './sentinel';
 import { evaluateStaticBoolExpression } from './staticExpressions';
 import { indeterminateSymbolId, Symbol, SymbolFlags, SynthesizedTypeInfo } from './symbol';
 import { isConstantName, isMethodExemptFromLsp, isPrivateName, isPrivateOrProtectedName } from './symbolNameUtils';
@@ -319,7 +319,6 @@ import {
     isMetaclassInstance,
     isNoneInstance,
     isOptionalType,
-    isOverlapOnlyByOmission,
     isPartlyUnknown,
     isProperty,
     isSentinelLiteral,
@@ -398,6 +397,17 @@ const typePromotions: Map<string, string[]> = new Map([
     ['builtins.float', ['builtins.int']],
     ['builtins.complex', ['builtins.float', 'builtins.int']],
     ['builtins.bytes', ['builtins.bytearray', 'builtins.memoryview']],
+]);
+
+// Non-dunder names owned by CPython's Annotated wrapper rather than its origin.
+const annotatedAliasOwnMembers = new Set([
+    'copy_with',
+    '_determine_new_args',
+    '_make_substitution',
+    '_inst',
+    '_name',
+    '_paramspec_tvars',
+    '_typevar_types',
 ]);
 
 // How many levels deep should we attempt to infer return
@@ -509,7 +519,7 @@ import {
     TypeFormTypeCacheEntry,
     ValidateArgTypeOptions,
 } from './typeEvaluator/internals';
-export { EvaluatorOptions, MemberAccessTypeResult } from './typeEvaluator/internals';
+export type { EvaluatorOptions, MemberAccessTypeResult } from './typeEvaluator/internals';
 
 import { createBoundMethodSpecialization } from './typeEvaluator/boundMethodSpecialization';
 import { createClassConstruction } from './typeEvaluator/classConstruction';
@@ -2301,9 +2311,16 @@ export function createTypeEvaluator(
         typeResult: TypeResult,
         isAsync: boolean,
         errorNode: ExpressionNode,
-        emitNotIterableError = true
+        emitNotIterableError = true,
+        preserveInvalidSubtypes = false
     ): TypeResult | undefined {
-        return expressionEvaluation.getTypeOfIterator(typeResult, isAsync, errorNode, emitNotIterableError);
+        return expressionEvaluation.getTypeOfIterator(
+            typeResult,
+            isAsync,
+            errorNode,
+            emitNotIterableError,
+            preserveInvalidSubtypes
+        );
     }
 
     // Validates that the type is an iterable and returns the iterable type argument.
@@ -3415,6 +3432,18 @@ export function createTypeEvaluator(
                 );
 
                 type = UnknownType.create();
+
+                // Typeshed removed the "ellipsis" pseudo-type from builtins
+                // (python/typeshed#15712), but older third-party stubs (e.g. NumPy < 2.2)
+                // still refer to it. Recover by treating it as "types.EllipsisType" in
+                // stubs so these annotations don't silently degrade to Unknown. This can
+                // be removed once stubs that use "ellipsis" are no longer in common use.
+                if (name === 'ellipsis' && fileInfo.isStubFile) {
+                    const ellipsisType = getBuiltInType(node, 'EllipsisType');
+                    if (isInstantiableClass(ellipsisType)) {
+                        type = ellipsisType;
+                    }
+                }
             }
         }
 
@@ -4151,6 +4180,14 @@ export function createTypeEvaluator(
             typeResult.isIncomplete = true;
         }
 
+        if (
+            (flags & EvalFlags.InstantiableType) !== 0 &&
+            isClassInstance(typeResult.type) &&
+            isSentinelLiteral(typeResult.type)
+        ) {
+            typeResult.type = ClassType.cloneAsInstantiable(typeResult.type);
+        }
+
         // See if we need to log an "unknown member access" diagnostic.
         let skipPartialUnknownCheck = typeResult.isIncomplete;
 
@@ -4186,6 +4223,118 @@ export function createTypeEvaluator(
         return typeResult;
     }
 
+    function getSingleValueDeclaration(node: ParseNode): Declaration | undefined {
+        let decls: readonly Declaration[] | undefined;
+        if (node.nodeType === ParseNodeType.Name) {
+            decls = getDeclInfoForNameNode(node)?.decls;
+        } else if (node.nodeType === ParseNodeType.MemberAccess) {
+            const receiver = readTypeCache(node.d.leftExpr, /* flags */ undefined);
+            if (receiver && isModule(receiver)) {
+                decls = ModuleType.getField(receiver, node.d.member.d.value)?.getDeclarations();
+            } else if (
+                receiver &&
+                isInstantiableClass(receiver) &&
+                !receiver.priv.includeSubclasses &&
+                hasDefaultMetaclass(receiver)
+            ) {
+                decls = lookUpClassMember(
+                    receiver,
+                    node.d.member.d.value,
+                    MemberAccessFlags.SkipInstanceMembers
+                )?.symbol.getDeclarations();
+            }
+        }
+
+        return decls?.length === 1 ? resolveAliasDeclaration(decls[0], /* resolveLocalNames */ true) : undefined;
+    }
+
+    function hasDefaultMetaclass(classType: ClassType): boolean {
+        const metaclass = classType.shared.effectiveMetaclass;
+        return !!metaclass && isInstantiableClass(metaclass) && ClassType.isBuiltIn(metaclass, 'type');
+    }
+
+    function getAnnotatedOriginExpression(node: ParseNode | undefined): ExpressionNode | undefined {
+        if (node?.nodeType === ParseNodeType.Index) {
+            const base = readTypeCache(node.d.leftExpr, /* flags */ undefined);
+            const arg = node.d.items[0];
+            if (
+                base &&
+                isInstantiableClass(base) &&
+                ClassType.isBuiltIn(base, 'Annotated') &&
+                arg?.d.argCategory === ArgCategory.Simple &&
+                !arg.d.name
+            ) {
+                return arg.d.valueExpr;
+            }
+        }
+
+        return undefined;
+    }
+
+    // The erased annotation can describe a class even when the runtime origin
+    // is a ForwardRef, NewType, or another typing object. Follow only expressions
+    // whose runtime lookup is known to reach the class that the annotation describes.
+    function isAnnotatedAliasOfClass(node: ExpressionNode, aliasType: Type, classType: ClassType): boolean {
+        const aliasInfo = aliasType.props?.typeAliasInfo;
+        if (!aliasInfo || aliasInfo.shared.isTypeAliasType || ClassType.isPartiallyEvaluated(classType)) {
+            return false;
+        }
+
+        const decl = getSingleValueDeclaration(node);
+        let origin: ParseNode | undefined = getAnnotatedOriginExpression(
+            decl?.type === DeclarationType.Variable && decl.typeAliasName ? decl.inferredTypeSource : undefined
+        );
+        for (let depth = 0; origin && depth < maxRecursiveTypeAliasRecursionCount; depth++) {
+            if (origin.nodeType === ParseNodeType.Index) {
+                const nestedOrigin = getAnnotatedOriginExpression(origin);
+                if (nestedOrigin) {
+                    // Annotated flattens nested wrappers at runtime.
+                    origin = nestedOrigin;
+                    continue;
+                }
+
+                // Only standard generic subscription forwards to the same class. A
+                // metaclass or a user-defined __class_getitem__ can return another object.
+                const genericDecl = getSingleValueDeclaration(origin.d.leftExpr);
+                if (
+                    genericDecl?.type !== DeclarationType.Class ||
+                    genericDecl !== classType.shared.declaration ||
+                    !classType.priv.typeArgs ||
+                    !hasDefaultMetaclass(classType) ||
+                    ClassType.isBuiltIn(classType, 'type')
+                ) {
+                    return false;
+                }
+
+                const getItem = lookUpClassMember(
+                    classType,
+                    '__class_getitem__',
+                    MemberAccessFlags.SkipInstanceMembers
+                );
+                return getItem
+                    ? isClass(getItem.classType) &&
+                          (getItem.classType.shared.moduleName === 'builtins' ||
+                              getItem.classType.shared.fullName === 'typing.Generic')
+                    : !!genericDecl.node.d.typeParams ||
+                          classType.shared.mro.some(
+                              (base) => isClass(base) && base.shared.fullName === 'typing.Generic'
+                          );
+            }
+
+            const originDecl = getSingleValueDeclaration(origin);
+            if (originDecl?.type === DeclarationType.Class) {
+                return originDecl === classType.shared.declaration;
+            }
+
+            origin =
+                originDecl?.type === DeclarationType.Variable && originDecl.typeAliasName
+                    ? originDecl.inferredTypeSource
+                    : undefined;
+        }
+
+        return false;
+    }
+
     function getTypeOfMemberAccessWithBaseType(
         node: MemberAccessNode,
         baseTypeResult: TypeResult,
@@ -4199,6 +4348,7 @@ export function createTypeEvaluator(
         const fileInfo = nodeInfo.getFileInfo(node);
         let type: Type | undefined;
         let narrowedTypeForSet: Type | undefined;
+        let memberAccessDiagType: Type | undefined;
         let typeErrors = false;
         let isIncomplete = !!baseTypeResult.isIncomplete;
         let isAsymmetricAccessor: boolean | undefined;
@@ -4215,6 +4365,8 @@ export function createTypeEvaluator(
         if (baseTypeResult.isIncomplete && isUnbound(baseType)) {
             return { type: UnknownType.create(/* isIncomplete */ true), isIncomplete: true };
         }
+
+        const baseTypeForm = baseType.props?.typeForm;
 
         if (baseType.props?.specialForm && (flags & EvalFlags.TypeExpression) === 0) {
             baseType = baseType.props.specialForm;
@@ -4311,6 +4463,13 @@ export function createTypeEvaluator(
             case TypeCategory.Class: {
                 let typeResult: TypeResult | undefined;
 
+                if (usage.method === 'get' && memberName === '__class__' && isClassInstance(baseType)) {
+                    const sentinelClass = getSentinelClass(baseType);
+                    if (sentinelClass) {
+                        typeResult = { type: ClassType.cloneIncludeSubclasses(sentinelClass) };
+                    }
+                }
+
                 // If this is a class-like function created via NewType, treat
                 // it like a function for purposes of member accesses.
                 if (
@@ -4354,15 +4513,55 @@ export function createTypeEvaluator(
                 }
 
                 if (!typeResult) {
+                    const memberFlags =
+                        (flags & EvalFlags.TypeExpression) === 0
+                            ? MemberAccessFlags.Default
+                            : MemberAccessFlags.TypeExpression;
                     typeResult = getTypeOfBoundMember(
                         node.d.member,
                         baseType,
                         memberName,
                         usage,
                         diag,
-                        (flags & EvalFlags.TypeExpression) === 0 ? undefined : MemberAccessFlags.TypeExpression,
+                        memberFlags,
                         baseTypeResult.bindToSelfType
                     );
+
+                    if (
+                        !typeResult &&
+                        usage.method === 'get' &&
+                        (flags & EvalFlags.TypeExpression) === 0 &&
+                        baseTypeForm &&
+                        isClassInstance(baseTypeForm) &&
+                        ClassType.isBuiltIn(baseType, 'Annotated') &&
+                        !(memberName.startsWith('__') && memberName.endsWith('__')) &&
+                        !annotatedAliasOwnMembers.has(memberName) &&
+                        isAnnotatedAliasOfClass(node.d.leftExpr, baseTypeResult.type, baseTypeForm)
+                    ) {
+                        const originClass = ClassType.cloneAsInstantiable(baseTypeForm);
+                        const fallbackDiag = new DiagnosticAddendum();
+                        typeResult =
+                            getTypeOfEnumMember(
+                                evaluatorInterface,
+                                node,
+                                originClass,
+                                memberName,
+                                isIncomplete,
+                                nodeInfo
+                            ) ??
+                            getTypeOfBoundMember(
+                                node.d.member,
+                                originClass,
+                                memberName,
+                                usage,
+                                fallbackDiag,
+                                memberFlags
+                            );
+                        if (typeResult?.typeErrors) {
+                            diag = fallbackDiag;
+                            memberAccessDiagType = originClass;
+                        }
+                    }
                 }
 
                 if (typeResult) {
@@ -4659,7 +4858,8 @@ export function createTypeEvaluator(
 
                 addDiagnostic(
                     rule,
-                    diagMessage.format({ name: memberName, type: printType(baseType) }) + diag.getString(),
+                    diagMessage.format({ name: memberName, type: printType(memberAccessDiagType ?? baseType) }) +
+                        diag.getString(),
                     node.d.member,
                     diag.getEffectiveTextRange() ?? node.d.member
                 );
@@ -4711,9 +4911,18 @@ export function createTypeEvaluator(
             memberInfo.symbol.getTypedDeclarations().some((decl) => decl.type === DeclarationType.Function)
         ) {
             const inferredMember = lookUpClassMember(classType, memberName, flags);
+
+            // If the member is also assigned through "cls.x" in a method, it isn't purely a
+            // class-level alias, so retain the declared type. Inferring it could recurse through
+            // the value being assigned, and an older alias further up the MRO may be stale.
             if (
-                inferredMember?.isClassMember &&
+                inferredMember &&
+                !inferredMember.isTypeDeclared &&
+                inferredMember.isClassMember &&
                 !inferredMember.isInstanceMember &&
+                !inferredMember.symbol
+                    .getDeclarations()
+                    .some((decl) => decl.type === DeclarationType.Variable && decl.isDefinedByMemberAccess) &&
                 isFunctionOrOverloaded(getTypeOfMember(inferredMember))
             ) {
                 memberInfo = inferredMember;
@@ -6973,16 +7182,21 @@ export function createTypeEvaluator(
         const specializedInitSelfTypes: Type[] = [];
         let matchedOverloads: MatchedOverloadInfo[] = [];
         let isTypeIncomplete = false;
-        let overloadsUsedForCall: FunctionType[] = [];
+        const overloadsUsedForCall: FunctionType[] = [];
         let isDefinitiveMatchFound = false;
+        let hasInitSelfMaterializationAmbiguity = false;
+        let hasEffectiveInitSelfType = false;
         const speculativeNode = getSpeculativeNodeForCall(errorNode);
 
         for (let expandedTypesIndex = 0; expandedTypesIndex < expandedArgTypes.length; expandedTypesIndex++) {
+            const overloadsUsedStartIndex = overloadsUsedForCall.length;
             let matchedOverload: FunctionType | undefined;
+            let effectiveInitSelfType: Type | undefined;
             const argTypeOverride = expandedArgTypes[expandedTypesIndex];
             const hasArgTypeOverride = argTypeOverride.some((a) => a !== undefined);
             let possibleMatchResults: MatchedOverloadInfo[] = [];
             let possibleMatchInvolvesIncompleteUnknown = false;
+            let possibleMatchesIncludeNestedUnknown = false;
             isDefinitiveMatchFound = false;
 
             for (let overloadIndex = 0; overloadIndex < argParamMatches.length; overloadIndex++) {
@@ -7046,38 +7260,38 @@ export function createTypeEvaluator(
                         constraints: effectiveConstraints,
                         returnType: callResult.returnType,
                         argResults: callResult.argResults ?? [],
+                        specializedInitSelfType: callResult.specializedInitSelfType,
                     };
                     matchedOverloads.push(matchedOverloadInfo);
 
-                    if (callResult.anyOrUnknownArg || matchResults.unpackedArgOfUnknownLength) {
+                    // Nested Unknown detection is deferred until an overload matches so
+                    // non-overloaded calls don't pay for it.
+                    const nestedUnknownArg = getNestedUnknownArg(matchedOverloadInfo);
+                    if (nestedUnknownArg) {
+                        possibleMatchesIncludeNestedUnknown = true;
+                    }
+
+                    const anyOrUnknownArg =
+                        callResult.anyOrUnknownArg && nestedUnknownArg
+                            ? preserveUnknown(callResult.anyOrUnknownArg, nestedUnknownArg)
+                            : callResult.anyOrUnknownArg ?? nestedUnknownArg;
+
+                    // Once a nested Unknown makes an earlier overload a possible match,
+                    // a later overload is also only a possible match. Bidirectional
+                    // inference may have replaced the Unknown in its argument types.
+                    if (
+                        anyOrUnknownArg ||
+                        matchResults.unpackedArgOfUnknownLength ||
+                        possibleMatchesIncludeNestedUnknown
+                    ) {
                         possibleMatchResults.push(matchedOverloadInfo);
 
-                        if (callResult.anyOrUnknownArg) {
-                            if (isIncompleteUnknown(callResult.anyOrUnknownArg)) {
-                                possibleMatchInvolvesIncompleteUnknown = true;
-                            }
+                        if (anyOrUnknownArg && isIncompleteUnknown(anyOrUnknownArg)) {
+                            possibleMatchInvolvesIncompleteUnknown = true;
                         }
                     } else {
                         returnTypes.push(callResult.returnType);
-                        // Each definitive union branch needs its own constructed type;
-                        // __init__ return types alone cannot represent the specialization.
-                        const boundToType = overload.priv.boundToType;
-                        if (
-                            expandedArgTypes.length > 1 &&
-                            overload.shared.name === '__init__' &&
-                            boundToType &&
-                            isClassInstance(boundToType)
-                        ) {
-                            specializedInitSelfTypes.push(
-                                callResult.specializedInitSelfType ??
-                                    solveAndApplyConstraints(boundToType, effectiveConstraints, {
-                                        replaceUnsolved: {
-                                            scopeIds: getTypeVarScopeIds(boundToType),
-                                            tupleClassType: getTupleClassType(),
-                                        },
-                                    })
-                            );
-                        }
+                        effectiveInitSelfType = getEffectiveInitSelfType(matchedOverloadInfo);
                         isDefinitiveMatchFound = true;
                         break;
                     }
@@ -7093,21 +7307,47 @@ export function createTypeEvaluator(
                 possibleMatchResults = filterOverloadMatchesForUnpackedArgs(possibleMatchResults);
                 possibleMatchResults = filterOverloadMatchesForAnyArgs(possibleMatchResults);
 
+                // Keep diagnostic bookkeeping (such as deprecation reporting) aligned
+                // with the candidates that remain possible for this expanded argument list.
+                overloadsUsedForCall.splice(
+                    overloadsUsedStartIndex,
+                    overloadsUsedForCall.length - overloadsUsedStartIndex,
+                    ...possibleMatchResults.map((result) => result.overload)
+                );
+
                 // Did the filtering produce a single result? If so, we're done.
                 if (possibleMatchResults.length === 1) {
-                    overloadsUsedForCall = [possibleMatchResults[0].overload];
                     returnTypes.push(possibleMatchResults[0].returnType);
+                    effectiveInitSelfType = getEffectiveInitSelfType(possibleMatchResults[0]);
                     matchedOverloads = [possibleMatchResults[0]];
                 } else {
+                    // A nested Unknown (as opposed to an explicit Any) in an invariant
+                    // position of the receiver or an argument means the overload
+                    // selection depends on missing type information.
+                    const firstArgParamPairs = getOverloadArgParamPairs(possibleMatchResults[0]);
+                    const ambiguousMatchIncludesNestedUnknown = firstArgParamPairs.some(
+                        (pair, index) =>
+                            !isAnyOrUnknown(pair.argType) &&
+                            !!getUnknownInInvariantPosition(pair.argType) &&
+                            doOverloadParamTypesDiffer(possibleMatchResults, index)
+                    );
+
+                    const isInitSelfMaterializationAmbiguity =
+                        ambiguousMatchIncludesNestedUnknown &&
+                        possibleMatchResults.some((result) => !!result.specializedInitSelfType);
+
                     // Eliminate any return types that are subsumed by other return types.
                     let dedupedMatchResults: Type[] = [];
                     let dedupedResultsIncludeAny = false;
 
                     possibleMatchResults.forEach((result) => {
+                        const resultType = isInitSelfMaterializationAmbiguity
+                            ? getEffectiveOverloadReturnType(result)
+                            : result.returnType;
                         let isSubtypeSubsumed = false;
 
                         for (let dedupedIndex = 0; dedupedIndex < dedupedMatchResults.length; dedupedIndex++) {
-                            if (assignType(dedupedMatchResults[dedupedIndex], result.returnType)) {
+                            if (assignType(dedupedMatchResults[dedupedIndex], resultType)) {
                                 const anyOrUnknown = containsAnyOrUnknown(
                                     dedupedMatchResults[dedupedIndex],
                                     /* recurse */ false
@@ -7118,8 +7358,8 @@ export function createTypeEvaluator(
                                     dedupedResultsIncludeAny = true;
                                 }
                                 break;
-                            } else if (assignType(result.returnType, dedupedMatchResults[dedupedIndex])) {
-                                const anyOrUnknown = containsAnyOrUnknown(result.returnType, /* recurse */ false);
+                            } else if (assignType(resultType, dedupedMatchResults[dedupedIndex])) {
+                                const anyOrUnknown = containsAnyOrUnknown(resultType, /* recurse */ false);
                                 if (!anyOrUnknown) {
                                     dedupedMatchResults[dedupedIndex] = NeverType.createNever();
                                 } else if (isAny(anyOrUnknown)) {
@@ -7130,7 +7370,7 @@ export function createTypeEvaluator(
                         }
 
                         if (!isSubtypeSubsumed) {
-                            dedupedMatchResults.push(result.returnType);
+                            dedupedMatchResults.push(resultType);
                         }
                     });
 
@@ -7138,7 +7378,17 @@ export function createTypeEvaluator(
                     const combinedTypes = combineTypes(dedupedMatchResults);
 
                     let returnType = combinedTypes;
-                    if (dedupedMatchResults.length > 1) {
+                    if (ambiguousMatchIncludesNestedUnknown) {
+                        // The candidates' return types are not all equivalent, so the
+                        // result depends on the missing type information. Don't widen
+                        // to a common supertype (as the top-level Unknown path does);
+                        // a supertype would produce false positives wherever a narrower
+                        // candidate's return type is required.
+                        returnType = UnknownType.createPossibleType(
+                            combinedTypes,
+                            possibleMatchInvolvesIncompleteUnknown
+                        );
+                    } else if (dedupedMatchResults.length > 1) {
                         // If one or more of the deduped types is Any or contains Any,
                         // we will assume that the person who defined the overload really
                         // wanted Any rather than Unknown. In cases where the deduped types
@@ -7154,14 +7404,35 @@ export function createTypeEvaluator(
                         }
                     }
 
-                    returnTypes.push(returnType);
+                    if (isInitSelfMaterializationAmbiguity) {
+                        // Overloaded __init__ methods return None. Preserve that ordinary
+                        // return as a placeholder while union-expanded calls are combined,
+                        // and carry the effective constructed type separately for
+                        // validateInitMethod to consume.
+                        effectiveInitSelfType = returnType;
+                        hasInitSelfMaterializationAmbiguity = true;
+                        returnTypes.push(possibleMatchResults[0].returnType);
+                    } else {
+                        returnTypes.push(returnType);
+                    }
                 }
+            }
+
+            if (effectiveInitSelfType) {
+                specializedInitSelfTypes.push(effectiveInitSelfType);
+                hasEffectiveInitSelfType = true;
             }
 
             if (!matchedOverload) {
                 return { argumentErrors: true, isTypeIncomplete, overloadsUsedForCall };
             }
         }
+
+        // Union expansion requires one constructor handoff per expanded argument list.
+        // Materialization ambiguity requires a combined handoff even when there is only
+        // one argument list because multiple overload candidates contribute to its result.
+        const shouldCombineInitSelfTypes =
+            hasInitSelfMaterializationAmbiguity || (expandedArgTypes.length > 1 && hasEffectiveInitSelfType);
 
         // We found a match for all of the expanded argument lists. Copy the
         // resulting type var context back into the caller's type var context.
@@ -7185,7 +7456,7 @@ export function createTypeEvaluator(
         // And run through the first expanded argument list one more time to
         // populate the type cache, without applying a different branch's constraints.
         const finalConstraints =
-            expandedArgTypes.length > 1
+            expandedArgTypes.length > 1 || hasInitSelfMaterializationAmbiguity
                 ? matchedOverloads[0].constraints
                 : constraints ?? matchedOverloads[0].constraints;
         const finalCallResult = validateArgTypesWithContext(
@@ -7206,7 +7477,7 @@ export function createTypeEvaluator(
             returnType: combineTypes(returnTypes),
             isTypeIncomplete,
             specializedInitSelfType:
-                specializedInitSelfTypes.length === expandedArgTypes.length
+                specializedInitSelfTypes.length > 0 && shouldCombineInitSelfTypes
                     ? combineTypes(specializedInitSelfTypes)
                     : finalCallResult.specializedInitSelfType,
             overloadsUsedForCall,
@@ -7230,11 +7501,521 @@ export function createTypeEvaluator(
         return unpackedArgsOverloads;
     }
 
+    // assignType cannot be used for this detection because it accepts Unknown
+    // without exposing whether acceptance depends on an invariant type argument.
+    // This runs for every matched overload, so it avoids allocating a TypeWalker
+    // and infers variance only for type arguments that contain an Unknown.
+    function getUnknownInInvariantPosition(type: Type, recursionCount = 0): UnknownType | undefined {
+        if (recursionCount > maxTypeRecursionCount) {
+            return undefined;
+        }
+        recursionCount++;
+
+        if (isUnion(type)) {
+            let result: UnknownType | undefined;
+            for (const subtype of type.priv.subtypes) {
+                result = preferIncompleteUnknown(result, getUnknownInInvariantPosition(subtype, recursionCount));
+                if (result?.priv.isIncomplete) {
+                    break;
+                }
+            }
+            return result;
+        }
+
+        if (!isClass(type)) {
+            return undefined;
+        }
+
+        let result: UnknownType | undefined;
+
+        // Tuple entries are covariant, but they can contain an invariant type.
+        if (type.priv.tupleTypeArgs) {
+            for (const typeArg of type.priv.tupleTypeArgs) {
+                result = preferIncompleteUnknown(result, getUnknownInInvariantPosition(typeArg.type, recursionCount));
+                if (result?.priv.isIncomplete) {
+                    break;
+                }
+            }
+            return result;
+        }
+
+        const typeArgs = type.priv.typeArgs;
+        if (!typeArgs) {
+            return undefined;
+        }
+
+        let typeParams: TypeVarType[] | undefined;
+        for (let index = 0; index < typeArgs.length; index++) {
+            const typeArg = typeArgs[index];
+
+            // Skip type arguments that cannot contain an Unknown before paying for
+            // variance inference.
+            if (!findUnknownInType(typeArg, /* skipPseudoGeneric */ false, recursionCount)) {
+                continue;
+            }
+
+            if (!typeParams) {
+                inferVarianceForClass(type);
+                typeParams = ClassType.getTypeParams(type);
+            }
+
+            const typeParam = index < typeParams.length ? typeParams[index] : undefined;
+            const variance = typeParam ? TypeVarType.getVariance(typeParam) : Variance.Invariant;
+
+            result = preferIncompleteUnknown(
+                result,
+                variance === Variance.Invariant
+                    ? findUnknownInType(typeArg, /* skipPseudoGeneric */ true, recursionCount)
+                    : getUnknownInInvariantPosition(typeArg, recursionCount)
+            );
+            if (result?.priv.isIncomplete) {
+                break;
+            }
+        }
+
+        return result;
+    }
+
+    // Finds an Unknown anywhere within a type without allocating a TypeWalker.
+    // With skipPseudoGeneric, it visits the same types as containsAnyOrUnknown
+    // with recursion. An incomplete Unknown is preferred.
+    function findUnknownInType(type: Type, skipPseudoGeneric: boolean, recursionCount = 0): UnknownType | undefined {
+        if (recursionCount > maxTypeRecursionCount) {
+            return undefined;
+        }
+        recursionCount++;
+
+        if (isUnknown(type)) {
+            return type;
+        }
+
+        let result: UnknownType | undefined;
+        const visit = (subtype: Type) => {
+            result = preferIncompleteUnknown(result, findUnknownInType(subtype, skipPseudoGeneric, recursionCount));
+            return !!result?.priv.isIncomplete;
+        };
+
+        switch (type.category) {
+            case TypeCategory.Union:
+                type.priv.subtypes.some(visit);
+                break;
+
+            case TypeCategory.Class:
+                if (!skipPseudoGeneric || !ClassType.isPseudoGenericClass(type)) {
+                    if (type.priv.tupleTypeArgs) {
+                        type.priv.tupleTypeArgs.some((typeArg) => visit(typeArg.type));
+                    } else {
+                        type.priv.typeArgs?.some(visit);
+                    }
+                }
+                break;
+
+            case TypeCategory.Function: {
+                for (let i = 0; i < type.shared.parameters.length; i++) {
+                    if (type.shared.parameters[i].name && visit(FunctionType.getParamType(type, i))) {
+                        return result;
+                    }
+                }
+
+                if (!FunctionType.isParamSpecValue(type)) {
+                    const returnType = type.shared.declaredReturnType ?? type.shared.inferredReturnType?.type;
+                    if (returnType) {
+                        visit(returnType);
+                    }
+                }
+                break;
+            }
+
+            case TypeCategory.Overloaded: {
+                if (OverloadedType.getOverloads(type).some(visit)) {
+                    return result;
+                }
+                const impl = OverloadedType.getImplementation(type);
+                if (impl) {
+                    visit(impl);
+                }
+                break;
+            }
+
+            case TypeCategory.OverloadResult:
+                type.priv.candidates.some(visit);
+                break;
+        }
+
+        return result;
+    }
+
+    function preferIncompleteUnknown(
+        type1: UnknownType | undefined,
+        type2: UnknownType | undefined
+    ): UnknownType | undefined {
+        if (!type1) {
+            return type2;
+        }
+        return type2?.priv.isIncomplete && !type1.priv.isIncomplete ? type2 : type1;
+    }
+
+    // Returns the Unknown (if any) nested in an invariant position of the receiver
+    // or of a supplied (non-default) argument whose type isn't itself Any or Unknown.
+    function getNestedUnknownArg(match: MatchedOverloadInfo): UnknownType | undefined {
+        let result: UnknownType | undefined;
+
+        const boundToType = match.overload.priv.boundToType;
+        if (boundToType) {
+            result = getUnknownInInvariantPosition(boundToType);
+        }
+
+        for (let index = 0; index < match.argResults.length; index++) {
+            if (result?.priv.isIncomplete) {
+                break;
+            }
+
+            const argParam =
+                index < match.matchResults.argParams.length ? match.matchResults.argParams[index] : undefined;
+            const argType = match.argResults[index].argType;
+            if (!argParam?.isDefaultArg && !isAnyOrUnknown(argType)) {
+                result = preferIncompleteUnknown(result, getUnknownInInvariantPosition(argType));
+            }
+        }
+
+        return result;
+    }
+
+    // Determines whether the parameter types that the supplied argument at
+    // the specified index maps to differ across the overload matches.
+    function doOverloadParamTypesDiffer(matches: MatchedOverloadInfo[], index: number): boolean {
+        const paramTypes = matches.map((match) => {
+            const argParamPairs = getOverloadArgParamPairs(match);
+            return index < argParamPairs.length ? argParamPairs[index].paramType : UnknownType.create();
+        });
+        return !areTypesSame(paramTypes, { treatAnySameAsUnknown: true });
+    }
+
+    function getEffectiveOverloadReturnType(match: MatchedOverloadInfo): Type {
+        return getEffectiveInitSelfType(match) ?? match.returnType;
+    }
+
+    function getEffectiveInitSelfType(match: MatchedOverloadInfo): Type | undefined {
+        if (match.specializedInitSelfType) {
+            return match.specializedInitSelfType;
+        }
+
+        const boundToType = match.overload.priv.boundToType;
+        if (match.overload.shared.name === '__init__' && boundToType && isClassInstance(boundToType)) {
+            return solveAndApplyConstraints(boundToType, match.constraints, {
+                replaceUnsolved: {
+                    scopeIds: getTypeVarScopeIds(boundToType),
+                    tupleClassType: getTupleClassType(),
+                },
+            });
+        }
+
+        return undefined;
+    }
+
+    function getOverloadArgParamPairs(
+        match: MatchedOverloadInfo
+    ): { argType: Type; paramType: Type; paramName?: string; paramCategory?: ParamCategory }[] {
+        const pairs: { argType: Type; paramType: Type; paramName?: string; paramCategory?: ParamCategory }[] = [];
+        const overload = match.overload;
+
+        // argResults and argParams share validation order: supplied arguments in caller
+        // order, followed by synthesized defaults. Preserve that order so the same index
+        // across overloads represents the same supplied argument, even for keyword calls.
+        match.argResults.forEach((argResult, index) => {
+            const argParam =
+                index < match.matchResults.argParams.length ? match.matchResults.argParams[index] : undefined;
+            if (!argParam?.isDefaultArg) {
+                pairs.push({
+                    argType: argResult.argType,
+                    paramType: argParam?.paramType ?? UnknownType.create(),
+                    paramName: argParam?.paramName,
+                    paramCategory: argParam?.paramCategory,
+                });
+            }
+        });
+
+        if (overload.priv.boundToType && overload.priv.strippedFirstParamType) {
+            pairs.unshift({
+                argType: overload.priv.boundToType,
+                paramType: overload.priv.strippedFirstParamType,
+            });
+        }
+
+        return pairs;
+    }
+
+    // Reports whether a bound overload's parameter is partly Unknown only because it was
+    // specialized for a partly-Unknown receiver, i.e. its declared type has no Unknown.
+    function isReceiverIntroducedUnknownParam(
+        overload: FunctionType,
+        pair: { paramType: Type; paramName?: string; paramCategory?: ParamCategory }
+    ): boolean {
+        if (!overload.priv.boundToType || !pair.paramName || !isPartlyUnknown(pair.paramType)) {
+            return false;
+        }
+
+        // A constructor's receiver type arguments are the result being constructed rather
+        // than a constraint on the arguments, so they don't limit coverage.
+        if (overload.shared.name === '__init__' || overload.shared.name === '__new__') {
+            return false;
+        }
+
+        // A keyword argument matched to **kwargs carries the keyword's name, not the parameter's.
+        const paramIndex = overload.shared.parameters.findIndex((param) =>
+            pair.paramCategory === ParamCategory.KwargsDict
+                ? param.category === ParamCategory.KwargsDict
+                : param.name === pair.paramName
+        );
+        return paramIndex >= 0 && !isPartlyUnknown(FunctionType.getDeclaredParamType(overload, paramIndex));
+    }
+
+    // assignType tests one gradual source type, whereas overload step 5 asks whether
+    // every materialization of that source is covered. These helpers therefore use a
+    // conservative tri-state proof over supported nominal and tuple relationships:
+    // true means all materializations are covered, false identifies a counterexample,
+    // and undefined means coverage is unproven. New cases must preserve this invariant.
+    type MaterializationCoverage = boolean | undefined;
+
+    function combineMaterializationCoverage(results: MaterializationCoverage[]): MaterializationCoverage {
+        if (results.some((result) => result === false)) {
+            return false;
+        }
+
+        return results.some((result) => result === undefined) ? undefined : true;
+    }
+
+    function areAllMaterializationsEquivalent(
+        destType: Type,
+        srcType: Type,
+        recursionCount = 0
+    ): MaterializationCoverage {
+        if (recursionCount > maxTypeRecursionCount) {
+            return undefined;
+        }
+        recursionCount++;
+
+        if (!containsAnyOrUnknown(srcType, /* recurse */ true)) {
+            return isTypeSame(destType, srcType, { treatAnySameAsUnknown: true });
+        }
+
+        if (isAnyOrUnknown(destType)) {
+            return true;
+        }
+
+        if (isTypeSame(destType, srcType, { treatAnySameAsUnknown: true })) {
+            return true;
+        }
+
+        if (
+            isTypeVar(destType) ||
+            isUnion(destType) ||
+            isFunction(destType) ||
+            isOverloaded(destType) ||
+            (isClass(destType) && ClassType.isProtocolClass(destType))
+        ) {
+            return undefined;
+        }
+
+        if (isAnyOrUnknown(srcType)) {
+            return false;
+        }
+
+        if (isUnion(srcType) || isUnion(destType) || isFunction(srcType) || isFunction(destType)) {
+            return undefined;
+        }
+
+        if (!isClass(destType) || !isClass(srcType)) {
+            return false;
+        }
+
+        if (!ClassType.isSameGenericClass(destType, srcType)) {
+            return false;
+        }
+
+        if (destType.priv.tupleTypeArgs || srcType.priv.tupleTypeArgs) {
+            const destTupleTypeArgs = destType.priv.tupleTypeArgs;
+            const srcTupleTypeArgs = srcType.priv.tupleTypeArgs;
+            if (
+                !destTupleTypeArgs ||
+                !srcTupleTypeArgs ||
+                destTupleTypeArgs.length !== srcTupleTypeArgs.length ||
+                destTupleTypeArgs.some(
+                    (destTypeArg, index) => destTypeArg.isUnbounded !== srcTupleTypeArgs[index].isUnbounded
+                )
+            ) {
+                return false;
+            }
+
+            return combineMaterializationCoverage(
+                srcTupleTypeArgs.map((srcTypeArg, index) =>
+                    areAllMaterializationsEquivalent(destTupleTypeArgs[index].type, srcTypeArg.type, recursionCount)
+                )
+            );
+        }
+
+        const destTypeArgs = destType.priv.typeArgs;
+        const srcTypeArgs = srcType.priv.typeArgs;
+        if (!destTypeArgs || !srcTypeArgs || destTypeArgs.length !== srcTypeArgs.length) {
+            return false;
+        }
+
+        return combineMaterializationCoverage(
+            srcTypeArgs.map((srcTypeArg, index) =>
+                areAllMaterializationsEquivalent(destTypeArgs[index], srcTypeArg, recursionCount)
+            )
+        );
+    }
+
+    function areAllMaterializationsAssignable(
+        destType: Type,
+        srcType: Type,
+        recursionCount = 0
+    ): MaterializationCoverage {
+        if (recursionCount > maxTypeRecursionCount) {
+            return undefined;
+        }
+        recursionCount++;
+
+        if (!containsAnyOrUnknown(srcType, /* recurse */ true)) {
+            return assignType(destType, srcType);
+        }
+
+        // An explicit Any parameter accepts every materialization. An Unknown
+        // parameter type typically comes from a partially-Unknown receiver whose
+        // type arguments specialize the parameter, so it doesn't prove coverage.
+        if (isAny(destType)) {
+            return true;
+        }
+
+        if (isUnknown(destType)) {
+            return undefined;
+        }
+
+        if (isTypeSame(destType, srcType, { treatAnySameAsUnknown: true })) {
+            return true;
+        }
+
+        if (
+            isTypeVar(destType) ||
+            isUnion(destType) ||
+            isFunction(destType) ||
+            isOverloaded(destType) ||
+            (isClass(destType) && ClassType.isProtocolClass(destType))
+        ) {
+            return undefined;
+        }
+
+        if (isAnyOrUnknown(srcType)) {
+            return assignType(destType, getObjectType());
+        }
+
+        if (
+            isUnion(srcType) ||
+            isUnion(destType) ||
+            isFunction(srcType) ||
+            isFunction(destType) ||
+            isOverloaded(srcType) ||
+            isOverloaded(destType)
+        ) {
+            return undefined;
+        }
+
+        if (!isClass(destType) || !isClass(srcType)) {
+            return false;
+        }
+
+        if (isTupleClass(destType) && isTupleClass(srcType)) {
+            const destTupleTypeArgs = destType.priv.tupleTypeArgs;
+            const srcTupleTypeArgs = srcType.priv.tupleTypeArgs;
+            if (!destTupleTypeArgs || !srcTupleTypeArgs) {
+                return undefined;
+            }
+
+            if (destTupleTypeArgs.length === 1 && destTupleTypeArgs[0].isUnbounded) {
+                return combineMaterializationCoverage(
+                    srcTupleTypeArgs.map((srcTypeArg) =>
+                        areAllMaterializationsAssignable(destTupleTypeArgs[0].type, srcTypeArg.type, recursionCount)
+                    )
+                );
+            }
+
+            if (
+                destTupleTypeArgs.length !== srcTupleTypeArgs.length ||
+                destTupleTypeArgs.some(
+                    (destTypeArg, index) => destTypeArg.isUnbounded !== srcTupleTypeArgs[index].isUnbounded
+                )
+            ) {
+                return false;
+            }
+
+            return combineMaterializationCoverage(
+                srcTupleTypeArgs.map((srcTypeArg, index) =>
+                    areAllMaterializationsAssignable(destTupleTypeArgs[index].type, srcTypeArg.type, recursionCount)
+                )
+            );
+        }
+
+        let specializedSrcType: ClassType | undefined;
+        if (ClassType.isSameGenericClass(destType, srcType)) {
+            specializedSrcType = srcType;
+        } else {
+            const instantiableDestType = isClassInstance(destType) ? ClassType.cloneAsInstantiable(destType) : destType;
+            const baseClass = srcType.shared.mro.find(
+                (mroClass) => isClass(mroClass) && ClassType.isSameGenericClass(instantiableDestType, mroClass)
+            );
+            if (baseClass && isClass(baseClass)) {
+                specializedSrcType = specializeForBaseClass(srcType, baseClass);
+            }
+        }
+
+        if (!specializedSrcType) {
+            return ClassType.isBuiltIn(destType, 'object') ? true : undefined;
+        }
+
+        const typeParams = ClassType.getTypeParams(destType);
+        if (typeParams.length === 0) {
+            return true;
+        }
+
+        const destTypeArgs = destType.priv.typeArgs;
+        const srcTypeArgs = specializedSrcType.priv.typeArgs;
+        if (!destTypeArgs) {
+            return true;
+        }
+        if (!srcTypeArgs) {
+            return false;
+        }
+
+        inferVarianceForClass(destType);
+        return combineMaterializationCoverage(
+            srcTypeArgs.map((srcTypeArg, index) => {
+                const destTypeArg = index < destTypeArgs.length ? destTypeArgs[index] : UnknownType.create();
+                const typeParam = index < typeParams.length ? typeParams[index] : undefined;
+                const variance = typeParam ? TypeVarType.getVariance(typeParam) : Variance.Invariant;
+
+                if (variance === Variance.Covariant) {
+                    return areAllMaterializationsAssignable(destTypeArg, srcTypeArg, recursionCount);
+                }
+
+                if (variance === Variance.Invariant) {
+                    return areAllMaterializationsEquivalent(destTypeArg, srcTypeArg, recursionCount);
+                }
+
+                return undefined;
+            })
+        );
+    }
+
     // Determines whether multiple incompatible overloads match
     // due to an Any or Unknown argument type.
     function filterOverloadMatchesForAnyArgs(matches: MatchedOverloadInfo[]): MatchedOverloadInfo[] {
         if (matches.length < 2) {
             return matches;
+        }
+
+        if (getOverloadArgParamPairs(matches[0]).some((pair) => getUnknownInInvariantPosition(pair.argType))) {
+            return filterOverloadMatchesForNestedUnknownArgs(matches);
         }
 
         // If all of the return types match, select the first one.
@@ -7274,6 +8055,91 @@ export function createTypeEvaluator(
         // an indeterminate number of parameters, which means that the overload
         // selection is ambiguous.
         if (foundAmbiguousAnyArg || matches.some((match) => match.argResults.length !== firstArgResults.length)) {
+            return matches;
+        }
+
+        return [matches[0]];
+    }
+
+    // Applies overload step 5 when the receiver or an argument contains Unknown
+    // in an invariant position. An overload that covers all materializations
+    // eliminates only the overloads that follow it.
+    function filterOverloadMatchesForNestedUnknownArgs(matches: MatchedOverloadInfo[]): MatchedOverloadInfo[] {
+        let firstArgParamPairs = getOverloadArgParamPairs(matches[0]);
+
+        if (
+            areTypesSame(
+                matches.map((match) => getEffectiveOverloadReturnType(match)),
+                { treatAnySameAsUnknown: true }
+            )
+        ) {
+            return [matches[0]];
+        }
+
+        let materializationCheckSupported = true;
+        for (let matchIndex = 0; matchIndex < matches.length; matchIndex++) {
+            const argParamPairs = getOverloadArgParamPairs(matches[matchIndex]);
+            const coverage =
+                argParamPairs.length === firstArgParamPairs.length
+                    ? combineMaterializationCoverage(
+                          argParamPairs.map((pair, index) =>
+                              // A parameter whose Unknown was introduced by specializing it for a
+                              // partly-Unknown receiver doesn't prove coverage: other receiver
+                              // materializations specialize it to types the argument may not fit.
+                              isReceiverIntroducedUnknownParam(matches[matchIndex].overload, pair)
+                                  ? false
+                                  : areAllMaterializationsAssignable(pair.paramType, firstArgParamPairs[index].argType)
+                          )
+                      )
+                    : false;
+
+            if (coverage === undefined) {
+                materializationCheckSupported = false;
+                break;
+            }
+
+            if (coverage) {
+                matches = matches.slice(0, matchIndex + 1);
+                break;
+            }
+        }
+
+        if (materializationCheckSupported) {
+            if (matches.length < 2) {
+                return matches;
+            }
+
+            if (
+                areTypesSame(
+                    matches.map((match) => getEffectiveOverloadReturnType(match)),
+                    { treatAnySameAsUnknown: true }
+                )
+            ) {
+                return [matches[0]];
+            }
+
+            firstArgParamPairs = getOverloadArgParamPairs(matches[0]);
+            for (let i = 0; i < firstArgParamPairs.length; i++) {
+                if (
+                    getUnknownInInvariantPosition(firstArgParamPairs[i].argType) &&
+                    doOverloadParamTypesDiffer(matches, i)
+                ) {
+                    return matches;
+                }
+            }
+        }
+
+        let foundAmbiguousAnyArg = false;
+        for (let i = 0; i < firstArgParamPairs.length; i++) {
+            if (isAnyOrUnknown(firstArgParamPairs[i].argType) && doOverloadParamTypesDiffer(matches, i)) {
+                foundAmbiguousAnyArg = true;
+            }
+        }
+
+        if (
+            foundAmbiguousAnyArg ||
+            matches.some((match) => getOverloadArgParamPairs(match).length !== firstArgParamPairs.length)
+        ) {
             return matches;
         }
 
@@ -8331,12 +9197,10 @@ export function createTypeEvaluator(
                                     : metaclass;
                             }
 
-                            // stripLiteralValue retains sentinel literals, but type() of a
-                            // sentinel evaluates to its class, not the sentinel object.
-                            const classSubtype = isSentinelLiteral(subtype)
-                                ? ClassType.cloneWithLiteral(subtype, /* value */ undefined)
-                                : stripLiteralValue(subtype);
-                            return convertToInstantiable(classSubtype);
+                            const sentinelClass = isClassInstance(subtype) ? getSentinelClass(subtype) : undefined;
+                            return sentinelClass
+                                ? ClassType.cloneIncludeSubclasses(sentinelClass)
+                                : convertToInstantiable(stripLiteralValue(subtype));
                         }
 
                         if (TypeBase.isInstance(subtype)) {
@@ -8429,14 +9293,31 @@ export function createTypeEvaluator(
             }
 
             // Handle sentinel calls specially.
-            if (
-                expandedCallType.shared.fullName === 'builtins.sentinel' ||
-                expandedCallType.shared.fullName === 'typing_extensions.sentinel' ||
-                expandedCallType.shared.fullName === 'typing_extensions.Sentinel'
-            ) {
-                return {
-                    returnType: createSentinelType(evaluatorInterface, errorNode, argList, expandedCallType, nodeInfo),
-                };
+            if (isSentinelClass(expandedCallType)) {
+                const constructorResult = validateConstructorArgs(
+                    evaluatorInterface,
+                    errorNode,
+                    argList,
+                    expandedCallType,
+                    skipUnknownArgCheck,
+                    inferenceContext
+                );
+                if (!constructorResult.argumentErrors) {
+                    constructorResult.returnType =
+                        createSentinelType(errorNode, argList, expandedCallType, nodeInfo) ??
+                        constructorResult.returnType;
+                    if (
+                        constructorResult.returnType &&
+                        isClassInstance(constructorResult.returnType) &&
+                        isSentinelClass(constructorResult.returnType) &&
+                        !isSentinelLiteral(constructorResult.returnType) &&
+                        constructorResult.returnType.props?.typeAliasInfo
+                    ) {
+                        constructorResult.returnType = TypeBase.cloneType(constructorResult.returnType);
+                        TypeBase.setTypeAliasInfo(constructorResult.returnType, undefined);
+                    }
+                }
+                return constructorResult;
             }
 
             if (ClassType.isSpecialFormClass(expandedCallType)) {
@@ -8669,6 +9550,7 @@ export function createTypeEvaluator(
         let argIndex = 0;
         let unpackedArgOfUnknownLength = false;
         let unpackedArgMapsToVariadic = false;
+        let typeVarUnpackedDictParamNames: string[] | undefined;
         let reportedArgError = false;
         let isTypeIncomplete = !!typeResult.isIncomplete;
         let isTypeVarTupleFullyMatched = false;
@@ -9159,6 +10041,7 @@ export function createTypeEvaluator(
         if (!reportedArgError) {
             let unpackedDictKeyNames: string[] | undefined;
             let unpackedDictArgType: Type | undefined;
+            let foundTypeVarUnpackedDictArg = false;
 
             // Now consume any keyword arguments.
             while (argIndex < argList.length) {
@@ -9206,6 +10089,8 @@ export function createTypeEvaluator(
                                         },
                                         errorNode: argList[argIndex].valueExpression ?? errorNode,
                                         paramName: name,
+                                        unpackedDictSource: 'typedDict',
+                                        isUnpackedDictEntryRequired: entry.isRequired || entry.isProvided,
                                     });
                                 }
                             } else if (paramDetails.kwargsIndex !== undefined) {
@@ -9293,6 +10178,7 @@ export function createTypeEvaluator(
                             // don't emit this error.
                             if (isTypeVar(argType)) {
                                 isValidMappingType = true;
+                                foundTypeVarUnpackedDictArg = true;
                             } else if (
                                 assignType(
                                     ClassType.cloneAsInstance(prefetched.supportsKeysAndGetItemClass),
@@ -9492,7 +10378,13 @@ export function createTypeEvaluator(
 
             // If there are keyword-only parameters that haven't been matched but we
             // have an unpacked dictionary arg, assume that it applies to them.
-            if (unpackedDictArgType && (!foundUnpackedListArg || paramDetails.argsIndex !== undefined)) {
+            // An unpacked dictionary arg whose type is a TypeVar (e.g. "P.kwargs") isn't
+            // matched to these parameters, but record the names of the parameters it may
+            // supply so call-site return type inference doesn't assume their defaults.
+            if (
+                (unpackedDictArgType || foundTypeVarUnpackedDictArg) &&
+                (!foundUnpackedListArg || paramDetails.argsIndex !== undefined)
+            ) {
                 // Don't consider any position-only parameters, since they cannot be matched to
                 // **kwargs arguments. Consider parameters that are either positional or keyword
                 // if there is no *args argument.
@@ -9504,6 +10396,12 @@ export function createTypeEvaluator(
                         param.name &&
                         paramTracker.lookupDetails(paramInfo).argsReceived === 0
                     ) {
+                        if (!unpackedDictArgType) {
+                            typeVarUnpackedDictParamNames ??= [];
+                            typeVarUnpackedDictParamNames.push(param.name);
+                            return;
+                        }
+
                         const paramType = paramDetails.params[paramIndex].type;
 
                         if (!unpackedDictKeyNames || unpackedDictKeyNames.includes(param.name)) {
@@ -9520,6 +10418,7 @@ export function createTypeEvaluator(
                                         ?.valueExpression ?? errorNode,
                                 paramName: param.name,
                                 isParamNameSynthesized: FunctionParam.isNameSynthesized(param),
+                                unpackedDictSource: 'mapping',
                             });
 
                             paramTracker.markArgReceived(paramDetails.params[paramIndex]);
@@ -9697,6 +10596,7 @@ export function createTypeEvaluator(
             activeParam,
             unpackedArgOfUnknownLength,
             unpackedArgMapsToVariadic,
+            typeVarUnpackedDictParamNames,
             argumentMatchScore: 0,
         };
     }
@@ -10084,7 +10984,11 @@ export function createTypeEvaluator(
 
         // Calculate the return type.
         const returnTypeResult = getEffectiveReturnTypeResult(type, {
-            callSiteInfo: { args: matchResults.argParams, errorNode },
+            callSiteInfo: {
+                args: matchResults.argParams,
+                errorNode,
+                typeVarUnpackedDictParamNames: matchResults.typeVarUnpackedDictParamNames,
+            },
         });
         let returnType = returnTypeResult.type;
         if (returnTypeResult.isIncomplete) {
@@ -18663,53 +19567,6 @@ export function createTypeEvaluator(
         }
     }
 
-    // Determines whether the dest accepts every argument list the source
-    // accepts, apart from parameters that overlap only when omitted.
-    function isParamListOverlapOnlyByOmission(
-        destType: FunctionType,
-        srcType: FunctionType,
-        destParamDetails: ParamListDetails,
-        srcParamDetails: ParamListDetails,
-        recursionCount: number
-    ): boolean {
-        if (destParamDetails.params.length !== srcParamDetails.params.length) {
-            return false;
-        }
-
-        const destScopeIds = getTypeVarScopeIds(destType);
-        const srcScopeIds = getTypeVarScopeIds(srcType);
-        const constraints = new ConstraintTracker();
-
-        return destParamDetails.params.every((destParam, index) => {
-            const srcParam = srcParamDetails.params[index];
-
-            if (
-                destParam.kind !== srcParam.kind ||
-                destParam.param.category !== srcParam.param.category ||
-                destParam.param.name !== srcParam.param.name
-            ) {
-                return false;
-            }
-
-            if (destParam.defaultType && srcParam.defaultType) {
-                if (isOverlapOnlyByOmission(destParam.type, destParam.defaultType, srcParam.type)) {
-                    return true;
-                }
-            } else if (srcParam.defaultType) {
-                return false;
-            }
-
-            return assignType(
-                makeTypeVarsFree(destParam.type, destScopeIds),
-                makeTypeVarsBound(srcParam.type, srcScopeIds),
-                /* diag */ undefined,
-                constraints,
-                AssignTypeFlags.Default,
-                recursionCount
-            );
-        });
-    }
-
     function assignFunction(
         destType: FunctionType,
         srcType: FunctionType,
@@ -19118,6 +19975,7 @@ export function createTypeEvaluator(
     const returnTypeInference = createReturnTypeInference({
         codeFlowEngine,
         convertSpecialFormToRuntimeValue,
+        getTupleClassType,
         getTypeOfExpression,
         getTypeOfFunction,
         inferFunctionReturnType,
@@ -19201,7 +20059,6 @@ export function createTypeEvaluator(
         evaluatorInterface,
         getEffectiveReturnType,
         inferVarianceForClass,
-        isParamListOverlapOnlyByOmission,
         isTypeSubsumedByOtherType,
         makeTopLevelTypeVarsConcrete,
         get prefetched() {
