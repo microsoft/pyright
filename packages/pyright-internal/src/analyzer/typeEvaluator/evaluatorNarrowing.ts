@@ -24,6 +24,8 @@ import {
     isTypeSame,
     isUnion,
     isUnknown,
+    isUnpackedTypeVar,
+    isUnpackedTypeVarTuple,
     maxTypeRecursionCount,
     preserveInferredTupleLiterals,
     SentinelLiteral,
@@ -37,12 +39,16 @@ import {
 import {
     ClassMember,
     doForEachSubtype,
+    getSpecializedTupleType,
+    getTypeCondition,
     isIncompleteUnknown,
     isLiteralType,
     isNoneInstance,
     isSentinelLiteral,
+    isTupleClass,
     lookUpObjectMember,
     mapSubtypes,
+    specializeTupleClass,
 } from '../typeUtils';
 
 interface Context {
@@ -243,6 +249,32 @@ export function createEvaluatorNarrowing(context: Context) {
         }
 
         const lenMethod = lookUpObjectMember(type, '__len__');
+
+        // tuple.__len__ returns the number of elements, which the tuple's type
+        // arguments bound from below.
+        const tupleType = getSpecializedTupleType(type);
+        if (
+            lenMethod &&
+            isClass(lenMethod.classType) &&
+            isTupleClass(lenMethod.classType) &&
+            tupleType?.priv.tupleTypeArgs
+        ) {
+            const tupleTypeArgs = tupleType.priv.tupleTypeArgs;
+            if (
+                tupleTypeArgs.some(
+                    (arg) =>
+                        !arg.isUnbounded &&
+                        !arg.isOptional &&
+                        !isUnpackedTypeVarTuple(arg.type) &&
+                        !isUnpackedTypeVar(arg.type)
+                )
+            ) {
+                return Truthiness.AlwaysTrue;
+            }
+
+            return tupleTypeArgs.length === 0 ? Truthiness.AlwaysFalse : Truthiness.Ambiguous;
+        }
+
         if (lenMethod) {
             const lenMethodType = getTypeOfMember(lenMethod);
             const returnType = isFunction(lenMethodType) ? lenMethodType.shared.declaredReturnType : undefined;
@@ -370,6 +402,33 @@ export function createEvaluatorNarrowing(context: Context) {
                     return ClassType.cloneWithLiteral(concreteSubtype, /* value */ 0);
                 } else if (ClassType.isBuiltIn(concreteSubtype, ['str', 'bytes'])) {
                     return ClassType.cloneWithLiteral(concreteSubtype, /* value */ '');
+                } else if (ClassType.isBuiltIn(concreteSubtype, 'LiteralString')) {
+                    const strClass = evaluatorInterface.getStrClassType();
+                    if (strClass) {
+                        return TypeBase.cloneForCondition(
+                            ClassType.cloneWithLiteral(ClassType.cloneAsInstance(strClass), /* value */ ''),
+                            getTypeCondition(concreteSubtype)
+                        );
+                    }
+                }
+
+                // A tuple whose runtime class is exactly tuple is falsy only when empty.
+                // tuple[()] isn't assignable to a tuple with an unpacked TypeVarTuple,
+                // so those are left as they are, as tuple length narrowing does.
+                if (
+                    isTupleClass(concreteSubtype) &&
+                    concreteSubtype.priv.tupleTypeArgs &&
+                    concreteSubtype.priv.tupleTypeArgs.length > 0 &&
+                    !concreteSubtype.priv.tupleTypeArgs.some(
+                        (arg) => isUnpackedTypeVarTuple(arg.type) || isUnpackedTypeVar(arg.type)
+                    ) &&
+                    isExactClassInstance(concreteSubtype) &&
+                    canBeFalsy(concreteSubtype)
+                ) {
+                    return ClassType.cloneWithTruthiness(
+                        specializeTupleClass(concreteSubtype, []),
+                        /* truthiness */ undefined
+                    );
                 }
             }
 
