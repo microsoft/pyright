@@ -83,8 +83,6 @@ In addition to assignment-based type narrowing, Pyright supports the following t
 * `bool(x)` (where x is any expression that is statically verifiable to be truthy or falsey in all cases)
 * `x` (where x is any expression that is statically verifiable to be truthy or falsey in all cases)
 
-Equality and containment narrowing replace an instance's type with a literal only when the instance's runtime class is known to be exactly the literal's class, and with a class object only when the instance is known to be exactly a `type`. The runtime class is known exactly when the instance is a literal, a `LiteralString`, an instance of a final class or of an enum class with members, a tuple, list, set or dict display, or was narrowed by `type(x) is T`. Values of different classes can compare equal, as a `set` can equal a `frozenset`, so `x == 1` leaves `x: int` as `int`, since `x` can be an instance of a subclass, and leaves `x: float` as `float`, while after `type(x) is int` it narrows `x` to `Literal[1]`. `x is 1` doesn't need this, since an object identical to the literal has the literal's class. Containment narrowing applies only to the `__contains__` implementations listed above, because a class's `__contains__` decides what `in` means: `bytes` is a `Sequence[int]`, but `b"ab" in b"cab"` tests for a subsequence. A subclass can override `__contains__`, so `x in y` doesn't narrow `x` when `y: list[str]` is a parameter, but does after `type(y) is list`. For a union of containers, narrowing is skipped if any member's element or key type is `Any`, unknown, or a union containing either.
-
 Expressions supported for type guards include simple names, member access chains (e.g. `a.b.c.d`), the unary `not` operator, the binary `and` and `or` operators, subscripts that are integer literals (e.g. `a[2]` or `a[-1]`), and call expressions. Other operators (such as arithmetic operators or other subscripts) are not supported.
 
 Sentinel identity guards retain singleton identity for sentinels created at module scope or in class bodies outside functions and loops, including aliases and members that refer to those singletons. Names need not be uppercase or `Final`. Factory calls in function bodies, comprehensions, generators, or loops can create distinct objects on each execution, so comparisons between their results do not establish singleton identity.
@@ -121,6 +119,46 @@ def func2(val: float | None):
 ```
 
 In the example of `func1`, the type was narrowed in both the positive and negative cases. In the example of `func2`, the type was narrowed only the positive case because the type of `val` might be either `float` (specifically, a value of 0.0) or `None` in the negative case.
+
+### Narrowing Exact Types
+
+`type(x) is T` narrows `x` by identity to the exact type `T`. Some types are exact without this test. A `@final` class (such as `None`) or an enum class with members is itself exact. A literal type, `LiteralString` and the type of a container literal are subtypes of an exact type, as `Literal[0]` is of the exact type `int`.
+
+A subclass can override any dunder method, so for an object whose type isn't exact, Pyright can't rely on what `__eq__`, `__contains__`, `__bool__` or `__len__` do. For an object of an exact type, the methods that run are the ones its class defines or inherits, and narrowing relies on them:
+
+* An equality test narrows the object to the literal it is compared with if the literal is of the object's class.
+* A membership test narrows the object to the literal types among the container's element types (or, for an object of exactly `type`, the classes among them) if the container's type is also exact and its `__contains__` comes from `tuple`, `list`, `deque`, `Sequence`, `set`, `frozenset`, `dict`, `frozendict`, `Mapping` or a mapping view. An element type of another class that can compare equal to the object prevents narrowing, as does a union container with a member whose element or key type is `Any`, unknown, or a union containing either.
+* A truthiness test uses `__len__` only if the object's type is exact, since a subclass could define `__bool__`. A tuple's truthiness follows from its type arguments: a falsy `tuple[int, ...]` narrows to `tuple[()]`, and `tuple[int]` is never falsy. A falsy `LiteralString` narrows to `Literal['']`.
+
+```python
+def func1(x: int):
+    if x == 1:
+        reveal_type(x)  # int
+
+    if type(x) is int and x == 1:
+        reveal_type(x)  # Literal[1]
+```
+
+```python
+def func2(x: str, y: list[Literal["a", "b"]]):
+    if type(x) is str and type(y) is list:
+        if x in y:
+            reveal_type(x)  # Literal["a", "b"]
+            if x != "a":
+                reveal_type(x)  # Literal["b"]
+                if x != "b":
+                    pass    # unreachable
+        reveal_type(x)  # str
+```
+
+```python
+def func3(x: tuple[int, ...], y: tuple[int]):
+    if type(x) is tuple and not x:
+        reveal_type(x)  # tuple[()]
+
+    if type(y) is tuple and not y:
+        pass  # unreachable
+```
 
 ### Class Pattern Matching
 
