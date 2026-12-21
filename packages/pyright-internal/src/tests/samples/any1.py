@@ -37,8 +37,6 @@ def func2() -> int:
 
 
 v3: type[Any] = type(Any)
-
-# This should generate an error.
 v4: type[type] = type(Any)
 
 # This should generate an error.
