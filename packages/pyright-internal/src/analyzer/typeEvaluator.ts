@@ -8317,6 +8317,20 @@ export function createTypeEvaluator(
                                 }
                             }
 
+                            // A class is an instance of its metaclass, which for object is
+                            // type, so type() of a class object evaluates to its metaclass
+                            // rather than type[type[...]].
+                            const metaclass = subtype.shared.effectiveMetaclass;
+                            if (
+                                metaclass &&
+                                TypeBase.isInstantiable(subtype) &&
+                                TypeBase.getInstantiableDepth(subtype) === 0
+                            ) {
+                                return isClass(metaclass)
+                                    ? ClassType.cloneIncludeSubclasses(metaclass, !!subtype.priv.includeSubclasses)
+                                    : metaclass;
+                            }
+
                             // stripLiteralValue retains sentinel literals, but type() of a
                             // sentinel evaluates to its class, not the sentinel object.
                             const classSubtype = isSentinelLiteral(subtype)

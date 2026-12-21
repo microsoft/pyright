@@ -35,7 +35,7 @@ class Meta1(type): ...
 
 X8 = Meta1("X8", (list,), {})
 reveal_type(X8, expected_text="type[X8]")
-reveal_type(type(X8), expected_text="type[type[X8]]")
+reveal_type(type(X8), expected_text="type[Meta1]")
 
 X9 = type("X9Meta", (type,), {})("X9", (type,), {})("X9Final", (type,), {})
 
