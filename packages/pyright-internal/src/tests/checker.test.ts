@@ -220,6 +220,12 @@ test('With7', () => {
     TestUtils.validateResults(analysisResults, 0);
 });
 
+test('With8', () => {
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['with8.py']);
+
+    TestUtils.validateResults(analysisResults, 3);
+});
+
 test('Mro1', () => {
     const analysisResults = TestUtils.typeAnalyzeSampleFiles(['mro1.py']);
 
