@@ -15391,7 +15391,7 @@ export function createTypeEvaluator(
 
         const exprTypeResult = getTypeOfExpression(node.d.expr);
         let isIncomplete = exprTypeResult.isIncomplete;
-        let exprType = exprTypeResult.type;
+        let exprType = makeTopLevelTypeVarsConcrete(exprTypeResult.type);
         const isAsync = node.parent && node.parent.nodeType === ParseNodeType.With && !!node.parent.d.isAsync;
 
         if (isOptionalType(exprType)) {
@@ -15406,8 +15406,6 @@ export function createTypeEvaluator(
         // Verify that the target has an __enter__ or __aenter__ method defined.
         const enterMethodName = isAsync ? '__aenter__' : '__enter__';
         const scopedType = mapSubtypes(exprType, (subtype) => {
-            subtype = makeTopLevelTypeVarsConcrete(subtype);
-
             if (isAnyOrUnknown(subtype)) {
                 return subtype;
             }
@@ -15469,8 +15467,6 @@ export function createTypeEvaluator(
         const exitDiag = new DiagnosticAddendum();
 
         doForEachSubtype(exprType, (subtype) => {
-            subtype = makeTopLevelTypeVarsConcrete(subtype);
-
             if (isAnyOrUnknown(subtype)) {
                 return;
             }
