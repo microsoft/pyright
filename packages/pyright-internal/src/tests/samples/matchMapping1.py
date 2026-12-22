@@ -251,6 +251,36 @@ def test_empty_pattern_constrained_type_var(value_to_match: C) -> C:
     return value_to_match
 
 
+class EmptyPatternBase:
+    pass
+
+
+class AlsoMapping(EmptyPatternBase, dict[str, str]):
+    pass
+
+
+def test_empty_pattern_base_with_mapping_subclass(value_to_match: EmptyPatternBase) -> int:
+    match value_to_match:
+        case {}:
+            reveal_type(value_to_match, expected_text="EmptyPatternBase")
+            # This should generate an error because AlsoMapping() enters this branch.
+            return "not an int"
+        case _:
+            reveal_type(value_to_match, expected_text="EmptyPatternBase")
+            return 0
+
+
+def test_empty_pattern_base_or_dict(value_to_match: EmptyPatternBase | dict[str, int]) -> int:
+    match value_to_match:
+        case {}:
+            reveal_type(value_to_match, expected_text="EmptyPatternBase | dict[str, int]")
+            # This should generate an error because AlsoMapping() enters this branch.
+            return "not an int"
+        case _:
+            reveal_type(value_to_match, expected_text="EmptyPatternBase")
+            return 0
+
+
 class MsgA(TypedDict):
     v: Literal[1]
     kind: Literal["a"]

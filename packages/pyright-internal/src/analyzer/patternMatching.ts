@@ -1659,7 +1659,13 @@ function getMappingPatternInfo(evaluator: TypeEvaluator, type: Type, node: Patte
             mappingInfo.push({
                 subtype,
                 isDefinitelyMapping: false,
-                isDefinitelyNotMapping: true,
+                // An empty mapping pattern can still match a subclass that is
+                // also a mapping (e.g. `class AlsoMapping(Base, dict[str, str])`),
+                // so a non-final class that could have such a subclass is not
+                // definitely-not-mapping.
+                isDefinitelyNotMapping: !(
+                    isEmptyMappingPattern && couldHaveMappingSubclass(evaluator, node, concreteSubtype)
+                ),
             });
             return;
         }
@@ -1677,6 +1683,30 @@ function getMappingPatternInfo(evaluator: TypeEvaluator, type: Type, node: Patte
     });
 
     return mappingInfo;
+}
+
+// Determines whether a class that is not itself a mapping could have a
+// subclass that is also a mapping, e.g. `class AlsoMapping(Base, dict[str, str])`.
+// Final, literal, and enum classes cannot gain such a subclass, and neither
+// can a class whose disjoint base is incompatible with `dict` (e.g. `int`
+// or `tuple`), so those remain definitely-not-mapping.
+function couldHaveMappingSubclass(evaluator: TypeEvaluator, node: PatternAtomNode, subtype: ClassType): boolean {
+    if (ClassType.isFinal(subtype) || isLiteralType(subtype) || ClassType.isEnumClass(subtype)) {
+        return false;
+    }
+
+    const dictType = evaluator.getBuiltInType(node, 'dict');
+    if (!dictType || !isInstantiableClass(dictType)) {
+        return true;
+    }
+
+    const subtypeDisjointBase = ClassType.getDisjointBase(subtype);
+    const dictDisjointBase = ClassType.getDisjointBase(dictType);
+    return (
+        !subtypeDisjointBase ||
+        !dictDisjointBase ||
+        !!ClassType.getMostDerivedDisjointBase([subtypeDisjointBase, dictDisjointBase])
+    );
 }
 
 // Returns information about all subtypes that match the definition of a "sequence" as
