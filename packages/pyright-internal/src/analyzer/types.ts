@@ -960,7 +960,8 @@ export interface ClassDetailsPriv {
     includeSubclasses?: boolean;
 
     // An instance whose runtime class is this class and not a subclass, as a
-    // type(x) is C test establishes.
+    // type(x) is C test establishes. Literals are exact, except those narrowed
+    // by equality from an inexact class.
     isExactClass?: boolean;
 
     // This class type represents the class and any auto-promotion
@@ -1207,6 +1208,11 @@ export namespace ClassType {
     export function cloneWithLiteral(classType: ClassType, value: LiteralValue | undefined): ClassType {
         const newClassType = TypeBase.cloneType(classType);
         newClassType.priv.literalValue = value;
+        if (value !== undefined) {
+            newClassType.priv.isExactClass = true;
+        } else if (classType.priv.literalValue !== undefined) {
+            newClassType.priv.isExactClass = undefined;
+        }
         newClassType.priv.truthiness = undefined;
         if (value === undefined && newClassType.props?.inferredTupleLiteral) {
             TypeBase.addProps(newClassType).inferredTupleLiteral = undefined;

@@ -1376,6 +1376,10 @@ export namespace Localizer {
                 getRawString('DiagnosticAddendum.literalAssignmentMismatch')
             );
         export const literalNotAllowed = () => getRawString('DiagnosticAddendum.literalNotAllowed');
+        export const literalStringInexactClass = () =>
+            new ParameterizedString<{ sourceType: string }>(
+                getRawString('DiagnosticAddendum.literalStringInexactClass')
+            );
         export const matchIsNotExhaustiveType = () =>
             new ParameterizedString<{ type: string }>(getRawString('DiagnosticAddendum.matchIsNotExhaustiveType'));
         export const matchIsNotExhaustiveHint = () => getRawString('DiagnosticAddendum.matchIsNotExhaustiveHint');

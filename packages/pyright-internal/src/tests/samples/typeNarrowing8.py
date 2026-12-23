@@ -7,7 +7,7 @@ def func1(v1: int | str, v2: str | None) -> None:
         reveal_type(x1, expected_text="str")
 
     if (x2 := v2) == "hello":
-        reveal_type(x2, expected_text="str")
+        reveal_type(x2, expected_text="Literal['hello']")
 
     if x2 := v2:
         reveal_type(x2, expected_text="str")

@@ -1392,10 +1392,12 @@ export function narrowTypeForContainerType(
     evaluator: TypeEvaluator,
     referenceType: Type,
     containerType: Type,
-    isPositiveTest: boolean
+    isPositiveTest: boolean,
+    errorNode: ExpressionNode,
+    nodeInfo: AnalyzerNodeInfoAccessor
 ) {
     if (isPositiveTest) {
-        const elementType = getElementTypeForContainerNarrowing(evaluator, containerType);
+        const elementType = getElementTypeForContainerNarrowing(evaluator, containerType, errorNode, nodeInfo);
         if (!elementType) {
             return referenceType;
         }
@@ -1403,16 +1405,19 @@ export function narrowTypeForContainerType(
         return narrowTypeForContainerElementType(
             evaluator,
             referenceType,
-            evaluator.makeTopLevelTypeVarsConcrete(elementType)
+            evaluator.makeTopLevelTypeVarsConcrete(elementType),
+            errorNode,
+            nodeInfo
         );
     }
 
-    // Narrowing in the negative case is possible only with exact tuples
-    // with a known length.
+    // Narrowing in the negative case is possible only with tuples with a
+    // known length. A subclass can override __contains__.
     if (
         !isClassInstance(containerType) ||
         !ClassType.isBuiltIn(containerType, 'tuple') ||
-        !evaluator.isExactClassInstance(containerType) ||
+        (nodeInfo.getFileInfo(errorNode).diagnosticRuleSet.strictEqualitySemantics &&
+            !evaluator.isExactClassInstance(containerType)) ||
         !containerType.priv.tupleTypeArgs
     ) {
         return referenceType;
@@ -1475,11 +1480,16 @@ export function narrowTypeForContainerType(
     });
 }
 
-export function getElementTypeForContainerNarrowing(evaluator: TypeEvaluator, containerType: Type): Type | undefined {
+export function getElementTypeForContainerNarrowing(
+    evaluator: TypeEvaluator,
+    containerType: Type,
+    errorNode: ExpressionNode,
+    nodeInfo: AnalyzerNodeInfoAccessor
+): Type | undefined {
     if (isUnion(containerType)) {
         const elementTypes: Type[] = [];
         for (const subtype of containerType.priv.subtypes) {
-            const elemType = getElementTypeForContainerNarrowing(evaluator, subtype);
+            const elemType = getElementTypeForContainerNarrowing(evaluator, subtype, errorNode, nodeInfo);
             // Don't narrow if any subtype's element type is unknown or includes an
             // unpacked TypeVarTuple (e.g. tuple[*Ts]), whose elements could be anything.
             if (!elemType || someSubtypes(elemType, (t) => isAnyOrUnknown(t) || isUnpackedTypeVarTuple(t))) {
@@ -1490,10 +1500,13 @@ export function getElementTypeForContainerNarrowing(evaluator: TypeEvaluator, co
         return combineTypes(elementTypes);
     }
 
-    // A subclass can override __contains__, so the container's runtime class must be
-    // known exactly. Its __contains__ must then come from a class whose membership test
-    // finds an element of the container's element type.
-    if (!isClassInstance(containerType) || !evaluator.isExactClassInstance(containerType)) {
+    // A subclass can override __contains__. The container's __contains__ must come
+    // from a class whose membership test finds an element of its element type.
+    if (
+        !isClassInstance(containerType) ||
+        (nodeInfo.getFileInfo(errorNode).diagnosticRuleSet.strictEqualitySemantics &&
+            !evaluator.isExactClassInstance(containerType))
+    ) {
         return undefined;
     }
 
@@ -1567,7 +1580,15 @@ function getStringLiteralForStrEnumMember(enumMember: ClassType): ClassType | un
     return undefined;
 }
 
-export function narrowTypeForContainerElementType(evaluator: TypeEvaluator, referenceType: Type, elementType: Type) {
+export function narrowTypeForContainerElementType(
+    evaluator: TypeEvaluator,
+    referenceType: Type,
+    elementType: Type,
+    errorNode: ExpressionNode,
+    nodeInfo: AnalyzerNodeInfoAccessor
+) {
+    const strictEqualitySemantics = nodeInfo.getFileInfo(errorNode).diagnosticRuleSet.strictEqualitySemantics;
+
     return evaluator.mapSubtypesExpandTypeVars(referenceType, /* options */ undefined, (referenceSubtype) => {
         return mapSubtypes(elementType, (elementSubtype) => {
             if (isAnyOrUnknown(elementSubtype)) {
@@ -1583,7 +1604,7 @@ export function narrowTypeForContainerElementType(evaluator: TypeEvaluator, refe
                 isClassInstance(referenceSubtype) &&
                 ClassType.isBuiltIn(referenceSubtype, ['str', 'LiteralString']) &&
                 // A plain str type includes subclasses such as StrEnum; only an exact str can become a primitive literal.
-                (referenceSubtype.priv.isExactClass || isLiteralType(referenceSubtype)) &&
+                referenceSubtype.priv.isExactClass &&
                 isClassInstance(elementSubtype)
             ) {
                 const stringLiteral = getStringLiteralForStrEnumMember(elementSubtype);
@@ -1600,20 +1621,25 @@ export function narrowTypeForContainerElementType(evaluator: TypeEvaluator, refe
                 (isLiteralLikeType(elementSubtype) || isNoneInstance(elementSubtype)) &&
                 evaluator.assignType(referenceSubtype, elementSubtype)
             ) {
-                // A value can compare equal to the element without being it, unless its
-                // class is exactly the element's class.
-                if (
-                    isClassInstance(referenceSubtype) &&
-                    !(
-                        evaluator.isExactClassInstance(referenceSubtype) &&
-                        (ClassType.isSameGenericClass(referenceSubtype, elementSubtype) ||
-                            ClassType.isBuiltIn(referenceSubtype, 'LiteralString'))
-                    )
-                ) {
-                    return referenceSubtype;
+                let narrowedSubtype = elementSubtype;
+                if (isClassInstance(referenceSubtype)) {
+                    const isExact = evaluator.isExactClassInstance(referenceSubtype);
+                    const isSameClass =
+                        ClassType.isSameGenericClass(referenceSubtype, elementSubtype) ||
+                        ClassType.isBuiltIn(referenceSubtype, 'LiteralString');
+
+                    // A subclass can override __eq__, so a literal narrowed from an inexact
+                    // class is inexact too.
+                    if (!isSameClass || (strictEqualitySemantics && !isExact)) {
+                        return referenceSubtype;
+                    }
+
+                    if (!isExact && isLiteralType(elementSubtype)) {
+                        narrowedSubtype = ClassType.cloneAsExactClass(elementSubtype, /* isExact */ false);
+                    }
                 }
 
-                return stripTypeForm(addConditionToType(elementSubtype, referenceSubtype.props?.condition));
+                return stripTypeForm(addConditionToType(narrowedSubtype, referenceSubtype.props?.condition));
             }
 
             if (
@@ -1625,15 +1651,14 @@ export function narrowTypeForContainerElementType(evaluator: TypeEvaluator, refe
             }
 
             // If the element type is a known class object that is assignable to
-            // the reference type, we can narrow to that class object. An instance
-            // compares equal to a class object only by identity if it is exactly
-            // a type; any other instance can define __eq__ to accept it.
+            // the reference type, we can narrow to that class object. A metaclass
+            // or any other class can override __eq__.
             if (
                 isInstantiableClass(elementSubtype) &&
                 !elementSubtype.priv.includeSubclasses &&
                 (!isClassInstance(referenceSubtype) ||
-                    (evaluator.isExactClassInstance(referenceSubtype) &&
-                        ClassType.isBuiltIn(referenceSubtype, 'type'))) &&
+                    (ClassType.isBuiltIn(referenceSubtype, 'type') &&
+                        (!strictEqualitySemantics || evaluator.isExactClassInstance(referenceSubtype)))) &&
                 evaluator.assignType(referenceSubtype, elementSubtype)
             ) {
                 return stripTypeForm(addConditionToType(elementSubtype, referenceSubtype.props?.condition));
@@ -2378,7 +2403,9 @@ export function narrowTypeForLiteralComparison(
     referenceType: Type,
     literalType: ClassType,
     isPositiveTest: boolean,
-    isIsOperator: boolean
+    isIsOperator: boolean,
+    errorNode: ExpressionNode,
+    nodeInfo: AnalyzerNodeInfoAccessor
 ): Type {
     return evaluator.mapSubtypesExpandTypeVars(referenceType, /* options */ undefined, (subtype) => {
         subtype = evaluator.makeTopLevelTypeVarsConcrete(subtype);
@@ -2442,11 +2469,18 @@ export function narrowTypeForLiteralComparison(
                     return subtype;
                 }
 
-                // An instance of a subclass can compare equal to the literal,
-                // so only identity or an exact class makes the value the literal.
-                return isIsOperator || evaluator.isExactClassInstance(subtype)
-                    ? evaluator.applyTruthinessToType(literalType, subtype)
-                    : subtype;
+                // A subclass can override __eq__, so a literal narrowed from an
+                // inexact class is inexact too.
+                if (isIsOperator || evaluator.isExactClassInstance(subtype)) {
+                    return evaluator.applyTruthinessToType(literalType, subtype);
+                }
+
+                return nodeInfo.getFileInfo(errorNode).diagnosticRuleSet.strictEqualitySemantics
+                    ? subtype
+                    : evaluator.applyTruthinessToType(
+                          ClassType.cloneAsExactClass(literalType, /* isExact */ false),
+                          subtype
+                      );
             }
 
             // If we're able to enumerate all possible literal values

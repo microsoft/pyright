@@ -54,6 +54,8 @@ The following settings determine how different types should be evaluated.
 
 - <a name="strictSetInference"></a> **strictSetInference** [boolean]: When inferring the type of a set, use strict type assumptions. For example, the expression `{1, 'a', 3.4}` could be inferred to be of type `set[Any]` or `set[int | str | float]`. If this setting is true, it will use the latter (stricter) type. The default value for this setting is `false`.
 
+- <a name="strictEqualitySemantics"></a> **strictEqualitySemantics** [boolean]: When narrowing on an equality or membership test, account for subclasses that override `__eq__` or `__contains__`. For example, after `x == "a"` where `x` is a `str`, `x` could be an instance of a `str` subclass that compares equal to `"a"`. If this setting is true, `x` is narrowed to `Literal["a"]` only if its class is known to be exactly `str`, as after `type(x) is str`. If it is false, `x` is narrowed to `Literal["a"]` regardless, but this literal isn't assignable to `LiteralString`. Refer to [Narrowing Exact Types](type-concepts-advanced.md#narrowing-exact-types) for details. The default value for this setting is `false`.
+
 - <a name="analyzeUnannotatedFunctions"></a> **analyzeUnannotatedFunctions** [boolean]: Analyze and report errors for functions and methods that have no type annotations for input parameters or return types. The default value for this setting is `true`.
 
 - <a name="strictParameterNoneValue"></a> **strictParameterNoneValue** [boolean]: PEP 484 indicates that when a function parameter is assigned a default value of None, its type should implicitly be Optional even if the explicit type is not. When enabled, this rule requires that parameter type annotations use Optional explicitly in this case. The default value for this setting is `true`.
@@ -361,6 +363,7 @@ The following table lists the default severity levels for each diagnostic rule w
 | strictListInference                       | false      | false      | false      | true       |
 | strictDictionaryInference                 | false      | false      | false      | true       |
 | strictSetInference                        | false      | false      | false      | true       |
+| strictEqualitySemantics                   | false      | false      | false      | true       |
 | deprecateTypingAliases                    | false      | false      | false      | false      |
 | enableExperimentalFeatures                | false      | false      | false      | false      |
 | reportMissingTypeStubs                    | "none"     | "none"     | "none"     | "error"    |

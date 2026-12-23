@@ -72,10 +72,8 @@ def enum_literals(
 
 
 def literal_controls(value: int | None, literal: Literal[1, 2], obj: object, container: dict[str, Literal[1]]):
-    if type(value) is int and value in container.values():
+    if value in container.values():
         assert_type(value, Literal[1])
-    else:
-        assert_type(value, int | None)
     if literal in container.values():
         assert_type(literal, Literal[1])
     if obj in container.values():

@@ -354,7 +354,9 @@ export function getTypeNarrowingCallback(
                                     type,
                                     isLiteralOrClassInfo.rightType,
                                     isLiteralOrClassInfo.adjIsPositiveTest,
-                                    /* isIsOperator */ true
+                                    /* isIsOperator */ true,
+                                    testExpression,
+                                    nodeInfo
                                 ),
                                 isIncomplete: isLiteralOrClassInfo.isIncomplete,
                             };
@@ -426,7 +428,9 @@ export function getTypeNarrowingCallback(
                                 type,
                                 equalsInfo.rightType,
                                 equalsInfo.adjIsPositiveTest,
-                                /* isIsOperator */ false
+                                /* isIsOperator */ false,
+                                testExpression,
+                                nodeInfo
                             ),
                             isIncomplete: equalsInfo.isIncomplete,
                         };
@@ -548,7 +552,9 @@ export function getTypeNarrowingCallback(
                             evaluator,
                             type,
                             inOperatorInfo.containerType!,
-                            inOperatorInfo.adjIsPositiveTest
+                            inOperatorInfo.adjIsPositiveTest,
+                            testExpression,
+                            nodeInfo
                         ),
                         isIncomplete: inOperatorInfo.isIncomplete,
                     };
@@ -1816,17 +1822,43 @@ function narrowTypeForContainerType(
     evaluator: TypeEvaluator,
     referenceType: Type,
     containerType: Type,
-    isPositiveTest: boolean
+    isPositiveTest: boolean,
+    errorNode: ExpressionNode,
+    nodeInfo: AnalyzerNodeInfoAccessor
 ) {
-    return TypeEvaluatorNarrowing.narrowTypeForContainerType(evaluator, referenceType, containerType, isPositiveTest);
+    return TypeEvaluatorNarrowing.narrowTypeForContainerType(
+        evaluator,
+        referenceType,
+        containerType,
+        isPositiveTest,
+        errorNode,
+        nodeInfo
+    );
 }
 
-export function getElementTypeForContainerNarrowing(evaluator: TypeEvaluator, containerType: Type) {
-    return TypeEvaluatorNarrowing.getElementTypeForContainerNarrowing(evaluator, containerType);
+export function getElementTypeForContainerNarrowing(
+    evaluator: TypeEvaluator,
+    containerType: Type,
+    errorNode: ExpressionNode,
+    nodeInfo: AnalyzerNodeInfoAccessor
+) {
+    return TypeEvaluatorNarrowing.getElementTypeForContainerNarrowing(evaluator, containerType, errorNode, nodeInfo);
 }
 
-export function narrowTypeForContainerElementType(evaluator: TypeEvaluator, referenceType: Type, elementType: Type) {
-    return TypeEvaluatorNarrowing.narrowTypeForContainerElementType(evaluator, referenceType, elementType);
+export function narrowTypeForContainerElementType(
+    evaluator: TypeEvaluator,
+    referenceType: Type,
+    elementType: Type,
+    errorNode: ExpressionNode,
+    nodeInfo: AnalyzerNodeInfoAccessor
+) {
+    return TypeEvaluatorNarrowing.narrowTypeForContainerElementType(
+        evaluator,
+        referenceType,
+        elementType,
+        errorNode,
+        nodeInfo
+    );
 }
 
 // Attempts to narrow a type based on whether it is a TypedDict with
@@ -2005,14 +2037,18 @@ function narrowTypeForLiteralComparison(
     referenceType: Type,
     literalType: ClassType,
     isPositiveTest: boolean,
-    isIsOperator: boolean
+    isIsOperator: boolean,
+    errorNode: ExpressionNode,
+    nodeInfo: AnalyzerNodeInfoAccessor
 ): Type {
     return TypeEvaluatorNarrowing.narrowTypeForLiteralComparison(
         evaluator,
         referenceType,
         literalType,
         isPositiveTest,
-        isIsOperator
+        isIsOperator,
+        errorNode,
+        nodeInfo
     );
 }
 

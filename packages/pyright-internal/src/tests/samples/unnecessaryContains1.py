@@ -39,14 +39,12 @@ def func3(x: list[str]):
 
 
 def func4(x: list[T1]) -> T1:
-    assert type(x) is list
     if 0 not in x:
         pass
     return x[0]
 
 
 def func5(x: list[T2]) -> T2:
-    assert type(x) is list
     # This should generate an error if "reportUnnecessaryContains" is enabled.
     if 0 not in x:
         pass

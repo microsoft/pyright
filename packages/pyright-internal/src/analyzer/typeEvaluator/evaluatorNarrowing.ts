@@ -212,11 +212,11 @@ export function createEvaluatorNarrowing(context: Context) {
         }
     }
 
-    // Literals, LiteralString values, instances of final classes and of enum classes
-    // with members, and instances narrowed by type(x) is C can't belong to a subclass.
+    // Exact literals, LiteralString values, instances of final classes and of enum
+    // classes with members, and instances narrowed by type(x) is C can't belong to
+    // a subclass.
     function isExactClassInstance(type: ClassType): boolean {
         return (
-            type.priv.literalValue !== undefined ||
             ClassType.isBuiltIn(type, 'LiteralString') ||
             !!type.priv.isExactClass ||
             ClassType.isFinal(type) ||

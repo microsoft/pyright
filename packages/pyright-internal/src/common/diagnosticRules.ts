@@ -14,6 +14,7 @@ export enum DiagnosticRule {
     strictListInference = 'strictListInference',
     strictSetInference = 'strictSetInference',
     strictDictionaryInference = 'strictDictionaryInference',
+    strictEqualitySemantics = 'strictEqualitySemantics',
     analyzeUnannotatedFunctions = 'analyzeUnannotatedFunctions',
     strictParameterNoneValue = 'strictParameterNoneValue',
     enableExperimentalFeatures = 'enableExperimentalFeatures',

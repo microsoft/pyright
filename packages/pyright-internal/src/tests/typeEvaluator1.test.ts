@@ -319,9 +319,15 @@ test('TypeNarrowing7', () => {
 });
 
 test('TypeNarrowing8', () => {
-    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['typeNarrowing8.py']);
+    const configOptions = new ConfigOptions(Uri.empty());
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['typeNarrowing8.py'], configOptions);
 
     TestUtils.validateResults(analysisResults, 0);
+
+    configOptions.diagnosticRuleSet.strictEqualitySemantics = true;
+    const analysisResults2 = TestUtils.typeAnalyzeSampleFiles(['typeNarrowing8.py'], configOptions);
+
+    TestUtils.validateResults(analysisResults2, 1);
 });
 
 test('TypeNarrowingAssert1', () => {
@@ -486,9 +492,15 @@ test('TypeNarrowingIsEllipsis1', () => {
 });
 
 test('TypeNarrowingLiteral1', () => {
-    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['typeNarrowingLiteral1.py']);
+    const configOptions = new ConfigOptions(Uri.empty());
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['typeNarrowingLiteral1.py'], configOptions);
 
     TestUtils.validateResults(analysisResults, 0);
+
+    configOptions.diagnosticRuleSet.strictEqualitySemantics = true;
+    const analysisResults2 = TestUtils.typeAnalyzeSampleFiles(['typeNarrowingLiteral1.py'], configOptions);
+
+    TestUtils.validateResults(analysisResults2, 1);
 });
 
 test('TypeNarrowingLiteral2', () => {
@@ -673,6 +685,11 @@ test('TypeNarrowingIn1', () => {
     const analysisResults2 = TestUtils.typeAnalyzeSampleFiles(['typeNarrowingIn1.py'], configOptions);
 
     TestUtils.validateResults(analysisResults2, 1);
+
+    configOptions.diagnosticRuleSet.strictEqualitySemantics = true;
+    const analysisResults3 = TestUtils.typeAnalyzeSampleFiles(['typeNarrowingIn1.py'], configOptions);
+
+    TestUtils.validateResults(analysisResults3, 26);
 });
 
 test('TypeNarrowingIn2', () => {
@@ -696,32 +713,43 @@ test('TypeNarrowingIn3', () => {
             [26, DiagnosticRule.reportAttributeAccessIssue],
             [34, DiagnosticRule.reportAttributeAccessIssue],
             [44, DiagnosticRule.reportAttributeAccessIssue],
-            [96, DiagnosticRule.reportArgumentType],
-            [104, DiagnosticRule.reportArgumentType],
-            [112, DiagnosticRule.reportArgumentType],
-            [122, DiagnosticRule.reportArgumentType],
+            [94, DiagnosticRule.reportArgumentType],
+            [102, DiagnosticRule.reportArgumentType],
+            [110, DiagnosticRule.reportArgumentType],
+            [120, DiagnosticRule.reportArgumentType],
+            [144, DiagnosticRule.reportUnnecessaryComparison],
             [146, DiagnosticRule.reportUnnecessaryComparison],
-            [148, DiagnosticRule.reportUnnecessaryComparison],
         ]
     );
+
+    configOptions.diagnosticRuleSet.strictEqualitySemantics = true;
+    const analysisResults2 = TestUtils.typeAnalyzeSampleFiles(['typeNarrowingIn3.py'], configOptions);
+
+    TestUtils.validateResults(analysisResults2, 11);
 });
 
 test('TypeNarrowingIn4', () => {
-    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['typeNarrowingIn4.py']);
+    const configOptions = new ConfigOptions(Uri.empty());
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['typeNarrowingIn4.py'], configOptions);
 
     TestUtils.validateResults(analysisResults, 7);
     assert.deepStrictEqual(
         analysisResults[0].errors.map((diagnostic) => [diagnostic.range.start.line + 1, diagnostic.getRule()]),
         [
-            [73, DiagnosticRule.reportOptionalMemberAccess],
-            [80, DiagnosticRule.reportOptionalMemberAccess],
-            [87, DiagnosticRule.reportOptionalMemberAccess],
-            [94, DiagnosticRule.reportOptionalMemberAccess],
-            [102, DiagnosticRule.reportOptionalMemberAccess],
-            [109, DiagnosticRule.reportOptionalMemberAccess],
-            [116, DiagnosticRule.reportAttributeAccessIssue],
+            [72, DiagnosticRule.reportOptionalMemberAccess],
+            [78, DiagnosticRule.reportOptionalMemberAccess],
+            [84, DiagnosticRule.reportOptionalMemberAccess],
+            [90, DiagnosticRule.reportOptionalMemberAccess],
+            [97, DiagnosticRule.reportOptionalMemberAccess],
+            [103, DiagnosticRule.reportOptionalMemberAccess],
+            [109, DiagnosticRule.reportAttributeAccessIssue],
         ]
     );
+
+    configOptions.diagnosticRuleSet.strictEqualitySemantics = true;
+    const analysisResults2 = TestUtils.typeAnalyzeSampleFiles(['typeNarrowingIn4.py'], configOptions);
+
+    TestUtils.validateResults(analysisResults2, 9);
 });
 
 test('TypeNarrowingLiteralMember1', () => {

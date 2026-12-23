@@ -26,7 +26,7 @@ def func2(p1: Literal[1, 4, 7]):
 
 
 def func3(a: Union[int, None]):
-    if type(a) is int and (a == 1 or a == 2):
+    if a == 1 or a == 2:
         reveal_type(a, expected_text="Literal[1, 2]")
 
 

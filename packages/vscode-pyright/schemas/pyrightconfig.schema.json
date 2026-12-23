@@ -69,6 +69,11 @@
       "title": "Infer strict types for dictionary expressions",
       "default": false
     },
+    "strictEqualitySemantics": {
+      "type": "boolean",
+      "title": "Narrow by equality or containment only for values of exactly known classes",
+      "default": false
+    },
     "analyzeUnannotatedFunctions": {
       "type": "boolean",
       "title": "Analyze and report diagnostics for functions that have no annotations",
@@ -605,6 +610,9 @@
     "strictDictionaryInference": {
       "$ref": "#/definitions/strictDictionaryInference"
     },
+    "strictEqualitySemantics": {
+      "$ref": "#/definitions/strictEqualitySemantics"
+    },
     "analyzeUnannotatedFunctions": {
       "$ref": "#/definitions/analyzeUnannotatedFunctions"
     },
@@ -928,6 +936,9 @@
           },
           "strictDictionaryInference": {
             "$ref": "#/definitions/strictDictionaryInference"
+          },
+          "strictEqualitySemantics": {
+            "$ref": "#/definitions/strictEqualitySemantics"
           },
           "analyzeUnannotatedFunctions": {
             "$ref": "#/definitions/analyzeUnannotatedFunctions"

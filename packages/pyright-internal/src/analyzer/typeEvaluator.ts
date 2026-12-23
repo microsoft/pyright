@@ -15154,7 +15154,8 @@ export function createTypeEvaluator(
                                         // If the return type includes an instance of a class with isEmptyContainer
                                         // or isExactClass set, clear that because we don't want these flags to
                                         // "leak" into the inferred return type. An override can return an
-                                        // instance of a subclass.
+                                        // instance of a subclass. Literals stay exact, as a declared literal
+                                        // return type is.
                                         returnType = mapSubtypes(returnType, (subtype) => {
                                             if (!isClassInstance(subtype)) {
                                                 return subtype;
@@ -15171,7 +15172,9 @@ export function createTypeEvaluator(
                                                 );
                                             }
 
-                                            return ClassType.cloneAsExactClass(subtype, /* isExact */ false);
+                                            return subtype.priv.literalValue !== undefined
+                                                ? subtype
+                                                : ClassType.cloneAsExactClass(subtype, /* isExact */ false);
                                         });
 
                                         // Do not retain TypeForm types in inferred return types.
@@ -18958,6 +18961,13 @@ export function createTypeEvaluator(
                         ClassType.isBuiltIn(concreteSrcType, 'str') &&
                         concreteSrcType.priv.literalValue !== undefined
                     ) {
+                        if (!isExactClassInstance(concreteSrcType)) {
+                            diag?.addMessage(
+                                LocAddendum.literalStringInexactClass().format({ sourceType: printType(srcType) })
+                            );
+                            return false;
+                        }
+
                         return (flags & AssignTypeFlags.Invariant) === 0;
                     } else if (ClassType.isBuiltIn(concreteSrcType, 'LiteralString')) {
                         return true;

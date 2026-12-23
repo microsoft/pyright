@@ -75,7 +75,7 @@ In addition to assignment-based type narrowing, Pyright supports the following t
 * `x[I] is B` and `x[I] is not B` (where I is a literal expression, B is a `bool` or enum literal, and x is a known-length tuple that is distinguished by the index indicated by I)
 * `x[I] is None` and `x[I] is not None` (where I is a literal expression and x is a known-length tuple that is distinguished by the index indicated by I)
 * `len(x) == L`, `len(x) != L`, `len(x) < L`, etc. (where x is tuple and L is an expression that evaluates to an int literal type)
-* `x in y` or `x not in y` (where the runtime class of y is known exactly and its `__contains__` comes from a built-in collection, `deque`, `Sequence`, `Mapping` or a mapping view, or y is a union of these)
+* `x in y` or `x not in y` (where the `__contains__` of y comes from a built-in collection, `deque`, `Sequence`, `Mapping` or a mapping view, or y is a union of these, as described in [Narrowing Exact Types](type-concepts-advanced.md#narrowing-exact-types))
 * `S in D` and `S not in D` (where S is a string literal and D is a TypedDict)
 * `isinstance(x, T)` (where T is a type or a tuple of types)
 * `issubclass(x, T)` (where T is a type or a tuple of types)
@@ -122,13 +122,18 @@ In the example of `func1`, the type was narrowed in both the positive and negati
 
 ### Narrowing Exact Types
 
-`type(x) is T` narrows `x` by identity to the exact type `T`. Some types are exact without this test. A `@final` class (such as `None`) or an enum class with members is itself exact. A literal type, `LiteralString` and the type of a container literal are subtypes of an exact type, as `Literal[0]` is of the exact type `int`.
+`type(x) is T` narrows `x` by identity to the exact type `T`. Some types are exact without this test. A `@final` class (such as `None`) or an enum class with members is itself exact. A literal type, `LiteralString` and the type of a container literal are subtypes of an exact type, as `Literal[0]` is of the exact type `int`, except for a literal that an object of an inexact type was narrowed to by equality (see below).
 
-A subclass can override any dunder method, so for an object whose type isn't exact, Pyright can't rely on what `__eq__`, `__contains__`, `__bool__` or `__len__` do. For an object of an exact type, the methods that run are the ones its class defines or inherits, and narrowing relies on them:
+A subclass can override any dunder method, so for an object whose type isn't exact, Pyright can't rely on what `__eq__`, `__contains__`, `__bool__` or `__len__` do. For an object of an exact type, the methods that run are the ones its class defines or inherits. A truthiness test uses `__len__` only if the object's type is exact, since a subclass could define `__bool__`. A tuple's truthiness follows from its type arguments: a falsy `tuple[int, ...]` narrows to `tuple[()]`, and `tuple[int]` is never falsy. A falsy `LiteralString` narrows to `Literal['']`.
 
-* An equality test narrows the object to the literal it is compared with if the literal is of the object's class.
+With [strictEqualitySemantics](configuration.md#strictEqualitySemantics) enabled, as it is in strict mode, equality and membership narrowing also rely only on exact types:
+
+* An equality test, including a `match` literal or value pattern, narrows the object to the literal it is compared with if the literal is of the object's class.
 * A membership test narrows the object to the literal types among the container's element types (or, for an object of exactly `type`, the classes among them) if the container's type is also exact and its `__contains__` comes from `tuple`, `list`, `deque`, `Sequence`, `set`, `frozenset`, `dict`, `frozendict`, `Mapping` or a mapping view. An element type of another class that can compare equal to the object prevents narrowing, as does a union container with a member whose element or key type is `Any`, unknown, or a union containing either.
-* A truthiness test uses `__len__` only if the object's type is exact, since a subclass could define `__bool__`. A tuple's truthiness follows from its type arguments: a falsy `tuple[int, ...]` narrows to `tuple[()]`, and `tuple[int]` is never falsy. A falsy `LiteralString` narrows to `Literal['']`.
+
+Without `strictEqualitySemantics`, Pyright assumes that the class of an object isn't a subclass that overrides `__eq__`, so an object of a literal's class that compares equal to the literal has its value, and that a container's class isn't a subclass that overrides `__contains__`. An equality or membership test then narrows an object of an inexact type to the literal, but the literal type it narrows to isn't exact. Literal arithmetic doesn't apply to it, and it isn't assignable to `LiteralString`, whose values are built only from string literals.
+
+The examples `func1` to `func3` have `strictEqualitySemantics` enabled, and `func4` doesn't.
 
 ```python
 def func1(x: int):
@@ -158,6 +163,18 @@ def func3(x: tuple[int, ...], y: tuple[int]):
 
     if type(y) is tuple and not y:
         pass  # unreachable
+```
+
+```python
+def func4(x: str):
+    if x == "a":
+        reveal_type(x)  # Literal["a"]
+        y: Literal["a"] = x  # OK
+        z: LiteralString = x  # Error
+        reveal_type(x + "b")  # str
+
+    if type(x) is str and x == "a":
+        z: LiteralString = x  # OK
 ```
 
 ### Class Pattern Matching

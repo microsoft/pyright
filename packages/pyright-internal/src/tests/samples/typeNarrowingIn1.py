@@ -31,18 +31,17 @@ def func0(x: str | None, y: int | str):
 
 
 def func1(x: int | str | None, y: Literal[1, 2, "b"], b: int):
-    if type(x) is int or type(x) is str or x is None:
-        if x in (1, 2, "a"):
-            reveal_type(x, expected_text="Literal[1, 2, 'a']")
+    if x in (1, 2, "a"):
+        reveal_type(x, expected_text="Literal[1, 2, 'a']")
 
-        if x in (1, "2"):
-            reveal_type(x, expected_text="Literal[1, '2']")
+    if x in (1, "2"):
+        reveal_type(x, expected_text="Literal[1, '2']")
 
-        if x in (1, None):
-            reveal_type(x, expected_text="Literal[1] | None")
+    if x in (1, None):
+        reveal_type(x, expected_text="Literal[1] | None")
 
-        if x in (1, b, "a"):
-            reveal_type(x, expected_text="int | Literal['a']")
+    if x in (1, b, "a"):
+        reveal_type(x, expected_text="int | Literal['a']")
 
     if y in (1, b, "a"):
         reveal_type(y, expected_text="Literal[1, 2]")
@@ -63,7 +62,6 @@ def func2(a: Literal[1, 2, 3]):
 
 
 def func3(val: str | None, container: frozenset[str]):
-    assert type(container) is frozenset
     if val in container:
         reveal_type(val, expected_text="str")
     else:
@@ -71,7 +69,6 @@ def func3(val: str | None, container: frozenset[str]):
 
 
 def func4(val: str | None, container: list[str]):
-    assert type(container) is list
     if val not in container:
         reveal_type(val, expected_text="str | None")
     else:
@@ -79,7 +76,6 @@ def func4(val: str | None, container: list[str]):
 
 
 def func5(x: str | None, y: int | None, z: dict[str, str]):
-    assert type(z) is dict
     if x in z:
         reveal_type(x, expected_text="str")
     else:
@@ -92,11 +88,10 @@ def func5(x: str | None, y: int | None, z: dict[str, str]):
 
 
 def func6(x: type):
-    if type(x) is type:
-        if x in (str, int, float, bool):
-            reveal_type(x, expected_text="type[str] | type[int] | type[float] | type[bool]")
-        else:
-            reveal_type(x, expected_text="type")
+    if x in (str, int, float, bool):
+        reveal_type(x, expected_text="type[str] | type[int] | type[float] | type[bool]")
+    else:
+        reveal_type(x, expected_text="type")
 
 
 def func7(x: object | bytes, y: str, z: int):
@@ -129,7 +124,6 @@ def func9(x: Literal["A", "B", "C", None, True]):
 
 
 def func10(x: Literal["A", "B"], y: tuple[Literal["A"], ...]):
-    assert type(y) is tuple
     if x in y:
         reveal_type(x, expected_text="Literal['A']")
     else:
@@ -194,31 +188,26 @@ def func15(x: Any, y: dict[str, str]):
 
 
 def func16(x: int, y: list[Literal[0, 1]]):
-    assert type(y) is list
-    if type(x) is int and x in y:
+    if x in y:
         reveal_type(x, expected_text="Literal[0, 1]")
 
 
 def func17(x: Literal[-1, 0], y: list[Literal[0, 1]]):
-    assert type(y) is list
     if x in y:
         reveal_type(x, expected_text="Literal[0]")
 
 
 def func18(x: Literal[0, 1, 2], y: list[Literal[0, 1]]):
-    assert type(y) is list
     if x in y:
         reveal_type(x, expected_text="Literal[0, 1]")
 
 
 def func19(x: float, y: list[int]):
-    assert type(y) is list
     if x in y:
         reveal_type(x, expected_text="float")
 
 
 def func20(x: float, y: list[Literal[0, 1]]):
-    assert type(y) is list
     if x in y:
         # Equality with an integer literal does not make a float an int.
         reveal_type(x, expected_text="float")
@@ -226,14 +215,12 @@ def func20(x: float, y: list[Literal[0, 1]]):
 
 
 def func21(x: int, y: list[Literal[0, True]]):
-    assert type(y) is list
     if x in y:
         # An int equal to True need not be a bool.
         reveal_type(x, expected_text="int")
 
 
 def func22(x: bool, y: list[Literal[0, 1]]):
-    assert type(y) is list
     if x in y:
         reveal_type(x, expected_text="bool")
 
@@ -246,7 +233,6 @@ def func23[T: LiteralString](x: str, y: tuple[T, ...]) -> T:
 
 
 def func24(a: bytes | int, b: list[bytearray], c: bytearray | str, d: list[memoryview]):
-    assert type(b) is list and type(d) is list
     # bytes-like types (bytes, bytearray, memoryview) are mutually comparable,
     # so container narrowing does not eliminate them against each other.
     if a in b:
@@ -266,7 +252,6 @@ def func25(value: Literal[b"a", b"b"]) -> Literal[b"a"]:
 
 
 def func26(value: Literal[b"a", b"b"], container: list[Literal[b"a"]]):
-    assert type(container) is list
     if value in container:
         reveal_type(value, expected_text='Literal[b"a"]')
 
@@ -277,7 +262,6 @@ def func26(value: Literal[b"a", b"b"], container: list[Literal[b"a"]]):
 
 
 def func27(value: Literal[b"a"] | int, a: list[bytearray], b: list[memoryview]):
-    assert type(a) is list and type(b) is list
     if value in a:
         reveal_type(value, expected_text='Literal[b"a"]')
 
@@ -286,7 +270,6 @@ def func27(value: Literal[b"a"] | int, a: list[bytearray], b: list[memoryview]):
 
 
 def func28(val: str | None, container: list[str] | tuple[str, ...]):
-    assert type(container) is list or type(container) is tuple
     if val in container:
         reveal_type(val, expected_text="str")
     else:
@@ -294,7 +277,6 @@ def func28(val: str | None, container: list[str] | tuple[str, ...]):
 
 
 def func29(val: str | int | None, container: list[str] | set[int]):
-    assert type(container) is list or type(container) is set
     if val in container:
         reveal_type(val, expected_text="str | int")
     else:
@@ -324,25 +306,24 @@ def func32(x: int | str, c: PermissiveContainer, s: Sequence[int], ks: KeysView[
     if x in c:
         reveal_type(x, expected_text="int | str")
     if x in s:
-        reveal_type(x, expected_text="int | str")
+        reveal_type(x, expected_text="int")
     if x in ks:
-        reveal_type(x, expected_text="int | str")
+        reveal_type(x, expected_text="str")
 
 
 def func33(x: bytes | int, s: Sequence[int] | list[int]):
     if x in s:
-        reveal_type(x, expected_text="bytes | int")
+        reveal_type(x, expected_text="int")
 
 
 def func34[*Ts](x: int | None, c: tuple[*Ts] | list[int]):
-    assert type(c) is tuple or type(c) is list
     if x in c:
         reveal_type(x, expected_text="int | None")
 
 
 def func35(x: Literal["a", "b"], y: list[Literal["a"]]):
     if x in y:
-        reveal_type(x, expected_text="Literal['a', 'b']")
+        reveal_type(x, expected_text="Literal['a']")
 
 
 @final
@@ -379,4 +360,4 @@ class ClassA:
 def func38(x: str, a: ClassA):
     assert type(x) is str
     if x in a.method1():
-        reveal_type(x, expected_text="str")
+        reveal_type(x, expected_text="Literal['a']")
