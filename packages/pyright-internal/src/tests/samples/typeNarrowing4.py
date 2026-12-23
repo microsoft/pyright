@@ -69,9 +69,10 @@ def func6(v1: int | str, v2: str | None) -> None:
         reveal_type(x1, expected_text="str")
         reveal_type(v1, expected_text="str")
 
-    if (x2 := v2) == "hello":
-        reveal_type(x2, expected_text="Literal['hello']")
-        reveal_type(v2, expected_text="Literal['hello']")
+    if type(v2) is str:
+        if (x2 := v2) == "hello":
+            reveal_type(x2, expected_text="Literal['hello']")
+            reveal_type(v2, expected_text="Literal['hello']")
 
 
 class D:

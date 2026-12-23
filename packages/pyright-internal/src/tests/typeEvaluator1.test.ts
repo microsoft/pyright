@@ -319,9 +319,15 @@ test('TypeNarrowing7', () => {
 });
 
 test('TypeNarrowing8', () => {
-    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['typeNarrowing8.py']);
+    const configOptions = new ConfigOptions(Uri.empty());
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['typeNarrowing8.py'], configOptions);
 
     TestUtils.validateResults(analysisResults, 0);
+
+    configOptions.diagnosticRuleSet.strictEqualitySemantics = true;
+    const analysisResults2 = TestUtils.typeAnalyzeSampleFiles(['typeNarrowing8.py'], configOptions);
+
+    TestUtils.validateResults(analysisResults2, 1);
 });
 
 test('TypeNarrowingAssert1', () => {
@@ -486,9 +492,15 @@ test('TypeNarrowingIsEllipsis1', () => {
 });
 
 test('TypeNarrowingLiteral1', () => {
-    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['typeNarrowingLiteral1.py']);
+    const configOptions = new ConfigOptions(Uri.empty());
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['typeNarrowingLiteral1.py'], configOptions);
 
     TestUtils.validateResults(analysisResults, 0);
+
+    configOptions.diagnosticRuleSet.strictEqualitySemantics = true;
+    const analysisResults2 = TestUtils.typeAnalyzeSampleFiles(['typeNarrowingLiteral1.py'], configOptions);
+
+    TestUtils.validateResults(analysisResults2, 1);
 });
 
 test('TypeNarrowingLiteral2', () => {
@@ -667,12 +679,17 @@ test('TypeNarrowingIn1', () => {
     const configOptions = new ConfigOptions(Uri.empty());
     const analysisResults = TestUtils.typeAnalyzeSampleFiles(['typeNarrowingIn1.py'], configOptions);
 
-    TestUtils.validateResults(analysisResults, 0);
+    TestUtils.validateResults(analysisResults, 1);
 
     configOptions.diagnosticRuleSet.disableBytesTypePromotions = false;
     const analysisResults2 = TestUtils.typeAnalyzeSampleFiles(['typeNarrowingIn1.py'], configOptions);
 
-    TestUtils.validateResults(analysisResults2, 0);
+    TestUtils.validateResults(analysisResults2, 1);
+
+    configOptions.diagnosticRuleSet.strictEqualitySemantics = true;
+    const analysisResults3 = TestUtils.typeAnalyzeSampleFiles(['typeNarrowingIn1.py'], configOptions);
+
+    TestUtils.validateResults(analysisResults3, 26);
 });
 
 test('TypeNarrowingIn2', () => {
@@ -704,10 +721,16 @@ test('TypeNarrowingIn3', () => {
             [146, DiagnosticRule.reportUnnecessaryComparison],
         ]
     );
+
+    configOptions.diagnosticRuleSet.strictEqualitySemantics = true;
+    const analysisResults2 = TestUtils.typeAnalyzeSampleFiles(['typeNarrowingIn3.py'], configOptions);
+
+    TestUtils.validateResults(analysisResults2, 11);
 });
 
 test('TypeNarrowingIn4', () => {
-    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['typeNarrowingIn4.py']);
+    const configOptions = new ConfigOptions(Uri.empty());
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['typeNarrowingIn4.py'], configOptions);
 
     TestUtils.validateResults(analysisResults, 7);
     assert.deepStrictEqual(
@@ -722,6 +745,11 @@ test('TypeNarrowingIn4', () => {
             [109, DiagnosticRule.reportAttributeAccessIssue],
         ]
     );
+
+    configOptions.diagnosticRuleSet.strictEqualitySemantics = true;
+    const analysisResults2 = TestUtils.typeAnalyzeSampleFiles(['typeNarrowingIn4.py'], configOptions);
+
+    TestUtils.validateResults(analysisResults2, 9);
 });
 
 test('TypeNarrowingLiteralMember1', () => {
@@ -795,6 +823,35 @@ test('TypeNarrowingFalsy1', () => {
     const analysisResults = TestUtils.typeAnalyzeSampleFiles(['typeNarrowingFalsy1.py']);
 
     TestUtils.validateResults(analysisResults, 0);
+});
+
+test('TypeNarrowingFalsy2', () => {
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['typeNarrowingFalsy2.py']);
+
+    TestUtils.validateResults(analysisResults, 0, 0, undefined, undefined, 3);
+});
+
+test('TypeNarrowingFalsy3', () => {
+    const configOptions = new ConfigOptions(Uri.empty());
+    configOptions.diagnosticRuleSet.reportUnnecessaryIsInstance = 'error';
+    configOptions.diagnosticRuleSet.reportUnnecessaryCast = 'error';
+    configOptions.diagnosticRuleSet.reportUnnecessaryComparison = 'error';
+    configOptions.diagnosticRuleSet.reportUnnecessaryContains = 'error';
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['typeNarrowingFalsy3.py'], configOptions);
+
+    TestUtils.validateResults(analysisResults, 5, 0, undefined, undefined, 5);
+    expect(
+        analysisResults[0].errors
+            .slice()
+            .sort((a, b) => a.range.start.line - b.range.start.line)
+            .map((diagnostic) => [diagnostic.range.start.line + 1, diagnostic.getRule()])
+    ).toEqual([
+        [44, DiagnosticRule.reportUnnecessaryIsInstance],
+        [47, DiagnosticRule.reportUnnecessaryCast],
+        [54, DiagnosticRule.reportUnnecessaryComparison],
+        [61, DiagnosticRule.reportUnnecessaryComparison],
+        [65, DiagnosticRule.reportUnnecessaryContains],
+    ]);
 });
 
 test('TypeNarrowingLocalConst1', () => {

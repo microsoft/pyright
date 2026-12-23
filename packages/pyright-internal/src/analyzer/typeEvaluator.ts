@@ -266,6 +266,7 @@ import {
     ParamSpecType,
     removeFromUnion,
     removeUnbound,
+    Truthiness,
     TupleTypeArg,
     Type,
     TypeAliasInfo,
@@ -1572,6 +1573,19 @@ export function createTypeEvaluator(
             fail(`Unhandled expression type '${ParseTreeUtils.printExpression(node)}'`);
         }
 
+        // A display creates an instance of exactly the class it names.
+        if (
+            (node.nodeType === ParseNodeType.List ||
+                node.nodeType === ParseNodeType.Set ||
+                node.nodeType === ParseNodeType.Dictionary ||
+                node.nodeType === ParseNodeType.Tuple) &&
+            (flags & (EvalFlags.TypeExpression | EvalFlags.InstantiableType)) === 0 &&
+            isClassInstance(typeResult.type) &&
+            ClassType.isBuiltIn(typeResult.type, ['list', 'set', 'dict', 'tuple'])
+        ) {
+            typeResult = { ...typeResult, type: ClassType.cloneAsExactClass(typeResult.type, /* isExact */ true) };
+        }
+
         // Do we need to validate that the type is instantiable?
         if (expectingInstantiable) {
             validateTypeIsInstantiable(typeResult, flags, node);
@@ -1720,6 +1734,22 @@ export function createTypeEvaluator(
 
     function canBeTruthy(type: Type, recursionCount = 0): boolean {
         return evaluatorNarrowing.canBeTruthy(type, recursionCount);
+    }
+
+    function getTruthiness(type: Type): Truthiness {
+        return evaluatorNarrowing.getTruthiness(type);
+    }
+
+    function applyTruthinessToType(destType: Type, srcType: Type): Type {
+        return evaluatorNarrowing.applyTruthinessToType(destType, srcType);
+    }
+
+    function isReachabilityDecidedByTruthiness(type: Type): boolean {
+        return evaluatorNarrowing.isReachabilityDecidedByTruthiness(type);
+    }
+
+    function isExactClassInstance(type: ClassType): boolean {
+        return evaluatorNarrowing.isExactClassInstance(type);
     }
 
     // Filters a type such that that no part of it is definitely
@@ -15122,11 +15152,17 @@ export function createTypeEvaluator(
                                         }
 
                                         // If the return type includes an instance of a class with isEmptyContainer
-                                        // set, clear that because we don't want this flag to "leak" into the
-                                        // inferred return type.
+                                        // or isExactClass set, clear that because we don't want these flags to
+                                        // "leak" into the inferred return type. An override can return an
+                                        // instance of a subclass. Literals stay exact, as a declared literal
+                                        // return type is.
                                         returnType = mapSubtypes(returnType, (subtype) => {
-                                            if (isClassInstance(subtype) && subtype.priv.isEmptyContainer) {
-                                                return ClassType.specialize(
+                                            if (!isClassInstance(subtype)) {
+                                                return subtype;
+                                            }
+
+                                            if (subtype.priv.isEmptyContainer) {
+                                                subtype = ClassType.specialize(
                                                     subtype,
                                                     subtype.priv.typeArgs,
                                                     !!subtype.priv.isTypeArgExplicit,
@@ -15135,7 +15171,10 @@ export function createTypeEvaluator(
                                                     /* isEmptyContainer */ false
                                                 );
                                             }
-                                            return subtype;
+
+                                            return subtype.priv.literalValue !== undefined
+                                                ? subtype
+                                                : ClassType.cloneAsExactClass(subtype, /* isExact */ false);
                                         });
 
                                         // Do not retain TypeForm types in inferred return types.
@@ -18922,6 +18961,13 @@ export function createTypeEvaluator(
                         ClassType.isBuiltIn(concreteSrcType, 'str') &&
                         concreteSrcType.priv.literalValue !== undefined
                     ) {
+                        if (!isExactClassInstance(concreteSrcType)) {
+                            diag?.addMessage(
+                                LocAddendum.literalStringInexactClass().format({ sourceType: printType(srcType) })
+                            );
+                            return false;
+                        }
+
                         return (flags & AssignTypeFlags.Invariant) === 0;
                     } else if (ClassType.isBuiltIn(concreteSrcType, 'LiteralString')) {
                         return true;
@@ -19646,6 +19692,10 @@ export function createTypeEvaluator(
         evaluateTypeOfParam,
         canBeTruthy,
         canBeFalsy,
+        getTruthiness,
+        isExactClassInstance,
+        applyTruthinessToType,
+        isReachabilityDecidedByTruthiness,
         stripLiteralValue,
         removeTruthinessFromType,
         removeFalsinessFromType,
@@ -19890,10 +19940,12 @@ export function createTypeEvaluator(
         getEffectiveTypeOfSymbol,
         getScopeForNode,
         getScopeIdForNode,
+        getTruthiness,
         getTypeOfBoundMember,
         getTypeOfExpression,
         getTypeOfExpressionExpectingType,
         inferReturnTypeIfNecessary,
+        isExactClassInstance,
         isTypeFormClass,
         isTypePromotionRelated,
         makeTopLevelTypeVarsConcrete,

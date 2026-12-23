@@ -1935,6 +1935,10 @@
             "message": "\"Literal\" special form cannot be used with instance and class checks",
             "comment": "{Locked='Literal'}"
         },
+        "literalStringInexactClass": {
+            "message": "\"{sourceType}\" was narrowed by equality from a value whose class may be a subclass of \"str\"",
+            "comment": "{Locked='str'}"
+        },
         "matchIsNotExhaustiveHint": {
             "message": "If exhaustive handling is not intended, add \"case _: pass\"",
             "comment": "{Locked='case _: pass'}"

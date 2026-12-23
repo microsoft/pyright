@@ -43,6 +43,8 @@ import {
     doForEachSubtype,
     getContainerDepth,
     InferenceContext,
+    mapSubtypes,
+    stripTypeForm,
     isLiteralType,
     isNoneInstance,
     isTupleClass,
@@ -285,8 +287,18 @@ export function getTypeOfTupleInferred(evaluator: TypeEvaluator, node: TupleNode
     let typeArgs = evaluator.buildTupleTypesList(entryTypeResults, stripLiterals, /* convertModule */ true);
     if (!stripLiterals && node.parent?.nodeType === ParseNodeType.Tuple) {
         const baseTypeArgs = evaluator.buildTupleTypesList(
-            entryTypeResults.map((result) => ({ ...result, type: getInferredTupleLiteralBase(result.type) })),
-            /* stripLiterals */ true,
+            entryTypeResults.map((result) => ({
+                ...result,
+                type: mapSubtypes(getInferredTupleLiteralBase(result.type), (subtype) => {
+                    const stripped = stripTypeForm(evaluator.stripLiteralValue(subtype));
+                    return isClassInstance(subtype) &&
+                        subtype.priv.literalValue !== undefined &&
+                        isClassInstance(stripped)
+                        ? ClassType.cloneAsExactClass(stripped, /* isExact */ true)
+                        : stripped;
+                }),
+            })),
+            /* stripLiterals */ false,
             /* convertModule */ true
         );
         const complexity = getTupleLiteralTypeComplexity(typeArgs.map((arg) => arg.type));

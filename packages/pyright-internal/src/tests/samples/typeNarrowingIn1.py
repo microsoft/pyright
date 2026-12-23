@@ -9,6 +9,7 @@ from typing import (
     ParamSpec,
     TypeVar,
     TypedDict,
+    final,
 )
 import random
 from collections.abc import Container as AbcContainer, KeysView, Sequence
@@ -103,7 +104,7 @@ def func7(x: object | bytes, y: str, z: int):
 
 def func8(x: object):
     if x in ("a", "b", 2, None):
-        reveal_type(x, expected_text="Literal['a', 'b', 2] | None")
+        reveal_type(x, expected_text="object")
 
 
 def func9(x: Literal["A", "B", "C", None, True]):
@@ -226,6 +227,7 @@ def func22(x: bool, y: list[Literal[0, 1]]):
 
 def func23[T: LiteralString](x: str, y: tuple[T, ...]) -> T:
     if x in y:
+        # This should generate an error.
         return x
     raise ValueError(f"Invalid value {x!r}")
 
@@ -301,20 +303,61 @@ class PermissiveContainer(AbcContainer[str]):
 
 
 def func32(x: int | str, c: PermissiveContainer, s: Sequence[int], ks: KeysView[str]):
-    # Abstract collection types don't constrain __contains__, so no narrowing.
     if x in c:
         reveal_type(x, expected_text="int | str")
     if x in s:
-        reveal_type(x, expected_text="int | str")
+        reveal_type(x, expected_text="int")
     if x in ks:
-        reveal_type(x, expected_text="int | str")
+        reveal_type(x, expected_text="str")
 
 
 def func33(x: bytes | int, s: Sequence[int] | list[int]):
     if x in s:
-        reveal_type(x, expected_text="bytes | int")
+        reveal_type(x, expected_text="int")
 
 
 def func34[*Ts](x: int | None, c: tuple[*Ts] | list[int]):
     if x in c:
         reveal_type(x, expected_text="int | None")
+
+
+def func35(x: Literal["a", "b"], y: list[Literal["a"]]):
+    if x in y:
+        reveal_type(x, expected_text="Literal['a']")
+
+
+@final
+class FinalSequence(Sequence[Literal["a"]]):
+    def __getitem__(self, index: Any) -> Any: ...
+
+    def __len__(self) -> int: ...
+
+
+def func36(x: Literal["a", "b"], y: FinalSequence):
+    if x in y:
+        reveal_type(x, expected_text="Literal['a']")
+
+
+@final
+class FinalSequenceWithContains(Sequence[Literal["a"]]):
+    def __getitem__(self, index: Any) -> Any: ...
+
+    def __len__(self) -> int: ...
+
+    def __contains__(self, value: object) -> bool: ...
+
+
+def func37(x: Literal["a", "b"], y: FinalSequenceWithContains):
+    if x in y:
+        reveal_type(x, expected_text="Literal['a', 'b']")
+
+
+class ClassA:
+    def method1(self):
+        return ("a",)
+
+
+def func38(x: str, a: ClassA):
+    assert type(x) is str
+    if x in a.method1():
+        reveal_type(x, expected_text="Literal['a']")

@@ -74,6 +74,7 @@ import {
     maxTypeRecursionCount,
     NeverType,
     OverloadedType,
+    Truthiness,
     Type,
     TypeVarType,
     UnboundType,
@@ -184,8 +185,6 @@ interface CodeFlowTypeCache {
     cache: Map<number, CachedType | undefined>;
     pendingNodes: Set<number>;
     closedFinallyGateNodes: Set<number>;
-    // Monotonic per reference; avoids scanning ordinary flow results for this proof.
-    mayHaveExactStringFlow: boolean;
 }
 
 // This debugging option prints the control flow graph when getTypeFromCodeFlow is called.
@@ -242,7 +241,6 @@ export function getCodeFlowEngine(
                     cache: new Map<number, CachedType | undefined>(),
                     pendingNodes: new Set<number>(),
                     closedFinallyGateNodes: new Set<number>(),
-                    mayHaveExactStringFlow: false,
                 };
                 flowNodeTypeCacheSet.set(referenceKey, flowNodeTypeCache);
             }
@@ -307,7 +305,10 @@ export function getCodeFlowEngine(
                         if (
                             prevIncompleteType.isIncompleteType &&
                             prevIncompleteType.type &&
-                            !isTypeSame(prevIncompleteType.type, type, { honorExactStringFlow: true })
+                            !isTypeSame(prevIncompleteType.type, type, {
+                                honorExactClass: true,
+                                honorTruthiness: true,
+                            })
                         ) {
                             flowIncompleteGeneration++;
                         }
@@ -361,7 +362,7 @@ export function getCodeFlowEngine(
                     const oldEntry = incompleteEntries[index];
                     if (
                         oldEntry.isIncomplete !== isIncomplete ||
-                        !isTypeSame(oldEntry.type, type, { honorExactStringFlow: true })
+                        !isTypeSame(oldEntry.type, type, { honorExactClass: true, honorTruthiness: true })
                     ) {
                         incompleteEntries[index] = { type, isIncomplete, isPending, evaluationCount };
                         flowIncompleteGeneration++;
@@ -762,14 +763,15 @@ export function getCodeFlowEngine(
 
                         if (!options?.skipConditionalNarrowing && reference) {
                             const narrowedResult = preventRecursion(curFlowNode, () => {
+                                const isPositiveTest = !!(
+                                    conditionalFlowNode.flags &
+                                    (FlowFlags.TrueCondition | FlowFlags.TrueNeverCondition)
+                                );
                                 const typeNarrowingCallback = getTypeNarrowingCallback(
                                     evaluator,
                                     reference,
                                     conditionalFlowNode.expression,
-                                    !!(
-                                        conditionalFlowNode.flags &
-                                        (FlowFlags.TrueCondition | FlowFlags.TrueNeverCondition)
-                                    ),
+                                    isPositiveTest,
                                     nodeInfo
                                 );
 
@@ -777,6 +779,15 @@ export function getCodeFlowEngine(
                                     const flowTypeResult = getTypeFromFlowNode(conditionalFlowNode.antecedent);
                                     let flowType = flowTypeResult.type;
                                     let isIncomplete = flowTypeResult.isIncomplete;
+
+                                    if (
+                                        flowType &&
+                                        conditionalFlowNode.expression === conditionalFlowNode.reference &&
+                                        createKeyForReference(conditionalFlowNode.reference) === referenceKey &&
+                                        !isReachableByTruthiness(flowType, isPositiveTest)
+                                    ) {
+                                        return setCacheEntry(curFlowNode, undefined, isIncomplete);
+                                    }
 
                                     if (flowType) {
                                         const flowTypeResult = applyTypeNarrowingCallback(
@@ -786,16 +797,6 @@ export function getCodeFlowEngine(
 
                                         if (flowTypeResult) {
                                             flowType = flowTypeResult.type;
-                                            if (!flowNodeTypeCache.mayHaveExactStringFlow) {
-                                                flowNodeTypeCache.mayHaveExactStringFlow = isClassInstance(flowType)
-                                                    ? !!flowType.priv.isExactStringFlow
-                                                    : isUnion(flowType) &&
-                                                      flowType.priv.subtypes.some(
-                                                          (subtype) =>
-                                                              isClassInstance(subtype) &&
-                                                              !!subtype.priv.isExactStringFlow
-                                                      );
-                                            }
                                             if (flowTypeResult.isIncomplete) {
                                                 isIncomplete = true;
                                             }
@@ -835,14 +836,15 @@ export function getCodeFlowEngine(
 
                                 if (symbolWithScope && symbolWithScope.symbol.hasTypedDeclarations()) {
                                     const result = preventRecursion(curFlowNode, () => {
+                                        const isPositiveTest = !!(
+                                            conditionalFlowNode.flags &
+                                            (FlowFlags.TrueCondition | FlowFlags.TrueNeverCondition)
+                                        );
                                         const typeNarrowingCallback = getTypeNarrowingCallback(
                                             evaluator,
                                             conditionalFlowNode.reference!,
                                             conditionalFlowNode.expression,
-                                            !!(
-                                                conditionalFlowNode.flags &
-                                                (FlowFlags.TrueCondition | FlowFlags.TrueNeverCondition)
-                                            ),
+                                            isPositiveTest,
                                             nodeInfo
                                         );
 
@@ -865,8 +867,13 @@ export function getCodeFlowEngine(
                                                 }
                                             }
 
-                                            // If the narrowed type is "never", don't allow further exploration.
-                                            if (isNever(narrowedType)) {
+                                            // If the narrowed type is "never" or the tested type's truthiness
+                                            // rules out the branch, don't allow further exploration.
+                                            if (
+                                                isNever(narrowedType) ||
+                                                (conditionalFlowNode.expression === conditionalFlowNode.reference &&
+                                                    !isReachableByTruthiness(refTypeInfo.type, isPositiveTest))
+                                            ) {
                                                 return setCacheEntry(curFlowNode, undefined, isIncomplete);
                                             }
                                         }
@@ -1316,36 +1323,21 @@ export function getCodeFlowEngine(
                 return FlowNodeTypeResult.create(options?.typeAtStart?.type, !!options?.typeAtStart?.isIncomplete);
             }
 
-            const result = getTypeFromFlowNode(flowNode);
-            // The proof is local to this reference's flow; it must not escape into inferred types.
-            if (
-                flowNodeTypeCache.mayHaveExactStringFlow &&
-                result.type &&
-                isClassInstance(result.type) &&
-                result.type.priv.isExactStringFlow
-            ) {
-                result.type = ClassType.cloneExactStringFlow(result.type, false);
-            } else if (
-                flowNodeTypeCache.mayHaveExactStringFlow &&
-                result.type &&
-                isUnion(result.type) &&
-                result.type.priv.subtypes.some((subtype) => isClassInstance(subtype) && subtype.priv.isExactStringFlow)
-            ) {
-                result.type = mapSubtypes(
-                    result.type,
-                    (subtype) =>
-                        isClassInstance(subtype) && subtype.priv.isExactStringFlow
-                            ? ClassType.cloneExactStringFlow(subtype, false)
-                            : subtype,
-                    { retainTypeAlias: true }
-                );
-            }
-            return result;
+            return getTypeFromFlowNode(flowNode);
         }
 
         return {
             getTypeFromCodeFlow,
         };
+    }
+
+    function isReachableByTruthiness(type: Type, isPositiveTest: boolean): boolean {
+        if (!evaluator.isReachabilityDecidedByTruthiness(type)) {
+            return true;
+        }
+
+        const truthiness = evaluator.getTruthiness(type);
+        return isPositiveTest ? Truthiness.canBeTruthy(truthiness) : Truthiness.canBeFalsy(truthiness);
     }
 
     // Proves presence only for this indexed read, without attaching a key/value
@@ -1642,15 +1634,16 @@ export function getCodeFlowEngine(
 
                         if (symbolWithScope && symbolWithScope.symbol.hasTypedDeclarations()) {
                             let isUnreachable = false;
+                            const isPositiveTest = !!(
+                                conditionalFlowNode.flags &
+                                (FlowFlags.TrueCondition | FlowFlags.TrueNeverCondition)
+                            );
 
                             const typeNarrowingCallback = getTypeNarrowingCallback(
                                 evaluator,
                                 conditionalFlowNode.reference!,
                                 conditionalFlowNode.expression,
-                                !!(
-                                    conditionalFlowNode.flags &
-                                    (FlowFlags.TrueCondition | FlowFlags.TrueNeverCondition)
-                                ),
+                                isPositiveTest,
                                 nodeInfo
                             );
 
@@ -1664,6 +1657,14 @@ export function getCodeFlowEngine(
                                 const narrowedType = narrowedTypeResult?.type ?? refTypeInfo.type;
 
                                 if (isNever(narrowedType) && !refTypeInfo.isIncomplete) {
+                                    isUnreachable = true;
+                                }
+
+                                if (
+                                    conditionalFlowNode.expression === conditionalFlowNode.reference &&
+                                    !refTypeInfo.isIncomplete &&
+                                    !isReachableByTruthiness(refTypeInfo.type, isPositiveTest)
+                                ) {
                                     isUnreachable = true;
                                 }
                             }

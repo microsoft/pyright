@@ -76,6 +76,7 @@ import {
     maxTypeRecursionCount,
     OverloadedType,
     removeUnbound,
+    Truthiness,
     TupleTypeArg,
     Type,
     TypeBase,
@@ -119,6 +120,7 @@ interface Context {
     readonly getEffectiveTypeOfSymbol: (symbol: Symbol) => Type;
     readonly getScopeForNode: (node: ParseNode) => Scope | undefined;
     readonly getScopeIdForNode: (node: ParseNode) => string;
+    readonly getTruthiness: TypeEvaluator['getTruthiness'];
     readonly getTypeOfBoundMember: (
         errorNode: ExpressionNode | undefined,
         objectType: ClassType,
@@ -132,6 +134,7 @@ interface Context {
     readonly getTypeOfExpression: TypeEvaluator['getTypeOfExpression'];
     readonly getTypeOfExpressionExpectingType: (node: ExpressionNode, options?: ExpectedTypeOptions) => TypeResult;
     readonly inferReturnTypeIfNecessary: (type: Type) => void;
+    readonly isExactClassInstance: TypeEvaluator['isExactClassInstance'];
     readonly isTypeFormClass: (type: ClassType) => boolean;
     readonly isTypePromotionRelated: (leftType: ClassType, rightType: ClassType) => boolean;
     readonly makeTopLevelTypeVarsConcrete: (
@@ -169,10 +172,12 @@ export function createEvaluatorCore(contextDependencies: Context) {
         getEffectiveTypeOfSymbol,
         getScopeForNode,
         getScopeIdForNode,
+        getTruthiness,
         getTypeOfBoundMember,
         getTypeOfExpression,
         getTypeOfExpressionExpectingType,
         inferReturnTypeIfNecessary,
+        isExactClassInstance,
         isTypeFormClass,
         isTypePromotionRelated,
         makeTopLevelTypeVarsConcrete,
@@ -1378,6 +1383,18 @@ export function createEvaluatorCore(contextDependencies: Context) {
         }
 
         if (isNever(leftType) || isNever(rightType)) {
+            return false;
+        }
+
+        // A subclass can override __eq__ or __bool__, so values that compare equal
+        // share their truthiness only if they're identical or neither is a subclass.
+        if (
+            isClassInstance(leftType) &&
+            isClassInstance(rightType) &&
+            (leftType.priv.truthiness !== undefined || rightType.priv.truthiness !== undefined) &&
+            (assumeIsOperator || (isExactClassInstance(leftType) && isExactClassInstance(rightType))) &&
+            Truthiness.intersection(getTruthiness(leftType), getTruthiness(rightType)) === Truthiness.Uninhabited
+        ) {
             return false;
         }
 

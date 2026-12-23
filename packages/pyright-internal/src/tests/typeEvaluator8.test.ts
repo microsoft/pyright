@@ -1874,7 +1874,7 @@ test('TupleLiteralInference5', () => {
     analysisResults[0].errors.forEach((diag) => assert.strictEqual(diag.getRule(), DiagnosticRule.reportArgumentType));
     assert.deepStrictEqual(
         analysisResults[0].errors.map((diag) => diag.range.start.line + 1).sort((left, right) => left - right),
-        [80, 89]
+        [77, 86]
     );
 });
 

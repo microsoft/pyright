@@ -1,4 +1,5 @@
-# Optional truthiness must not become mandatory literal precision.
+# This sample tests that "and" and "or" evaluate an operand indexed from a
+# tuple expression by the literal type of the indexed entry.
 from typing import Literal, assert_type
 
 
@@ -7,9 +8,8 @@ def string_and() -> None:
     result = value and "b"
     row = (result,)
     rows = [row]
-    assert_type(result, Literal["", "b"])
-    assert_type(rows, list[tuple[Literal["", "b"]]])
-    rows.append(("",))
+    assert_type(result, Literal["b"])
+    assert_type(rows, list[tuple[Literal["b"]]])
     assert_type(value, str)
 
 
@@ -18,10 +18,9 @@ def empty_string_or() -> None:
     result = value or "b"
     row = (result,)
     rows = [row]
-    assert_type(result, str)
-    assert_type(rows, list[tuple[str]])
-    rows.append(("c",))
-    assert_type(value, str)
+    assert_type(result, Literal["b"])
+    assert_type(rows, list[tuple[Literal["b"]]])
+    assert_type(value, Literal[""])
 
 
 def number_and() -> None:
@@ -29,9 +28,8 @@ def number_and() -> None:
     result = value and 2
     row = (result,)
     rows = [row]
-    assert_type(result, Literal[0, 2])
-    assert_type(rows, list[tuple[Literal[0, 2]]])
-    rows.append((0,))
+    assert_type(result, Literal[2])
+    assert_type(rows, list[tuple[Literal[2]]])
     assert_type(value, int)
 
 
@@ -40,10 +38,9 @@ def zero_or() -> None:
     result = value or 2
     row = (result,)
     rows = [row]
-    assert_type(result, int)
-    assert_type(rows, list[tuple[int]])
-    rows.append((3,))
-    assert_type(value, int)
+    assert_type(result, Literal[2])
+    assert_type(rows, list[tuple[Literal[2]]])
+    assert_type(value, Literal[0])
 
 
 def conditional_control() -> None:

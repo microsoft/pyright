@@ -4,6 +4,7 @@ from typing import (
     AnyStr,
     Iterable,
     Literal,
+    LiteralString,
     NamedTuple,
     NotRequired,
     TypeVar,
@@ -31,7 +32,7 @@ def func1(x: int | list[int] | A | B | C | D | None) -> None:
     if x:
         reveal_type(x, expected_text="int | list[int] | A | B | D")
     else:
-        reveal_type(x, expected_text="list[int] | B | C | Literal[0] | None")
+        reveal_type(x, expected_text="list[int] | A | B | C | Literal[0] | None")
 
 
 def func2(maybe_int: int | None):
@@ -45,14 +46,14 @@ def func3_1(maybe_a: A | None):
     if bool(maybe_a):
         reveal_type(maybe_a, expected_text="A")
     else:
-        reveal_type(maybe_a, expected_text="None")
+        reveal_type(maybe_a, expected_text="A | None")
 
 
 def func3_2(maybe_a: A | None):
     if bool(maybe_a):
         reveal_type(maybe_a, expected_text="A")
     else:
-        reveal_type(maybe_a, expected_text="None")
+        reveal_type(maybe_a, expected_text="A | None")
 
 
 def func4(val: Iterable[int]) -> None:
@@ -66,7 +67,7 @@ def func5(val: tuple[int]) -> None:
     if val:
         reveal_type(val, expected_text="tuple[int]")
     else:
-        reveal_type(val, expected_text="Never")
+        reveal_type(val, expected_text="tuple[int]")
 
 
 def func6(val: tuple[int, ...]) -> None:
@@ -78,7 +79,7 @@ def func6(val: tuple[int, ...]) -> None:
 
 def func7(val: tuple[()]) -> None:
     if val:
-        reveal_type(val, expected_text="Never")
+        reveal_type(val, expected_text="tuple[()]")
     else:
         reveal_type(val, expected_text="tuple[()]")
 
@@ -91,7 +92,7 @@ def func8(val: NT1) -> None:
     if val:
         reveal_type(val, expected_text="NT1")
     else:
-        reveal_type(val, expected_text="Never")
+        reveal_type(val, expected_text="NT1")
 
 
 class NT2(NT1):
@@ -102,7 +103,7 @@ def func9(val: NT2) -> None:
     if val:
         reveal_type(val, expected_text="NT2")
     else:
-        reveal_type(val, expected_text="Never")
+        reveal_type(val, expected_text="NT2")
 
 
 class E:
@@ -242,3 +243,40 @@ def func19(v1: TD1 | None, v2: TD2 | None, v3: TD3 | None):
         reveal_type(v3, expected_text="TD3")
     else:
         reveal_type(v3, expected_text="TD3 | None")
+
+
+def func20(x: LiteralString):
+    if x:
+        reveal_type(x, expected_text="LiteralString")
+    else:
+        reveal_type(x, expected_text="Literal['']")
+
+
+def func21(v1: tuple[int], v2: tuple[int, ...], v3: tuple[()]):
+    assert type(v1) is tuple
+    assert type(v2) is tuple
+    assert type(v3) is tuple
+
+    if v1:
+        reveal_type(v1, expected_text="tuple[int]")
+    else:
+        reveal_type(v1, expected_text="Never")
+
+    if v2:
+        reveal_type(v2, expected_text="tuple[int, ...]")
+    else:
+        reveal_type(v2, expected_text="tuple[()]")
+
+    if v3:
+        reveal_type(v3, expected_text="Never")
+    else:
+        reveal_type(v3, expected_text="tuple[()]")
+
+
+def func22[*Ts](v1: tuple[*Ts]) -> tuple[*Ts]:
+    assert type(v1) is tuple
+
+    if not v1:
+        reveal_type(v1, expected_text="tuple[*Ts@func22]")
+        return v1
+    return v1

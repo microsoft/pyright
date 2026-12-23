@@ -173,10 +173,7 @@ export function validateBinaryOperation(
     diag: DiagnosticAddendum,
     options: BinaryOperationOptions
 ): TypeResult {
-    const leftType =
-        operator === OperatorType.And || operator === OperatorType.Or
-            ? getInferredTupleLiteralBase(leftTypeResult.type)
-            : leftTypeResult.type;
+    const leftType = leftTypeResult.type;
     const rightType = rightTypeResult.type;
     const isIncomplete = !!leftTypeResult.isIncomplete || !!rightTypeResult.isIncomplete;
     let type: Type | undefined;
@@ -992,6 +989,11 @@ function calcLiteralForUnaryOp(operator: OperatorType, operandType: Type): Type 
         return undefined;
     }
 
+    // A subclass can override the operator.
+    if (someSubtypes(operandType, (subtype) => isClass(subtype) && !subtype.priv.isExactClass)) {
+        return undefined;
+    }
+
     const literalClassName = getLiteralTypeClassName(operandType);
 
     if (literalClassName === 'int') {
@@ -1042,9 +1044,14 @@ function calcLiteralForBinaryOp(operator: OperatorType, leftType: Type, rightTyp
         return undefined;
     }
 
+    // A subclass can override the operator.
+    const isInexactSubtype = (subtype: Type) => isClass(subtype) && !subtype.priv.isExactClass;
+
     const rightLiteralClassName = getLiteralTypeClassName(rightType);
     if (
         leftLiteralClassName !== rightLiteralClassName ||
+        someSubtypes(leftType, isInexactSubtype) ||
+        someSubtypes(rightType, isInexactSubtype) ||
         getTypeCondition(rightType) ||
         someSubtypes(rightType, (subtype) => !!getTypeCondition(subtype)) ||
         getUnionSubtypeCount(leftType) * getUnionSubtypeCount(rightType) >= maxLiteralMathSubtypeCount

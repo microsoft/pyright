@@ -398,6 +398,10 @@ test('UnnecessaryContains1', () => {
     configOptions.diagnosticRuleSet.reportUnnecessaryContains = 'error';
     analysisResults = TestUtils.typeAnalyzeSampleFiles(['unnecessaryContains1.py'], configOptions);
     TestUtils.validateResults(analysisResults, 5);
+
+    configOptions.diagnosticRuleSet.strictEqualitySemantics = true;
+    analysisResults = TestUtils.typeAnalyzeSampleFiles(['unnecessaryContains1.py'], configOptions);
+    TestUtils.validateResults(analysisResults, 4);
 });
 
 test('TypeIgnore1', () => {

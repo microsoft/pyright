@@ -71,7 +71,7 @@ def replacement(value: Expr, other: Basic, distinct: Other) -> None:
     wrapped.expr_only()
 
     annotated = value.annotated({value: other})
-    reveal_type(annotated, expected_text="Basic | Expr")
+    reveal_type(annotated, expected_text="Basic* | Expr")
     # This should generate an error because the replacement can be Basic.
     annotated.expr_only()
 

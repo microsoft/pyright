@@ -120,6 +120,10 @@ export interface DiagnosticRuleSet {
     // Use strict inference rules for dictionary expressions?
     strictDictionaryInference: boolean;
 
+    // Narrow by equality or containment only when the value's class, and
+    // for containment the container's class, is known exactly?
+    strictEqualitySemantics: boolean;
+
     // Analyze functions and methods that have no annotations?
     analyzeUnannotatedFunctions: boolean;
 
@@ -413,6 +417,7 @@ export function getBooleanDiagnosticRules(includeNonOverridable = false) {
         DiagnosticRule.strictListInference,
         DiagnosticRule.strictSetInference,
         DiagnosticRule.strictDictionaryInference,
+        DiagnosticRule.strictEqualitySemantics,
         DiagnosticRule.analyzeUnannotatedFunctions,
         DiagnosticRule.strictParameterNoneValue,
         DiagnosticRule.enableExperimentalFeatures,
@@ -535,6 +540,7 @@ export function getOffDiagnosticRuleSet(): DiagnosticRuleSet {
         strictListInference: false,
         strictSetInference: false,
         strictDictionaryInference: false,
+        strictEqualitySemantics: false,
         analyzeUnannotatedFunctions: true,
         strictParameterNoneValue: true,
         enableExperimentalFeatures: false,
@@ -638,6 +644,7 @@ export function getBasicDiagnosticRuleSet(): DiagnosticRuleSet {
         strictListInference: false,
         strictSetInference: false,
         strictDictionaryInference: false,
+        strictEqualitySemantics: false,
         analyzeUnannotatedFunctions: true,
         strictParameterNoneValue: true,
         enableExperimentalFeatures: false,
@@ -741,6 +748,7 @@ export function getStandardDiagnosticRuleSet(): DiagnosticRuleSet {
         strictListInference: false,
         strictSetInference: false,
         strictDictionaryInference: false,
+        strictEqualitySemantics: false,
         analyzeUnannotatedFunctions: true,
         strictParameterNoneValue: true,
         enableExperimentalFeatures: false,
@@ -844,6 +852,7 @@ export function getStrictDiagnosticRuleSet(): DiagnosticRuleSet {
         strictListInference: true,
         strictSetInference: true,
         strictDictionaryInference: true,
+        strictEqualitySemantics: true,
         analyzeUnannotatedFunctions: true,
         strictParameterNoneValue: true,
         enableExperimentalFeatures: false,

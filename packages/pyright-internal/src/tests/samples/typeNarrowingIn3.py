@@ -77,7 +77,7 @@ def literal_controls(value: int | None, literal: Literal[1, 2], obj: object, con
     if literal in container.values():
         assert_type(literal, Literal[1])
     if obj in container.values():
-        assert_type(obj, Literal[1])
+        assert_type(obj, object)
 
 
 def set_values(value: set[int], container: dict[str, frozenset[int]]):

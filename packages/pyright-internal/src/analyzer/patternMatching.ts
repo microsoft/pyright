@@ -154,7 +154,7 @@ export function narrowTypeBasedOnPattern(
         }
 
         case ParseNodeType.PatternLiteral: {
-            return narrowTypeBasedOnLiteralPattern(evaluator, type, pattern, isPositiveTest);
+            return narrowTypeBasedOnLiteralPattern(evaluator, type, pattern, isPositiveTest, nodeInfo);
         }
 
         case ParseNodeType.PatternClass: {
@@ -170,7 +170,7 @@ export function narrowTypeBasedOnPattern(
         }
 
         case ParseNodeType.PatternValue: {
-            return narrowTypeBasedOnValuePattern(evaluator, type, pattern, isPositiveTest);
+            return narrowTypeBasedOnValuePattern(evaluator, type, pattern, isPositiveTest, nodeInfo);
         }
 
         case ParseNodeType.PatternCapture: {
@@ -783,7 +783,8 @@ function narrowTypeBasedOnLiteralPattern(
     evaluator: TypeEvaluator,
     type: Type,
     pattern: PatternLiteralNode,
-    isPositiveTest: boolean
+    isPositiveTest: boolean,
+    nodeInfo: AnalyzerNodeInfoAccessor
 ): Type {
     const literalType = evaluator.getTypeOfExpression(pattern.d.expr).type;
 
@@ -837,12 +838,12 @@ function narrowTypeBasedOnLiteralPattern(
             // the literal type. For example, the expanded subtype might be float
             // and the literal type is Literal[3]. A value of 3.0 will match this
             // pattern, but we cannot narrow it to Literal[3] in this case.
-            if (
-                !isClassInstance(literalType) ||
-                !isLiteralType(literalType) ||
-                isTypeSame(evaluator.stripLiteralValue(expandedSubtype), evaluator.stripLiteralValue(literalType))
-            ) {
+            if (!isClassInstance(literalType) || !isLiteralType(literalType)) {
                 return literalType;
+            }
+
+            if (isTypeSame(evaluator.stripLiteralValue(expandedSubtype), evaluator.stripLiteralValue(literalType))) {
+                return narrowToEqualLiteral(evaluator, expandedSubtype, literalType, pattern, nodeInfo);
             }
 
             return expandedSubtype;
@@ -866,6 +867,24 @@ function narrowTypeBasedOnLiteralPattern(
         }
         return undefined;
     });
+}
+
+// A subclass can override __eq__, so a literal narrowed from an inexact class is
+// inexact too.
+function narrowToEqualLiteral(
+    evaluator: TypeEvaluator,
+    subjectType: Type,
+    literalType: ClassType,
+    pattern: PatternLiteralNode | PatternValueNode,
+    nodeInfo: AnalyzerNodeInfoAccessor
+): Type {
+    if (!isClassInstance(subjectType) || evaluator.isExactClassInstance(subjectType)) {
+        return literalType;
+    }
+
+    return nodeInfo.getFileInfo(pattern).diagnosticRuleSet.strictEqualitySemantics
+        ? subjectType
+        : ClassType.cloneAsExactClass(literalType, /* isExact */ false);
 }
 
 export function isIntLiteralPatternEqualToBool(patternType: ClassType, subjectType: ClassType): boolean {
@@ -1280,7 +1299,7 @@ function narrowTypeBasedOnClassPattern(
                         });
 
                         if (isMatchValid) {
-                            return resultType;
+                            return evaluator.applyTruthinessToType(resultType, subjectSubtypeExpanded);
                         }
                     }
 
@@ -1437,7 +1456,8 @@ function narrowTypeBasedOnValuePattern(
     evaluator: TypeEvaluator,
     subjectType: Type,
     pattern: PatternValueNode,
-    isPositiveTest: boolean
+    isPositiveTest: boolean,
+    nodeInfo: AnalyzerNodeInfoAccessor
 ): Type {
     const valueType = evaluator.getTypeOfExpression(pattern.d.expr).type;
     const narrowedSubtypes: Type[] = [];
@@ -1538,7 +1558,16 @@ function narrowTypeBasedOnValuePattern(
                         // cannot supply a reflected custom __eq__.
                         if (isClassInstance(valueSubtypeExpanded) && isLiteralType(valueSubtypeExpanded)) {
                             if (evaluator.assignType(subjectSubtypeExpanded, valueSubtypeExpanded)) {
-                                return valueSubtypeUnexpanded;
+                                const narrowedSubtype = narrowToEqualLiteral(
+                                    evaluator,
+                                    subjectSubtypeExpanded,
+                                    valueSubtypeExpanded,
+                                    pattern,
+                                    nodeInfo
+                                );
+                                return narrowedSubtype === valueSubtypeExpanded
+                                    ? valueSubtypeUnexpanded
+                                    : narrowedSubtype;
                             }
 
                             if (

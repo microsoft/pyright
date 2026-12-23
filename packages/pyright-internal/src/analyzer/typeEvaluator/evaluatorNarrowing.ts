@@ -6,6 +6,8 @@
  * evaluatorNarrowing implementation, using evaluator-owned dependencies and state.
  */
 
+import { getInfoReader } from '../analyzerNodeInfo';
+import { isEnumClassWithMembers } from '../enums';
 import { getTypedDictMembersForClass } from '../typedDicts';
 import { TypeEvaluator, TypeResult } from '../typeEvaluatorTypes';
 import {
@@ -22,9 +24,12 @@ import {
     isTypeSame,
     isUnion,
     isUnknown,
+    isUnpackedTypeVar,
+    isUnpackedTypeVarTuple,
     maxTypeRecursionCount,
     preserveInferredTupleLiterals,
     SentinelLiteral,
+    Truthiness,
     Type,
     TypeBase,
     TypeCategory,
@@ -33,14 +38,17 @@ import {
 } from '../types';
 import {
     ClassMember,
+    doForEachSubtype,
+    getSpecializedTupleType,
+    getTypeCondition,
     isIncompleteUnknown,
     isLiteralType,
     isNoneInstance,
     isSentinelLiteral,
     isTupleClass,
-    isUnboundedTupleClass,
     lookUpObjectMember,
     mapSubtypes,
+    specializeTupleClass,
 } from '../typeUtils';
 
 interface Context {
@@ -98,17 +106,6 @@ export function createEvaluatorNarrowing(context: Context) {
                     return false;
                 }
 
-                // Handle tuples specially.
-                if (isTupleClass(type) && type.priv.tupleTypeArgs) {
-                    return isUnboundedTupleClass(type) || type.priv.tupleTypeArgs.length === 0;
-                }
-
-                // Handle subclasses of tuple, such as NamedTuple.
-                const tupleBaseClass = type.shared.mro.find((mroClass) => !isClass(mroClass) || isTupleClass(mroClass));
-                if (tupleBaseClass && isClass(tupleBaseClass) && tupleBaseClass.priv.tupleTypeArgs) {
-                    return isUnboundedTupleClass(tupleBaseClass) || tupleBaseClass.priv.tupleTypeArgs.length === 0;
-                }
-
                 // Handle TypedDicts specially. If one or more entries are required
                 // or known to exist, we can say for sure that the type is not falsy.
                 if (ClassType.isTypedDictClass(type)) {
@@ -144,37 +141,7 @@ export function createEvaluatorNarrowing(context: Context) {
                     return true;
                 }
 
-                const lenMethod = lookUpObjectMember(type, '__len__');
-                if (lenMethod) {
-                    return true;
-                }
-
-                const boolMethod = lookUpObjectMember(type, '__bool__');
-                if (boolMethod) {
-                    const boolMethodType = getTypeOfMember(boolMethod);
-
-                    // If the __bool__ function unconditionally returns True, it can never be falsy.
-                    if (isFunction(boolMethodType) && boolMethodType.shared.declaredReturnType) {
-                        const returnType = boolMethodType.shared.declaredReturnType;
-                        if (
-                            isClassInstance(returnType) &&
-                            ClassType.isBuiltIn(returnType, 'bool') &&
-                            returnType.priv.literalValue === true
-                        ) {
-                            return false;
-                        }
-                    }
-
-                    return true;
-                }
-
-                // If the class is not final, it's possible that it could be overridden
-                // such that it is falsy. To be fully correct, we'd need to do the
-                // following:
-                // return !ClassType.isFinal(type);
-                // However, pragmatically if the class is not an `object`, it's typically
-                // OK to assume that it will not be overridden in this manner.
-                return ClassType.isBuiltIn(type, 'object');
+                return Truthiness.canBeFalsy(getInstanceTruthiness(type));
             }
         }
     }
@@ -218,11 +185,6 @@ export function createEvaluatorNarrowing(context: Context) {
                     return false;
                 }
 
-                // // Check for tuple[()] (an empty tuple).
-                if (type.priv.tupleTypeArgs && type.priv.tupleTypeArgs.length === 0) {
-                    return false;
-                }
-
                 // Check for bool, int, str and bytes literals that are never falsy.
                 if (type.priv.literalValue !== undefined) {
                     if (ClassType.isBuiltIn(type, ['bool', 'int', 'str', 'bytes'])) {
@@ -245,26 +207,161 @@ export function createEvaluatorNarrowing(context: Context) {
                     return true;
                 }
 
-                const boolMethod = lookUpObjectMember(type, '__bool__');
-                if (boolMethod) {
-                    const boolMethodType = getTypeOfMember(boolMethod);
-
-                    // If the __bool__ function unconditionally returns False, it can never be truthy.
-                    if (isFunction(boolMethodType) && boolMethodType.shared.declaredReturnType) {
-                        const returnType = boolMethodType.shared.declaredReturnType;
-                        if (
-                            isClassInstance(returnType) &&
-                            ClassType.isBuiltIn(returnType, 'bool') &&
-                            returnType.priv.literalValue === false
-                        ) {
-                            return false;
-                        }
-                    }
-                }
-
-                return true;
+                return Truthiness.canBeTruthy(getInstanceTruthiness(type));
             }
         }
+    }
+
+    // Exact literals, LiteralString values, instances of final classes and of enum
+    // classes with members, and instances narrowed by type(x) is C can't belong to
+    // a subclass.
+    function isExactClassInstance(type: ClassType): boolean {
+        return (
+            ClassType.isBuiltIn(type, 'LiteralString') ||
+            !!type.priv.isExactClass ||
+            ClassType.isFinal(type) ||
+            isEnumClassWithMembers(evaluatorInterface, type, getInfoReader(evaluatorInterface))
+        );
+    }
+
+    function getInstanceTruthiness(type: ClassType): Truthiness {
+        const boolMethod = lookUpObjectMember(type, '__bool__');
+        if (boolMethod) {
+            const boolMethodType = getTypeOfMember(boolMethod);
+            const returnType = isFunction(boolMethodType) ? boolMethodType.shared.declaredReturnType : undefined;
+
+            if (
+                returnType &&
+                isClassInstance(returnType) &&
+                ClassType.isBuiltIn(returnType, 'bool') &&
+                returnType.priv.literalValue !== undefined
+            ) {
+                return returnType.priv.literalValue ? Truthiness.AlwaysTrue : Truthiness.AlwaysFalse;
+            }
+
+            return Truthiness.Ambiguous;
+        }
+
+        // Unless its runtime class is known exactly, an instance may belong to a
+        // subclass that defines __bool__, which bool() calls instead of __len__.
+        if (!isExactClassInstance(type)) {
+            return Truthiness.Ambiguous;
+        }
+
+        const lenMethod = lookUpObjectMember(type, '__len__');
+
+        // tuple.__len__ returns the number of elements, which the tuple's type
+        // arguments bound from below.
+        const tupleType = getSpecializedTupleType(type);
+        if (
+            lenMethod &&
+            isClass(lenMethod.classType) &&
+            isTupleClass(lenMethod.classType) &&
+            tupleType?.priv.tupleTypeArgs
+        ) {
+            const tupleTypeArgs = tupleType.priv.tupleTypeArgs;
+            if (
+                tupleTypeArgs.some(
+                    (arg) =>
+                        !arg.isUnbounded &&
+                        !arg.isOptional &&
+                        !isUnpackedTypeVarTuple(arg.type) &&
+                        !isUnpackedTypeVar(arg.type)
+                )
+            ) {
+                return Truthiness.AlwaysTrue;
+            }
+
+            return tupleTypeArgs.length === 0 ? Truthiness.AlwaysFalse : Truthiness.Ambiguous;
+        }
+
+        if (lenMethod) {
+            const lenMethodType = getTypeOfMember(lenMethod);
+            const returnType = isFunction(lenMethodType) ? lenMethodType.shared.declaredReturnType : undefined;
+
+            if (
+                returnType &&
+                isClassInstance(returnType) &&
+                ClassType.isBuiltIn(returnType, 'int') &&
+                returnType.priv.literalValue !== undefined
+            ) {
+                return returnType.priv.literalValue && returnType.priv.literalValue !== BigInt(0)
+                    ? Truthiness.AlwaysTrue
+                    : Truthiness.AlwaysFalse;
+            }
+
+            return Truthiness.Ambiguous;
+        }
+
+        return Truthiness.AlwaysTrue;
+    }
+
+    function getTruthiness(type: Type): Truthiness {
+        if (isNever(type)) {
+            return Truthiness.Uninhabited;
+        }
+
+        if (isUnion(type)) {
+            let truthiness = Truthiness.Uninhabited;
+            doForEachSubtype(type, (subtype) => {
+                truthiness = Truthiness.union(truthiness, getTruthiness(subtype));
+            });
+            return truthiness;
+        }
+
+        if (isClassInstance(type) && type.priv.truthiness !== undefined) {
+            return type.priv.truthiness;
+        }
+
+        const truthyResult = canBeTruthy(type);
+        const falsyResult = canBeFalsy(type);
+
+        if (truthyResult && falsyResult) {
+            return Truthiness.Ambiguous;
+        }
+
+        if (truthyResult) {
+            return Truthiness.AlwaysTrue;
+        }
+
+        if (falsyResult) {
+            return Truthiness.AlwaysFalse;
+        }
+
+        return Truthiness.Uninhabited;
+    }
+
+    function applyTruthinessToType(destType: Type, srcType: Type): Type {
+        if (!isClassInstance(srcType) || srcType.priv.truthiness === undefined) {
+            return destType;
+        }
+
+        const srcTruthiness = srcType.priv.truthiness;
+
+        return mapSubtypes(destType, (subtype) => {
+            if (!isClassInstance(subtype)) {
+                return subtype;
+            }
+
+            const truthiness = getTruthiness(subtype);
+            const intersection = Truthiness.intersection(truthiness, srcTruthiness);
+
+            if (intersection === Truthiness.Uninhabited) {
+                return undefined;
+            }
+
+            return intersection === truthiness ? subtype : ClassType.cloneWithTruthiness(subtype, intersection);
+        });
+    }
+
+    function isReachabilityDecidedByTruthiness(type: Type): boolean {
+        return !findSubtype(
+            type,
+            (subtype) =>
+                !isClassInstance(subtype) ||
+                subtype.priv.truthiness === undefined ||
+                !lookUpObjectMember(subtype, '__bool__')
+        );
     }
 
     function removeTruthinessFromType(type: Type): Type {
@@ -305,12 +402,41 @@ export function createEvaluatorNarrowing(context: Context) {
                     return ClassType.cloneWithLiteral(concreteSubtype, /* value */ 0);
                 } else if (ClassType.isBuiltIn(concreteSubtype, ['str', 'bytes'])) {
                     return ClassType.cloneWithLiteral(concreteSubtype, /* value */ '');
+                } else if (ClassType.isBuiltIn(concreteSubtype, 'LiteralString')) {
+                    const strClass = evaluatorInterface.getStrClassType();
+                    if (strClass) {
+                        return TypeBase.cloneForCondition(
+                            ClassType.cloneWithLiteral(ClassType.cloneAsInstance(strClass), /* value */ ''),
+                            getTypeCondition(concreteSubtype)
+                        );
+                    }
+                }
+
+                // A tuple whose runtime class is exactly tuple is falsy only when empty.
+                // tuple[()] isn't assignable to a tuple with an unpacked TypeVarTuple,
+                // so those are left as they are, as tuple length narrowing does.
+                if (
+                    isTupleClass(concreteSubtype) &&
+                    concreteSubtype.priv.tupleTypeArgs &&
+                    concreteSubtype.priv.tupleTypeArgs.length > 0 &&
+                    !concreteSubtype.priv.tupleTypeArgs.some(
+                        (arg) => isUnpackedTypeVarTuple(arg.type) || isUnpackedTypeVar(arg.type)
+                    ) &&
+                    isExactClassInstance(concreteSubtype) &&
+                    canBeFalsy(concreteSubtype)
+                ) {
+                    return ClassType.cloneWithTruthiness(
+                        specializeTupleClass(concreteSubtype, []),
+                        /* truthiness */ undefined
+                    );
                 }
             }
 
             // If it's possible for the type to be falsy, include it.
             if (canBeFalsy(subtype)) {
-                return subtype;
+                return isClassInstance(subtype) && canBeTruthy(subtype)
+                    ? ClassType.cloneWithTruthiness(subtype, Truthiness.AlwaysFalse)
+                    : subtype;
             }
 
             return undefined;
@@ -359,13 +485,17 @@ export function createEvaluatorNarrowing(context: Context) {
                 // However, we're going to pragmatically assume that any classes
                 // other than `object` will not be overridden in this manner.
                 if (ClassType.isBuiltIn(concreteSubtype, 'object')) {
-                    return subtype;
+                    return isClassInstance(subtype)
+                        ? ClassType.cloneWithTruthiness(subtype, Truthiness.AlwaysTrue)
+                        : subtype;
                 }
             }
 
             // If it's possible for the type to be truthy, include it.
             if (canBeTruthy(subtype)) {
-                return subtype;
+                return isClassInstance(subtype) && canBeFalsy(subtype)
+                    ? ClassType.cloneWithTruthiness(subtype, Truthiness.AlwaysTrue)
+                    : subtype;
             }
 
             return undefined;
@@ -475,6 +605,10 @@ export function createEvaluatorNarrowing(context: Context) {
     return {
         canBeFalsy,
         canBeTruthy,
+        getTruthiness,
+        isExactClassInstance,
+        applyTruthinessToType,
+        isReachabilityDecidedByTruthiness,
         removeTruthinessFromType,
         removeFalsinessFromType,
         narrowTypeBasedOnAssignment,
