@@ -44,6 +44,7 @@ import {
     pythonVersion3_8,
     pythonVersion3_12,
     pythonVersion3_13,
+    pythonVersion3_14,
 } from '../common/pythonVersion';
 import { Uri } from '../common/uri/uri';
 import { ParseNodeType } from '../parser/parseNodes';
@@ -793,6 +794,25 @@ test('NamedTuple11', () => {
     const analysisResults = TestUtils.typeAnalyzeSampleFiles(['namedTuple11.py']);
 
     TestUtils.validateResults(analysisResults, 3);
+});
+
+test('NamedTuple13', () => {
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['namedTuple13.py']);
+
+    TestUtils.validateResults(analysisResults, 10);
+});
+
+test('NamedTuple14', () => {
+    for (const pythonVersion of [pythonVersion3_13, pythonVersion3_14]) {
+        const configOptions = new ConfigOptions(Uri.empty());
+        configOptions.defaultPythonVersion = pythonVersion;
+        const analysisResults = TestUtils.typeAnalyzeSampleFiles(['namedTuple14.py'], configOptions);
+
+        TestUtils.validateResults(analysisResults, 1);
+        const error = analysisResults[0].errors[0];
+        assert.strictEqual(error.getRule(), DiagnosticRule.reportAttributeAccessIssue);
+        assert.strictEqual(error.range.start.line + 1, 16);
+    }
 });
 
 test('NamedTupleReplace1', () => {
