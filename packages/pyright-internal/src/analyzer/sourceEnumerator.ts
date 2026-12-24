@@ -206,13 +206,14 @@ export class SourceEnumerator {
         // broaden traversal to an entire filesystem, an ancestor of an include
         // root, or an ancestor of a directory already entered during this include
         // traversal, unless that target is covered by an explicit include.
-        const broadensTraversal = this._isTraversalBroadeningTarget(realDirPath);
-        this._seenDirs.set(realDirPath.key, realDirPath);
-        if (
+        // Check the cheap include-root condition first; the broadening check scans
+        // every seen directory and must run before this directory is recorded.
+        const blocked =
             this._includeRoots.length > 0 &&
             !this._includeRoots.some((root) => realDirPath.startsWith(root)) &&
-            broadensTraversal
-        ) {
+            this._isTraversalBroadeningTarget(realDirPath);
+        this._seenDirs.set(realDirPath.key, realDirPath);
+        if (blocked) {
             return;
         }
 
