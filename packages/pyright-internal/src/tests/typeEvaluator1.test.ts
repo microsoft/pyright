@@ -61,6 +61,14 @@ test('Unreachable1', () => {
     TestUtils.validateResults(analysisResults3, 0, 5, 2, 1, 6);
 });
 
+test('UnreachableLiteralInUnreachableCode', () => {
+    const configOptions = new ConfigOptions(Uri.empty());
+    configOptions.defaultPythonPlatform = 'Windows';
+
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['unreachableLiteral1.py'], configOptions);
+    TestUtils.validateResults(analysisResults, 0, 0);
+});
+
 test('Builtins1', () => {
     const analysisResults = TestUtils.typeAnalyzeSampleFiles(['builtins1.py']);
 

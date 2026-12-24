@@ -7,6 +7,7 @@
  */
 
 import { appendArray } from '../../common/collectionUtils';
+import { DiagnosticLevel } from '../../common/configOptions';
 import { assert } from '../../common/debug';
 import { Diagnostic, DiagnosticAddendum } from '../../common/diagnostic';
 import { DiagnosticRule } from '../../common/diagnosticRules';
@@ -147,6 +148,12 @@ export function getIndexAccessMagicMethodName(usage: EvaluatorUsage): string {
 
 interface Context {
     readonly addDiagnostic: TypeEvaluator['addDiagnostic'];
+    readonly addDiagnosticWithSuppressionCheck: (
+        diagLevel: DiagnosticLevel,
+        message: string,
+        node: ParseNode,
+        range?: TextRange
+    ) => Diagnostic | undefined;
     readonly addInformation: (message: string, node: ParseNode, range?: TextRange) => Diagnostic | undefined;
     readonly cloneBuiltinObjectWithLiteral: (node: ParseNode, builtInName: string, value: LiteralValue) => Type;
     readonly collectLiteralEnumClasses: (
@@ -257,6 +264,7 @@ interface Context {
 export function createExpressionEvaluation(context: Context) {
     const {
         addDiagnostic,
+        addDiagnosticWithSuppressionCheck,
         addInformation,
         cloneBuiltinObjectWithLiteral,
         collectLiteralEnumClasses,
@@ -411,9 +419,8 @@ export function createExpressionEvaluation(context: Context) {
                 return undefined;
             }
 
-            const fileInfo = nodeInfo.getFileInfo(node);
             parseResults.diagnostics.forEach((diag) => {
-                fileInfo.diagnosticSink.addDiagnosticWithTextRange('error', diag.message, node);
+                addDiagnosticWithSuppressionCheck('error', diag.message, node);
             });
 
             parseResults.parseTree.parent = node;
