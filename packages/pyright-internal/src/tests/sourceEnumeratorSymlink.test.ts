@@ -348,3 +348,25 @@ test('ancestor covered by another explicit include root remains included', () =>
     expect(matches).toEqual(new Set([makeUri('/parent/workspace/link/app.py').key, makeUri('/parent/app.py').key]));
     expect(mock.readCount).toBe(4);
 });
+
+test('directories inside an include root skip the seen-directory broadening scan', () => {
+    // The broadening check scans every seen directory, so running it for every
+    // in-root directory makes enumeration quadratic in the directory count.
+    const mock = new MockFs();
+    const pkgs = Array.from({ length: 50 }, (_, i) => `pkg${i}`);
+    mock.addDir('/workspace', pkgs);
+    for (const pkg of pkgs) {
+        mock.addDir(`/workspace/${pkg}`, ['m.py']);
+        mock.addFile(`/workspace/${pkg}/m.py`);
+    }
+
+    const spy = jest.spyOn(SourceEnumerator.prototype as any, '_isTraversalBroadeningTarget');
+    try {
+        const matches = enumerate(['/workspace'], mock);
+
+        expect(matches.size).toBe(pkgs.length);
+        expect(spy).not.toHaveBeenCalled();
+    } finally {
+        spy.mockRestore();
+    }
+});
