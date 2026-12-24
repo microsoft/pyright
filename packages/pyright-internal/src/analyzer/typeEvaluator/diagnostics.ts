@@ -248,6 +248,7 @@ export function createDiagnostics(context: Context) {
         addDeprecated,
         canSkipDiagnosticForNode,
         addDiagnostic,
+        addDiagnosticWithSuppressionCheck,
         addDiagnosticForTextRange,
         suppressDiagnostics,
         printSrcDestTypes,
