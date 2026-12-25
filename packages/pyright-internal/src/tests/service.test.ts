@@ -660,6 +660,36 @@ test('new folder is ignored when it is not a symlink', () => {
     );
 });
 
+test('moving a package into the project resolves a missing import on a single folder add event', () => {
+    const code = `
+// @filename: main.py
+//// from shared.util import x
+//// y: str = x
+    `;
+    const state = parseAndGetTestState(code, '/projectRoot').state;
+    const fs = state.testFS;
+    fs.mkdirpSync('/staging/shared');
+    fs.writeFileSync(UriEx.file('/staging/shared/__init__.py'), '');
+    fs.writeFileSync(UriEx.file('/staging/shared/util.py'), 'x = 1');
+
+    const options = new CommandLineOptions(state.workspace.rootUri, false);
+    options.languageServerSettings.watchForSourceChanges = true;
+    state.workspace.service.setOptions(options);
+
+    function getDiagnostics() {
+        state.analyze();
+        const main = state.program.getSourceFile(state.activeFile.fileUri)!;
+        return main.getDiagnostics(state.configOptions)?.map((d) => [d.range.start.line, d.getRule()]);
+    }
+
+    assert.deepStrictEqual(getDiagnostics(), [[0, 'reportMissingImports']]);
+
+    fs.renameSync('/staging/shared', '/projectRoot/shared');
+    fs.fireFileWatcherEvent('/projectRoot/shared', 'add');
+
+    assert.deepStrictEqual(getDiagnostics(), [[1, 'reportAssignmentType']]);
+});
+
 test('new folder under a symlinked parent is ignored', () => {
     const state = parseAndGetTestState('', '/projectRoot').state;
     state.testFS.mkdirpSync('/projectRoot/realParent/newFolder');
