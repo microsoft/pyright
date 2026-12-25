@@ -642,6 +642,12 @@ function isVisibleOutside(evaluator: TypeEvaluator, currentUri: Uri, node: NameN
             return true;
         }
 
+        // Implicit-import declarations represent modules discovered from the file system and
+        // do not have a parse-tree node. They are visible outside the current module.
+        if (!decl.node) {
+            return true;
+        }
+
         const evalScope = ParseTreeUtils.getEvaluationScopeNode(decl.node, nodeInfo).node;
 
         // If the declaration is at the module level or a class level, it can be seen
