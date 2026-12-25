@@ -1581,6 +1581,15 @@ export class AnalyzerService {
             this._sourceFileWatcherSymlinkDirectories.set(path, true);
         }
 
+        // Moving a populated package into the project can emit only a folder add event.
+        if (
+            event === 'add' &&
+            path.startsWith(this._configOptions.projectRoot) &&
+            (this.fs.existsSync(path.initPyUri) || this.fs.existsSync(path.initPyiUri))
+        ) {
+            return true;
+        }
+
         const hasInit =
             parentPath.startsWith(this._configOptions.projectRoot) &&
             (this.fs.existsSync(parentPath.initPyUri) || this.fs.existsSync(parentPath.initPyiUri));
