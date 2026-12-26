@@ -11,16 +11,16 @@ import { InvalidatedReason } from '../analyzer/backgroundAnalysisProgram';
 import { getNextServiceId } from '../analyzer/service';
 import { SourceEnumerator } from '../analyzer/sourceEnumerator';
 import { IPythonMode } from '../analyzer/sourceFile';
-import { NullConsole } from '../common/console';
 import { CommandLineOptions } from '../common/commandLineOptions';
+import { NullConsole } from '../common/console';
 import { StatusMutationListener } from '../common/extensibility';
 import { combinePaths, getDirectoryPath, normalizeSlashes } from '../common/pathUtils';
 import { ServiceKeys } from '../common/serviceKeys';
 import { Uri } from '../common/uri/uri';
 import { getFileSpec, UriEx } from '../common/uri/uriUtils';
-import { TestFileSystem } from './harness/vfs/filesystem';
 import { parseTestData } from './harness/fourslash/fourSlashParser';
 import { parseAndGetTestState as parseTestState, TestState } from './harness/fourslash/testState';
+import { TestFileSystem } from './harness/vfs/filesystem';
 
 const testStates: TestState[] = [];
 
@@ -1062,6 +1062,75 @@ test('file changes cause semantic update', () => {
     assert.strictEqual(openFile.semanticVersion, oldSemanticVersion + 1);
 });
 
+test('imported file outside include causes semantic update', () => {
+    const code = `
+// @filename: pyrightconfig.json
+//// { "include": ["src"] }
+
+// @filename: src/open.py
+//// import closed
+//// /*open*/
+
+// @filename: closed.py
+//// /*closed*/
+    `;
+
+    const state = parseAndGetTestState(code, '/projectRoot').state;
+    const openUri = state.getMarkerByName('open').fileUri;
+    const closedUri = state.getMarkerByName('closed').fileUri;
+
+    const openContents = state.testFS.readFileSync(openUri, 'utf-8');
+    const cmdOptions = new CommandLineOptions(state.workspace.rootUri, false);
+    cmdOptions.configSettings.includeFileSpecsOverride = ['src'];
+    cmdOptions.languageServerSettings.watchForSourceChanges = true;
+    state.workspace.service.setOptions(cmdOptions);
+
+    const p = state.workspace.service.test_program;
+
+    p.setFileOpened(openUri, 0, openContents, {
+        ipythonMode: IPythonMode.None,
+        chainedFileUri: undefined,
+    });
+
+    p.getParseResults(openUri);
+
+    const openFile = p.getSourceFileInfo(openUri);
+    assert(openFile);
+
+    const oldSemanticVersion = openFile.semanticVersion;
+
+    state.testFS.writeFileSync(closedUri, 'print("changed")');
+    state.testFS.fireFileWatcherEvent(closedUri.toString(), 'change');
+
+    assert.strictEqual(openFile.semanticVersion, oldSemanticVersion + 1);
+});
+test('new imported file outside include causes invalidation', () => {
+    const code = `
+// @filename: src/open.py
+//// import helper
+//// /*open*/
+    `;
+
+    const state = parseAndGetTestState(code, '/projectRoot').state;
+    const cmdOptions = new CommandLineOptions(state.workspace.rootUri, false);
+
+    cmdOptions.configSettings.includeFileSpecsOverride = ['src'];
+    cmdOptions.languageServerSettings.watchForSourceChanges = true;
+    state.workspace.service.setOptions(cmdOptions);
+
+    let invalidatedReason: InvalidatedReason | undefined;
+
+    state.workspace.service.test_setOnInvalidatedCallback((reason) => {
+        invalidatedReason = reason;
+    });
+
+    const helperUri = state.workspace.rootUri.combinePaths('helper.py');
+
+    state.testFS.writeFileSync(helperUri, 'value = 1');
+    state.testFS.fireFileWatcherEvent(helperUri.toString(), 'add');
+
+    assert.strictEqual(invalidatedReason, InvalidatedReason.SourceWatcherChanged);
+});
 function parseAndGetTestState(...args: Parameters<typeof parseTestState>) {
     const result = parseTestState(...args);
     testStates.push(result.state);

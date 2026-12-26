@@ -1409,9 +1409,12 @@ export class AnalyzerService {
         }
 
         if (this._configOptions.include.length > 0) {
-            const fileList = this._configOptions.include.map((spec) => {
-                return spec.wildcardRoot;
-            });
+          const fileList = deduplicateFolders([
+    [this._configOptions.projectRoot],
+    this._configOptions.include.map((spec) => spec.wildcardRoot),
+]);
+
+            fileList.push(this._configOptions.projectRoot);
 
             try {
                 if (this._verboseOutput) {
@@ -1550,7 +1553,17 @@ export class AnalyzerService {
             // Check whether the file change can affect semantics. If the file changed is not a user file or already a part of
             // the program (since we lazily load library files or extra path files when they are used), then the change can't
             // affect semantics. so just bail out.
-            if (!isPyTypedMarkerFile && !this.isTracked(path) && !this._program.getSourceFileInfo(path)) {
+            const isNewProjectFile =
+                event === 'add' &&
+                path.startsWith(this._configOptions.projectRoot) &&
+                !FileSpec.isInPath(path, this._configOptions.exclude);
+
+            if (
+                !isPyTypedMarkerFile &&
+                !this.isTracked(path) &&
+                !this._program.getSourceFileInfo(path) &&
+                !isNewProjectFile
+            ) {
                 return false;
             }
 
