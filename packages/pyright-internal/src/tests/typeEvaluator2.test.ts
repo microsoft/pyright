@@ -1043,6 +1043,20 @@ test('SolverHigherOrder15', () => {
     TestUtils.validateResults(analysisResults, 0);
 });
 
+test('SolverHigherOrder16', () => {
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['solverHigherOrder16.py']);
+
+    TestUtils.validateResults(analysisResults, 3);
+    assert.deepStrictEqual(
+        analysisResults[0].errors.map((diagnostic) => [diagnostic.range.start.line + 1, diagnostic.getRule()]),
+        [
+            [12, DiagnosticRule.reportAssignmentType],
+            [30, DiagnosticRule.reportAssignmentType],
+            [38, DiagnosticRule.reportAssignmentType],
+        ]
+    );
+});
+
 test('SolverLiteral1', () => {
     const analysisResults = TestUtils.typeAnalyzeSampleFiles(['solverLiteral1.py']);
 
