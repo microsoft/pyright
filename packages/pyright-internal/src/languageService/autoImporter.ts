@@ -138,8 +138,10 @@ export function buildModuleSymbolsMap(program: ProgramView, files: readonly Sour
         const fileName = stripFileExtension(uri.fileName);
 
         // Don't offer imports from files that are named with private
-        // naming semantics like "_ast.py" unless they're in the current userfile list.
-        if (SymbolNameUtils.isPrivateOrProtectedName(fileName) && !isUserCode(file)) {
+        // naming semantics like "_ast.py" unless they're in the current userfile list,
+        // or from "__future__", whose `from __future__ import` statements are special
+        // compiler directives that only accept future feature names at the top of a file.
+        if ((SymbolNameUtils.isPrivateOrProtectedName(fileName) || fileName === '__future__') && !isUserCode(file)) {
             return;
         }
 
@@ -361,7 +363,7 @@ export class AutoImporter {
         throwIfCancellationRequested(token);
 
         const [importSource, importGroup, moduleNameAndType] = this._getImportPartsForSymbols(moduleUri);
-        if (!importSource) {
+        if (!importSource || importSource === '__future__') {
             return;
         }
 
