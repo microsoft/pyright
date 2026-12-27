@@ -1254,27 +1254,26 @@ function narrowTypeForInstance(
 
                 let runtimeVarType = concreteVarType;
 
-                // Type variables are erased for runtime types, so switch from
-                // bound to free type variables. We'll retain the bound type
-                // variables for TypeIs checks.
+                // Type variables and TypedDicts are erased at runtime, so for
+                // isinstance/issubclass checks switch from bound to free type
+                // variables and convert TypedDicts to dict[str, Unknown]. Retain
+                // both for TypeIs checks, which narrow on static types.
                 if (!isTypeIsCheck) {
                     runtimeVarType = makeTypeVarsFree(
                         runtimeVarType,
                         ParseTreeUtils.getTypeVarScopesForNode(errorNode, nodeInfo)
                     );
-                }
 
-                // If the value is a TypedDict, convert it into its runtime form,
-                // which is a dict[str, Any].
-                if (isInstantiableClass(runtimeVarType) && ClassType.isTypedDictClass(runtimeVarType)) {
-                    const dictClass = evaluator.getDictClassType();
-                    const strType = evaluator.getStrClassType();
+                    if (isInstantiableClass(runtimeVarType) && ClassType.isTypedDictClass(runtimeVarType)) {
+                        const dictClass = evaluator.getDictClassType();
+                        const strType = evaluator.getStrClassType();
 
-                    if (dictClass && strType) {
-                        runtimeVarType = ClassType.specialize(dictClass, [
-                            ClassType.cloneAsInstance(strType),
-                            UnknownType.create(),
-                        ]);
+                        if (dictClass && strType) {
+                            runtimeVarType = ClassType.specialize(dictClass, [
+                                ClassType.cloneAsInstance(strType),
+                                UnknownType.create(),
+                            ]);
+                        }
                     }
                 }
 
