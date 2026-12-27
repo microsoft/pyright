@@ -52,3 +52,25 @@ b.val4 = 3
 @dataclass(frozen=True)
 class DC6(DC2):
     val2: int = 6
+
+
+class PlainFromFrozen(DC2):
+    pass
+
+
+# This should generate an error because a non-frozen dataclass
+# cannot inherit indirectly from a frozen dataclass.
+@dataclass(frozen=False)
+class DC7(PlainFromFrozen):
+    val4: int = 7
+
+
+class PlainFromUnfrozen(DC1):
+    pass
+
+
+# This should generate an error because a frozen dataclass
+# cannot inherit indirectly from a non-frozen dataclass.
+@dataclass(frozen=True)
+class DC8(PlainFromUnfrozen):
+    val4: int = 8

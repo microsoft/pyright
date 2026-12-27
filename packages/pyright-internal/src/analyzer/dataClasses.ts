@@ -1609,7 +1609,7 @@ function applyDataClassBehaviorOverrideValue(
                 behaviors.frozen = argValue;
             }
 
-            classType.shared.baseClasses.forEach((baseClass) => {
+            classType.shared.mro.slice(1).forEach((baseClass) => {
                 if (isInstantiableClass(baseClass) && ClassType.isDataClass(baseClass)) {
                     if (ClassType.isDataClassFrozen(baseClass)) {
                         hasFrozenBaseClass = true;
