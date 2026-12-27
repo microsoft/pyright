@@ -47,7 +47,9 @@ import { assert } from '../common/debug';
 import { ProgramView, ReferenceUseCase, SymbolUsageProvider } from '../common/extensibility';
 import { ServiceKeys } from '../common/serviceKeys';
 import { TextRange } from '../common/textRange';
+import { isIdentifierChar } from '../parser/characters';
 import { ImportAsNode, NameNode, ParseNode, ParseNodeType, StringListNode, StringNode } from '../parser/parseNodes';
+import { StringTokenFlags } from '../parser/tokenizerTypes';
 
 export type CollectionResult = {
     node: NameNode | StringNode;
@@ -406,6 +408,7 @@ export class DocumentSymbolCollector extends ParseTreeWalker {
             }
         }
 
+        this._ensureStringAnnotationEvaluated(node);
         return super.visitStringList(node);
     }
 
@@ -577,6 +580,88 @@ export class DocumentSymbolCollector extends ParseTreeWalker {
             this._dunderAllNameNodes.add(stringNode);
         });
     }
+
+    private _ensureStringAnnotationEvaluated(node: StringListNode): void {
+        if (this.getStringAnnotation(node)) {
+            return;
+        }
+
+        if (node.d.strings.length !== 1) {
+            return;
+        }
+
+        const firstString = node.d.strings[0];
+        if (firstString.nodeType !== ParseNodeType.String) {
+            return;
+        }
+
+        const disallowedStringFlags =
+            StringTokenFlags.Bytes | StringTokenFlags.Raw | StringTokenFlags.Format | StringTokenFlags.Template;
+        if ((firstString.d.token.flags & disallowedStringFlags) !== 0) {
+            return;
+        }
+
+        // Skip docstrings and other standalone string-literal statements.
+        if (node.parent?.nodeType === ParseNodeType.StatementList) {
+            return;
+        }
+
+        if (!this._containsSymbolName(firstString.d.value)) {
+            return;
+        }
+
+        // Skip already-evaluated string literals in checked files and avoid
+        // speculative re-entry on checked experimentalOverloadResults statements.
+        if (this._evaluator.getCachedType(node)) {
+            return;
+        }
+
+        // Evaluate speculatively so unchecked files do not persist type cache
+        // entries or emit diagnostics during symbol collection.
+        this._evaluator.useSpeculativeMode(getModuleNode(node) ?? this._startingNode, () => {
+            this._evaluator.getType(node);
+        });
+    }
+
+    private _containsSymbolName(value: string): boolean {
+        for (const name of this._symbolNames) {
+            if (!name) {
+                continue;
+            }
+
+            let index = value.indexOf(name);
+            while (index >= 0) {
+                const beforeOk = index === 0 || !_isIdentifierCharAt(value, index - 1, /* isBefore */ true);
+                const endIndex = index + name.length;
+                const afterOk =
+                    endIndex === value.length || !_isIdentifierCharAt(value, endIndex, /* isBefore */ false);
+                if (beforeOk && afterOk) {
+                    return true;
+                }
+
+                index = value.indexOf(name, index + 1);
+            }
+        }
+
+        return false;
+    }
+}
+
+function _isIdentifierCharAt(value: string, index: number, isBefore: boolean): boolean {
+    const code = value.charCodeAt(index);
+    if (isBefore && code >= 0xdc00 && code <= 0xdfff && index > 0) {
+        const high = value.charCodeAt(index - 1);
+        if (high >= 0xd800 && high <= 0xdbff) {
+            return isIdentifierChar(high, code);
+        }
+    } else if (!isBefore && code >= 0xd800 && code <= 0xdbff && index + 1 < value.length) {
+        const low = value.charCodeAt(index + 1);
+        if (low >= 0xdc00 && low <= 0xdfff) {
+            return isIdentifierChar(code, low);
+        }
+    }
+
+    return isIdentifierChar(code);
 }
 
 export function getDeclarationsForNameNode(

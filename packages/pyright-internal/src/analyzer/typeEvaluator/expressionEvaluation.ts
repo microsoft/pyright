@@ -148,6 +148,7 @@ export function getIndexAccessMagicMethodName(usage: EvaluatorUsage): string {
 interface Context {
     readonly addDiagnostic: TypeEvaluator['addDiagnostic'];
     readonly addInformation: (message: string, node: ParseNode, range?: TextRange) => Diagnostic | undefined;
+    readonly canSkipDiagnosticForNode: (node: ParseNode) => boolean;
     readonly cloneBuiltinObjectWithLiteral: (node: ParseNode, builtInName: string, value: LiteralValue) => Type;
     readonly collectLiteralEnumClasses: (
         type: Type,
@@ -258,6 +259,7 @@ export function createExpressionEvaluation(context: Context) {
     const {
         addDiagnostic,
         addInformation,
+        canSkipDiagnosticForNode,
         cloneBuiltinObjectWithLiteral,
         collectLiteralEnumClasses,
         convertNodeToArg,
@@ -411,16 +413,22 @@ export function createExpressionEvaluation(context: Context) {
                 return undefined;
             }
 
-            const fileInfo = nodeInfo.getFileInfo(node);
-            parseResults.diagnostics.forEach((diag) => {
-                fileInfo.diagnosticSink.addDiagnosticWithTextRange('error', diag.message, node);
-            });
+            const diagnosticsSuppressed = canSkipDiagnosticForNode(node);
+            if (!diagnosticsSuppressed) {
+                const fileInfo = nodeInfo.getFileInfo(node);
+                parseResults.diagnostics.forEach((diag) => {
+                    fileInfo.diagnosticSink.addDiagnosticWithTextRange('error', diag.message, node);
+                });
+            }
 
             parseResults.parseTree.parent = node;
 
             // Optionally add the new subtree to the parse tree so it can
             // participate in language server operations like find and replace.
-            if (reportErrors) {
+            // Avoid caching a parse tree with syntax diagnostics while diagnostics
+            // are suppressed so those diagnostics are still reported when the node
+            // is later checked normally.
+            if (reportErrors && (!diagnosticsSuppressed || parseResults.diagnostics.length === 0)) {
                 nodeInfo.setStringAnnotation(node, parseResults.parseTree, parseResults.stringAnnotations);
             }
 

@@ -19795,6 +19795,7 @@ export function createTypeEvaluator(
     const expressionEvaluation = createExpressionEvaluation({
         addDiagnostic,
         addInformation,
+        canSkipDiagnosticForNode,
         cloneBuiltinObjectWithLiteral,
         collectLiteralEnumClasses,
         convertNodeToArg,
