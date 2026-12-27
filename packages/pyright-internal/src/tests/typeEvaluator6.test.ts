@@ -378,6 +378,28 @@ test('TypeIs11', () => {
     );
 });
 
+test('TypeIs12', () => {
+    const configOptions = new ConfigOptions(Uri.empty());
+    configOptions.defaultPythonVersion = pythonVersion3_13;
+    configOptions.diagnosticRuleSet.reportUnreachable = 'warning';
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['typeIs12.py'], configOptions);
+    TestUtils.validateResults(analysisResults, 2, 2, undefined, 1, 2);
+    assert.deepStrictEqual(
+        analysisResults[0].errors.map((diagnostic) => [diagnostic.range.start.line + 1, diagnostic.getRule()]),
+        [
+            [25, DiagnosticRule.reportGeneralTypeIssues],
+            [123, DiagnosticRule.reportGeneralTypeIssues],
+        ]
+    );
+    assert.deepStrictEqual(
+        analysisResults[0].warnings.map((diagnostic) => [diagnostic.range.start.line + 1, diagnostic.getRule()]),
+        [
+            [34, DiagnosticRule.reportUnreachable],
+            [64, DiagnosticRule.reportUnreachable],
+        ]
+    );
+});
+
 test('Never1', () => {
     const analysisResults = TestUtils.typeAnalyzeSampleFiles(['never1.py']);
 
