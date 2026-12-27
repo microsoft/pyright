@@ -1985,18 +1985,77 @@ export function createTypeCompatibility(context: Context) {
                     effectiveFlags |= AssignTypeFlags.RetainLiteralsForTypeVar;
                 }
 
+                // An exact match to a concrete parameter union arm can leave a source
+                // function's TypeVar unsolved. If it also appears in the return union,
+                // the target return type supplies an upper bound for that TypeVar.
+                const sourceScopeId = srcType.shared.typeVarScopeId;
+                const unsolvedReturnTypeVars =
+                    canAssign &&
+                    sourceScopeId &&
+                    !srcParamSpec &&
+                    !destParamSpec &&
+                    !requiresSpecialization(destReturnType) &&
+                    isUnion(srcReturnType) &&
+                    (flags &
+                        (AssignTypeFlags.Invariant |
+                            AssignTypeFlags.OverloadOverlap |
+                            AssignTypeFlags.PartialOverloadOverlap |
+                            AssignTypeFlags.Contravariant)) ===
+                        0
+                        ? srcReturnType.priv.subtypes.filter(
+                              (subtype) =>
+                                  isTypeVar(subtype) &&
+                                  subtype.priv.scopeId === sourceScopeId &&
+                                  !TypeVarType.isBound(subtype) &&
+                                  !isParamSpec(subtype) &&
+                                  !isTypeVarTuple(subtype) &&
+                                  TypeBase.isInstance(subtype) &&
+                                  constraints.getConstraintSets().every((set) => !set.getTypeVar(subtype))
+                          )
+                        : [];
+                const returnConstraints = unsolvedReturnTypeVars.length > 0 ? constraints.clone() : undefined;
+                const assignmentDiag =
+                    returnConstraints && returnDiag ? new DiagnosticAddendum() : returnDiag?.createAddendum();
+
                 if (
                     assignType(
                         destReturnType,
                         srcReturnType,
-                        returnDiag?.createAddendum(),
+                        assignmentDiag,
                         constraints,
                         effectiveFlags,
                         recursionCount
                     )
                 ) {
                     isReturnTypeCompatible = true;
+                } else if (
+                    returnConstraints &&
+                    unsolvedReturnTypeVars.every((typeVar) =>
+                        assignType(
+                            typeVar,
+                            destReturnType,
+                            /* diag */ undefined,
+                            returnConstraints,
+                            effectiveFlags | AssignTypeFlags.Contravariant,
+                            recursionCount
+                        )
+                    ) &&
+                    // Recheck the complete specialized signature, including the parameters.
+                    assignType(
+                        destType,
+                        solveAndApplyConstraints(srcType, returnConstraints),
+                        /* diag */ undefined,
+                        returnConstraints,
+                        effectiveFlags,
+                        recursionCount
+                    )
+                ) {
+                    constraints.copyFromClone(returnConstraints);
+                    isReturnTypeCompatible = true;
                 } else {
+                    if (returnConstraints && assignmentDiag) {
+                        returnDiag?.addAddendum(assignmentDiag);
+                    }
                     // Handle the special case where the return type is a TypeGuard[T]
                     // or TypeIs[T]. This should also act as a bool, since that's its
                     // type at runtime.
