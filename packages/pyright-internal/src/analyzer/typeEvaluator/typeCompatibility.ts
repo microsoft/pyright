@@ -480,6 +480,11 @@ export function createTypeCompatibility(context: Context) {
                     typeArgType = i < srcTypeArgs.length ? srcTypeArgs[i] : UnknownType.create();
                 }
 
+                // An unsolved expected type argument shouldn't override the type parameter's default.
+                if ((flags & AssignTypeFlags.SkipPopulateUnknownExpectedType) !== 0 && isUnknown(typeArgType)) {
+                    continue;
+                }
+
                 constraints.setBounds(
                     typeParam,
                     variance !== Variance.Contravariant ? typeArgType : undefined,
