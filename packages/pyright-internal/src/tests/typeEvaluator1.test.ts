@@ -24,6 +24,7 @@ import {
     pythonVersion3_9,
 } from '../common/pythonVersion';
 import { Uri } from '../common/uri/uri';
+import { EvalFlags } from '../analyzer/typeEvaluatorTypes';
 import { getChildNodes } from '../parser/parseTreeUtils';
 import { getParserStringAnnotation, ParseNode, ParseNodeType, StringListNode } from '../parser/parseNodes';
 import { getNodeAtMarker, parseAndGetTestState } from './harness/fourslash/testState';
@@ -67,6 +68,29 @@ test('UnreachableLiteralInUnreachableCode', () => {
 
     const analysisResults = TestUtils.typeAnalyzeSampleFiles(['unreachableLiteral1.py'], configOptions);
     TestUtils.validateResults(analysisResults, 0, 0);
+});
+
+test('InvalidStringAnnotationAfterSpeculativeParse', () => {
+    const code = `
+// @filename: test.py
+//// from typing_extensions import TypeForm
+//// value = TypeForm(/*marker*/"int[")
+    `;
+    const state = parseAndGetTestState(code).state;
+    const markerNode = getNodeAtMarker(state);
+    const node = markerNode.nodeType === ParseNodeType.StringList ? markerNode : markerNode.parent;
+    assert.ok(node && node.nodeType === ParseNodeType.StringList);
+
+    const evaluator = state.program.evaluator!;
+    evaluator.useSpeculativeMode(undefined, () => {
+        evaluator.getTypeOfExpression(node, EvalFlags.StrLiteralAsType);
+    });
+
+    state.analyze();
+    const sourceFile = state.program.getSourceFile(Uri.file('/test.py', state.serviceProvider));
+    assert.ok(sourceFile);
+    const diagnostics = sourceFile.getDiagnostics(state.configOptions) ?? [];
+    assert.ok(diagnostics.length > 0, 'Expected diagnostics for invalid string annotation');
 });
 
 test('Builtins1', () => {

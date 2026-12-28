@@ -419,15 +419,19 @@ export function createExpressionEvaluation(context: Context) {
                 return undefined;
             }
 
-            parseResults.diagnostics.forEach((diag) => {
-                addDiagnosticWithSuppressionCheck('error', diag.message, node);
-            });
+            const reportedDiagnostics = parseResults.diagnostics.map((diag) =>
+                addDiagnosticWithSuppressionCheck('error', diag.message, node)
+            );
 
             parseResults.parseTree.parent = node;
 
             // Optionally add the new subtree to the parse tree so it can
             // participate in language server operations like find and replace.
-            if (reportErrors) {
+            // Do not cache a failed parse while its diagnostics are suppressed,
+            // or a later normal evaluation will reuse it without the errors.
+            const cacheParse =
+                parseResults.diagnostics.length === 0 || reportedDiagnostics.every((diag) => diag !== undefined);
+            if (reportErrors && cacheParse) {
                 nodeInfo.setStringAnnotation(node, parseResults.parseTree, parseResults.stringAnnotations);
             }
 
