@@ -86,13 +86,19 @@ test('InvalidStringAnnotationAfterSpeculativeParse', () => {
         evaluator.getTypeOfExpression(node, EvalFlags.StrLiteralAsType);
     });
 
-    state.analyze();
     const sourceFile = state.program.getSourceFile(Uri.file('/test.py', state.serviceProvider));
     assert.ok(sourceFile);
+    const diagnosticsBeforeAnalyze = sourceFile.getDiagnostics(state.configOptions) ?? [];
+    assert.ok(
+        !diagnosticsBeforeAnalyze.some((diagnostic) => diagnostic.message.includes('was not closed')),
+        'Speculative evaluation should suppress the string annotation parse diagnostic'
+    );
+
+    state.analyze();
     const diagnostics = sourceFile.getDiagnostics(state.configOptions) ?? [];
     assert.ok(
         diagnostics.some((diagnostic) => diagnostic.message.includes('was not closed')),
-        'Expected the string annotation parse diagnostic to be reported'
+        'Expected the string annotation parse diagnostic to be reported after normal analysis'
     );
 });
 
