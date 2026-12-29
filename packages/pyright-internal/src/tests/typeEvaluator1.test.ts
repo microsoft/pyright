@@ -12,6 +12,7 @@ import * as assert from 'assert';
 
 import { AnalyzerNodeInfoAccessor } from '../analyzer/analyzerNodeInfo';
 import { ScopeType } from '../analyzer/scope';
+import { EvalFlags } from '../analyzer/typeEvaluatorTypes';
 import { getTypeNarrowingCallback } from '../analyzer/typeGuards';
 import { ConfigOptions } from '../common/configOptions';
 import { DiagnosticRule } from '../common/diagnosticRules';
@@ -24,7 +25,6 @@ import {
     pythonVersion3_9,
 } from '../common/pythonVersion';
 import { Uri } from '../common/uri/uri';
-import { EvalFlags } from '../analyzer/typeEvaluatorTypes';
 import { getChildNodes } from '../parser/parseTreeUtils';
 import { getParserStringAnnotation, ParseNode, ParseNodeType, StringListNode } from '../parser/parseNodes';
 import { getNodeAtMarker, parseAndGetTestState } from './harness/fourslash/testState';
