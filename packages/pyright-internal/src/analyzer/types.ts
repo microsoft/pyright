@@ -3557,6 +3557,18 @@ export function isTypeSame(type1: Type, type2: Type, options: TypeSameOptions = 
         return true;
     }
 
+    return _isTypeSame(type1, type2, options, recursionCount);
+}
+
+// All callers check identity first. At the recursion limit, compare class
+// arguments iteratively and do not follow another form from a type form.
+function _isTypeSame(
+    type1: Type,
+    type2: Type,
+    options: TypeSameOptions,
+    recursionCount: number,
+    skip?: 'args' | 'argsAndForm'
+): boolean {
     if (type1.category !== type2.category) {
         if (options.treatAnySameAsUnknown) {
             if (type1.category === TypeCategory.Any && type2.category === TypeCategory.Unknown) {
@@ -3587,16 +3599,25 @@ export function isTypeSame(type1: Type, type2: Type, options: TypeSameOptions = 
         const typeForm1 = type1.props?.typeForm;
         const typeForm2 = type2.props?.typeForm;
 
-        if (typeForm1) {
-            if (!typeForm2) {
+        if (typeForm1 !== typeForm2 && skip !== 'argsAndForm') {
+            if (!typeForm1 || !typeForm2) {
                 return false;
             }
 
             if (!isTypeSame(typeForm1, typeForm2, options, recursionCount)) {
                 return false;
             }
-        } else if (typeForm2) {
-            return false;
+            // A form on the last class can also reach the recursion limit.
+            // Inspect just its class identity or Unknown state, never another form.
+            if (
+                recursionCount > maxTypeRecursionCount &&
+                !options.ignorePseudoGeneric &&
+                isClass(type1) &&
+                (isClass(typeForm1) || isUnknown(typeForm1)) &&
+                !_isTypeSame(typeForm1, typeForm2, options, maxTypeRecursionCount, 'argsAndForm')
+            ) {
+                return false;
+            }
         }
     }
 
@@ -3618,7 +3639,7 @@ export function isTypeSame(type1: Type, type2: Type, options: TypeSameOptions = 
                 const type1TupleTypeArgs = type1.priv.tupleTypeArgs;
                 const type2TupleTypeArgs = classType2.priv.tupleTypeArgs;
 
-                if (type1TupleTypeArgs && type2TupleTypeArgs) {
+                if (!skip && type1TupleTypeArgs && type2TupleTypeArgs) {
                     if (type1TupleTypeArgs.length !== type2TupleTypeArgs.length) {
                         return false;
                     }
@@ -3641,7 +3662,7 @@ export function isTypeSame(type1: Type, type2: Type, options: TypeSameOptions = 
                             }
                         }
                     }
-                } else {
+                } else if (!skip) {
                     const type1TypeArgs = type1.priv.typeArgs;
                     const type2TypeArgs = classType2.priv.typeArgs;
 
@@ -3656,6 +3677,17 @@ export function isTypeSame(type1: Type, type2: Type, options: TypeSameOptions = 
                                 type2TypeArgs && i < type2TypeArgs.length ? type2TypeArgs[i] : UnknownType.create();
 
                             if (!isTypeSame(typeArg1, typeArg2, recursiveOptions, recursionCount)) {
+                                return false;
+                            }
+                            // A match here can be provisional. Continue a single argument
+                            // chain only when pseudo-generic arguments matter.
+                            if (
+                                recursionCount > maxTypeRecursionCount &&
+                                typeArgCount === 1 &&
+                                typeArg1 !== typeArg2 &&
+                                !options.ignorePseudoGeneric &&
+                                !_areDeepClassArgsSame(type1, classType2, recursiveOptions)
+                            ) {
                                 return false;
                             }
                         }
@@ -4049,6 +4081,113 @@ export function isTypeSame(type1: Type, type2: Type, options: TypeSameOptions = 
     }
 
     return true;
+}
+
+// Return undefined for types outside the single-argument case. An omitted
+// type argument is still comparable and is treated as Unknown.
+function _getSingleClassArg(type: ClassType): Type | undefined {
+    const params = type.shared.typeParams;
+    const args = type.priv.typeArgs;
+    if (
+        params.length > 1 ||
+        (params.length === 1 && isTypeVarTuple(params[0])) ||
+        ClassType.isTupleClass(type) ||
+        (ClassType.isBuiltIn(type) && type.shared.name === 'tuple') ||
+        type.priv.tupleTypeArgs ||
+        (args && args.length > 1)
+    ) {
+        return undefined;
+    }
+
+    return args?.[0] ?? UnknownType.create();
+}
+
+// Check only the remaining chain of single class arguments. Traversing a
+// branch or matching union members would require a separate recursion guard.
+function _areDeepClassArgsSame(left: ClassType, right: ClassType, options: TypeSameOptions) {
+    let seen: Set<ClassType> | undefined;
+    for (let count = 1; ; count++) {
+        const a = _getSingleClassArg(left);
+        const b = _getSingleClassArg(right);
+
+        // A self-reference can still expose a difference if the caller ignored
+        // type flags on the outer type form. Its arguments restore flag checking.
+        if (a === b || (a === left && b === right && a.props?.typeForm === b.props?.typeForm)) {
+            return true;
+        }
+        if (!a || !b) {
+            return false;
+        }
+        if (!isClass(a) || !isClass(b)) {
+            // Check unknowns and type variables at the last permitted level.
+            // Other shapes retain the ordinary recursion limit.
+            const checkLeaf = isTypeVar(a) || isUnknown(a);
+            return isTypeSame(a, b, options, checkLeaf ? maxTypeRecursionCount : maxTypeRecursionCount + 1);
+        }
+        if (!_isTypeSame(a, b, options, maxTypeRecursionCount, 'args')) {
+            return false;
+        }
+
+        seen ??= new Set<ClassType>();
+        seen.add(a).add(b);
+        // At this point, count >= seen.size implies both paths have cycled.
+        // Disjoint paths have covered both prefixes and periods. If the paths
+        // intersect, they have covered a full turn of their shared cycle.
+        if (count >= seen.size) {
+            return !options.honorTypeForm || !options.treatAnySameAsUnknown || _areCycleFormsSame(a, b, options);
+        }
+        left = a;
+        right = b;
+    }
+}
+
+// The two current nodes are already in cycles. TypeForm comparisons with
+// Any and Unknown treated alike need not be transitive. At the same phase
+// modulo gcd(p, q), every pair of positions occurs. Within one category,
+// comparison is transitive, so one representative per side is sufficient.
+function _areCycleFormsSame(left: ClassType, right: ClassType, options: TypeSameOptions): boolean {
+    const collect = (start: ClassType) => {
+        const forms: (AnyType | UnknownType | undefined)[] = [];
+        let node = start;
+        do {
+            // Only direct Any and Unknown forms can match across categories.
+            const form = node.props?.typeForm;
+            forms.push(form && (isAny(form) || isUnknown(form)) ? form : undefined);
+            const next = _getSingleClassArg(node);
+            assert(next && isClass(next));
+            node = next;
+        } while (node !== start);
+        return forms;
+    };
+    const a = collect(left);
+    const b = collect(right);
+    let period = a.length;
+    let remaining = b.length;
+    while (remaining) {
+        const rest = period % remaining;
+        period = remaining;
+        remaining = rest;
+    }
+
+    const matches = (x: typeof a, y: typeof b) => {
+        const any = new Array<Type | undefined>(period);
+        const unknown = new Array<Type | undefined>(period);
+        x.forEach((form, i) => {
+            if (form) {
+                (isAny(form) ? any : unknown)[i % period] = form;
+            }
+        });
+        return y.every((form, i) => {
+            if (!form) {
+                return true;
+            }
+
+            const other = (isAny(form) ? any : unknown)[i % period];
+            return !other || form === other || _isTypeSame(form, other, options, maxTypeRecursionCount, 'argsAndForm');
+        });
+    };
+
+    return matches(a, b) && matches(b, a);
 }
 
 // If the type is a union, remove an "unknown" type from the union,

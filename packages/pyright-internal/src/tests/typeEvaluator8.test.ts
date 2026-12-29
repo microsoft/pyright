@@ -51,6 +51,14 @@ import { OperatorType } from '../parser/tokenizerTypes';
 import { getNodeAtMarker, parseAndGetTestState } from './harness/fourslash/testState';
 import * as TestUtils from './testUtils';
 
+test('UnionDeepArguments1', () => {
+    const results = TestUtils.typeAnalyzeSampleFiles(['unionDeepArguments1.py']);
+    TestUtils.validateResults(results, 1);
+    assert.strictEqual(results[0].errors[0].getRule(), DiagnosticRule.reportAttributeAccessIssue);
+    assert.strictEqual(results[0].errors[0].range.start.line + 1, 14);
+    assert.match(results[0].errors[0].message, /"upper".*"int"/);
+});
+
 test('Import1', () => {
     const analysisResults = TestUtils.typeAnalyzeSampleFiles(['import1.py']);
     TestUtils.validateResults(analysisResults, 0);
