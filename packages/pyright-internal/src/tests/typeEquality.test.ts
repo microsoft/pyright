@@ -20,11 +20,131 @@ import {
     isClassInstance,
     isTypeSame,
     isUnion,
+    maxTypeRecursionCount,
+    Type,
     TypeBase,
     TypeVarType,
     UnionType,
     UnknownType,
 } from '../analyzer/types';
+
+function createUnaryClass(name: string) {
+    const cls = createClassType(name);
+    cls.shared.typeParams = [TypeVarType.createInstance('T')];
+    return cls;
+}
+
+function wrapDeepArgument(type: Type) {
+    const box = createUnaryClass('Box');
+    for (let i = 0; i < maxTypeRecursionCount + 2; i++) {
+        type = ClassType.cloneAsInstance(ClassType.specialize(box, [type]));
+    }
+    return type;
+}
+
+test('IsTypeSameDeepClassArguments', () => {
+    const item = createUnaryClass('Item');
+    const wrap = (arg?: Type) =>
+        wrapDeepArgument(ClassType.cloneAsInstance(arg ? ClassType.specialize(item, [arg]) : item));
+    const a = wrap(ClassType.cloneAsInstance(createClassType('A')));
+    const b = wrap(ClassType.cloneAsInstance(createClassType('B')));
+    const copy = wrap(ClassType.cloneAsInstance(createClassType('A')));
+    const missing = wrap();
+
+    assert.ok(isTypeSame(a, copy));
+    assert.ok(!isTypeSame(a, b));
+    assert.ok(!isTypeSame(b, a));
+    assert.ok(isTypeSame(missing, wrap(UnknownType.create())));
+    assert.ok(!isTypeSame(missing, wrap(UnknownType.create(true))));
+    assert.ok(isTypeSame(missing, wrap(AnyType.create()), { treatAnySameAsUnknown: true }));
+    assert.ok(!isTypeSame(missing, a));
+    const combined = combineTypes([missing, a, b, copy]);
+    assert.ok(isUnion(combined));
+    assert.deepStrictEqual(combined.priv.subtypes, [missing, a, b]);
+});
+
+test('IsTypeSameDeepClassCycles', () => {
+    const cycle = (names: string) => {
+        const nodes = [...names].map((name) => ClassType.cloneAsInstance(createUnaryClass(name)));
+        nodes.forEach((node, i) => {
+            node.priv.typeArgs = [nodes[(i + 1) % nodes.length]];
+        });
+        return wrapDeepArgument(nodes[0]);
+    };
+
+    assert.ok(isTypeSame(cycle('AAB'), cycle('AABAAB')));
+    // Both paths have repeated a node before the first mismatch at position six.
+    assert.ok(!isTypeSame(cycle('AAB'), cycle('AABA')));
+});
+
+test('IsTypeSameClassTypeFormAtLimit', () => {
+    const item = ClassType.cloneAsInstance(createClassType('Item'));
+    const withForm = (name: string) => TypeBase.cloneWithTypeForm(item, createClassType(name));
+    const a = withForm('A');
+    const b = withForm('B');
+    const options = { honorTypeForm: true };
+
+    assert.ok(isTypeSame(a, b));
+    assert.ok(isTypeSame(a, withForm('A'), options, maxTypeRecursionCount));
+    assert.ok(!isTypeSame(a, b, options, maxTypeRecursionCount));
+    assert.ok(!isTypeSame(wrapDeepArgument(a), wrapDeepArgument(b), options));
+});
+
+test('IsTypeSameCyclicTypeForms', () => {
+    const cycle = (length: number, incomplete: boolean, at = length - 1) => {
+        const box = createUnaryClass('Box');
+        const nodes = Array.from({ length }, (_, i) =>
+            TypeBase.cloneWithTypeForm(
+                ClassType.cloneAsInstance(box),
+                i === at ? UnknownType.create(incomplete) : AnyType.create()
+            )
+        );
+        nodes.forEach((node, i) => {
+            node.priv.typeArgs = [nodes[(i + 1) % length]];
+        });
+        return wrapDeepArgument(nodes[0]);
+    };
+
+    // Either Unknown matches Any. They differ only when lined up with each other.
+    const options = { honorTypeForm: true, treatAnySameAsUnknown: true };
+    assert.ok(isTypeSame(cycle(4, false), cycle(6, true, 0), options));
+    assert.ok(isTypeSame(cycle(5, false), cycle(7, false), options));
+    // The first disagreement is at position 35, after both cycles have repeated.
+    assert.ok(!isTypeSame(cycle(5, false), cycle(7, true), options));
+    assert.ok(!isTypeSame(cycle(7, true), cycle(5, false), options));
+});
+
+test('IsTypeSameCyclicUnionForms', () => {
+    const cycle = (form: Type) => {
+        const node = TypeBase.cloneWithTypeForm(ClassType.cloneAsInstance(createUnaryClass('Box')), form);
+        node.priv.typeArgs = [node];
+        return wrapDeepArgument(node);
+    };
+    const types = [AnyType.create(), UnknownType.create()];
+    const a = cycle(combineTypes(types));
+    const b = cycle(combineTypes([...types, UnknownType.create(true)]));
+    const options = { honorTypeForm: true };
+
+    // The relaxed comparison only applies to individual Any and Unknown types.
+    const relaxed = { ...options, treatAnySameAsUnknown: true };
+    assert.strictEqual(isTypeSame(a, b, relaxed), isTypeSame(a, b, options));
+    assert.strictEqual(isTypeSame(b, a, relaxed), isTypeSame(b, a, options));
+});
+
+test('IsTypeSameSelfReferentialTypeFormFlags', () => {
+    const box = ClassType.cloneAsInstance(createUnaryClass('Box'));
+    const form = UnknownType.create();
+    const a = TypeBase.cloneWithTypeForm(box, form);
+    const b = TypeBase.cloneWithTypeForm(box, TypeBase.cloneTypeAsInstance(form, false));
+    const options = { honorTypeForm: true, ignoreTypeFlags: true };
+
+    assert.ok(isTypeSame(a, b, options, maxTypeRecursionCount));
+    // A type argument must check flags again, even if it refers to its own class.
+    a.priv.typeArgs = [a];
+    b.priv.typeArgs = [b];
+    assert.ok(!isTypeSame(a, b, options));
+    assert.ok(!isTypeSame(a, b, options, maxTypeRecursionCount));
+});
 
 test('IsTypeSameClassClonesShareTypeArgs', () => {
     const intType = ClassType.cloneAsInstance(createClassType('int', ClassTypeFlags.BuiltIn));
