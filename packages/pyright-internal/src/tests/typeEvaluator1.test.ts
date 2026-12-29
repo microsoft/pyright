@@ -82,7 +82,7 @@ test('InvalidStringAnnotationAfterSpeculativeParse', () => {
     assert.ok(node && node.nodeType === ParseNodeType.StringList);
 
     const evaluator = state.program.evaluator!;
-    evaluator.useSpeculativeMode(undefined, () => {
+    evaluator.useSpeculativeMode(node, () => {
         evaluator.getTypeOfExpression(node, EvalFlags.StrLiteralAsType);
     });
 
@@ -90,7 +90,10 @@ test('InvalidStringAnnotationAfterSpeculativeParse', () => {
     const sourceFile = state.program.getSourceFile(Uri.file('/test.py', state.serviceProvider));
     assert.ok(sourceFile);
     const diagnostics = sourceFile.getDiagnostics(state.configOptions) ?? [];
-    assert.ok(diagnostics.length > 0, 'Expected diagnostics for invalid string annotation');
+    assert.ok(
+        diagnostics.some((diagnostic) => diagnostic.message.includes('was not closed')),
+        'Expected the string annotation parse diagnostic to be reported'
+    );
 });
 
 test('Builtins1', () => {
