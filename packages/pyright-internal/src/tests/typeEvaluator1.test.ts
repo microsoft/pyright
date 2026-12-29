@@ -12,6 +12,7 @@ import * as assert from 'assert';
 
 import { AnalyzerNodeInfoAccessor } from '../analyzer/analyzerNodeInfo';
 import { ScopeType } from '../analyzer/scope';
+import { EvalFlags } from '../analyzer/typeEvaluatorTypes';
 import { getTypeNarrowingCallback } from '../analyzer/typeGuards';
 import { ConfigOptions } from '../common/configOptions';
 import { DiagnosticRule } from '../common/diagnosticRules';
@@ -59,6 +60,46 @@ test('Unreachable1', () => {
     configOptions.diagnosticRuleSet.reportUnreachable = 'warning';
     const analysisResults3 = TestUtils.typeAnalyzeSampleFiles(['unreachable1.py'], configOptions);
     TestUtils.validateResults(analysisResults3, 0, 5, 2, 1, 6);
+});
+
+test('UnreachableLiteralInUnreachableCode', () => {
+    const configOptions = new ConfigOptions(Uri.empty());
+    configOptions.defaultPythonPlatform = 'Windows';
+
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['unreachableLiteral1.py'], configOptions);
+    TestUtils.validateResults(analysisResults, 0, 0);
+});
+
+test('InvalidStringAnnotationAfterSpeculativeParse', () => {
+    const code = `
+// @filename: test.py
+//// from typing_extensions import TypeForm
+//// value = TypeForm(/*marker*/"int[")
+    `;
+    const state = parseAndGetTestState(code).state;
+    const markerNode = getNodeAtMarker(state);
+    const node = markerNode.nodeType === ParseNodeType.StringList ? markerNode : markerNode.parent;
+    assert.ok(node && node.nodeType === ParseNodeType.StringList);
+
+    const evaluator = state.program.evaluator!;
+    evaluator.useSpeculativeMode(node, () => {
+        evaluator.getTypeOfExpression(node, EvalFlags.StrLiteralAsType);
+    });
+
+    const sourceFile = state.program.getSourceFile(Uri.file('/test.py', state.serviceProvider));
+    assert.ok(sourceFile);
+    const diagnosticsBeforeAnalyze = sourceFile.getDiagnostics(state.configOptions) ?? [];
+    assert.ok(
+        !diagnosticsBeforeAnalyze.some((diagnostic) => diagnostic.message.includes('was not closed')),
+        'Speculative evaluation should suppress the string annotation parse diagnostic'
+    );
+
+    state.analyze();
+    const diagnostics = sourceFile.getDiagnostics(state.configOptions) ?? [];
+    assert.ok(
+        diagnostics.some((diagnostic) => diagnostic.message.includes('was not closed')),
+        'Expected the string annotation parse diagnostic to be reported after normal analysis'
+    );
 });
 
 test('Builtins1', () => {

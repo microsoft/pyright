@@ -7,6 +7,7 @@
  */
 
 import { appendArray } from '../../common/collectionUtils';
+import { DiagnosticLevel } from '../../common/configOptions';
 import { assert } from '../../common/debug';
 import { Diagnostic, DiagnosticAddendum } from '../../common/diagnostic';
 import { DiagnosticRule } from '../../common/diagnosticRules';
@@ -147,6 +148,12 @@ export function getIndexAccessMagicMethodName(usage: EvaluatorUsage): string {
 
 interface Context {
     readonly addDiagnostic: TypeEvaluator['addDiagnostic'];
+    readonly addDiagnosticWithSuppressionCheck: (
+        diagLevel: DiagnosticLevel,
+        message: string,
+        node: ParseNode,
+        range?: TextRange
+    ) => Diagnostic | undefined;
     readonly addInformation: (message: string, node: ParseNode, range?: TextRange) => Diagnostic | undefined;
     readonly cloneBuiltinObjectWithLiteral: (node: ParseNode, builtInName: string, value: LiteralValue) => Type;
     readonly collectLiteralEnumClasses: (
@@ -257,6 +264,7 @@ interface Context {
 export function createExpressionEvaluation(context: Context) {
     const {
         addDiagnostic,
+        addDiagnosticWithSuppressionCheck,
         addInformation,
         cloneBuiltinObjectWithLiteral,
         collectLiteralEnumClasses,
@@ -411,16 +419,19 @@ export function createExpressionEvaluation(context: Context) {
                 return undefined;
             }
 
-            const fileInfo = nodeInfo.getFileInfo(node);
-            parseResults.diagnostics.forEach((diag) => {
-                fileInfo.diagnosticSink.addDiagnosticWithTextRange('error', diag.message, node);
-            });
+            const reportedDiagnostics = parseResults.diagnostics.map((diag) =>
+                addDiagnosticWithSuppressionCheck('error', diag.message, node)
+            );
 
             parseResults.parseTree.parent = node;
 
             // Optionally add the new subtree to the parse tree so it can
             // participate in language server operations like find and replace.
-            if (reportErrors) {
+            // Do not cache a failed parse while its diagnostics are suppressed,
+            // or a later normal evaluation will reuse it without the errors.
+            const cacheParse =
+                parseResults.diagnostics.length === 0 || reportedDiagnostics.every((diag) => diag !== undefined);
+            if (reportErrors && cacheParse) {
                 nodeInfo.setStringAnnotation(node, parseResults.parseTree, parseResults.stringAnnotations);
             }
 

@@ -2376,6 +2376,15 @@ export function createTypeEvaluator(
         return diagnostics.addDiagnostic(rule, message, node, range);
     }
 
+    function addDiagnosticWithSuppressionCheck(
+        diagLevel: DiagnosticLevel,
+        message: string,
+        node: ParseNode,
+        range?: TextRange
+    ) {
+        return diagnostics.addDiagnosticWithSuppressionCheck(diagLevel, message, node, range);
+    }
+
     function addDiagnosticForTextRange(
         fileInfo: AnalyzerFileInfo,
         rule: DiagnosticRule,
@@ -19794,6 +19803,7 @@ export function createTypeEvaluator(
 
     const expressionEvaluation = createExpressionEvaluation({
         addDiagnostic,
+        addDiagnosticWithSuppressionCheck,
         addInformation,
         cloneBuiltinObjectWithLiteral,
         collectLiteralEnumClasses,
