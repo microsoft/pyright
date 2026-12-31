@@ -1,0 +1,36 @@
+name: Bug report
+description: Report incorrect or unintended behaviors
+labels:
+    - bug
+body:
+    - type: markdown
+      attributes:
+          value: |
+              If you are reporting an incorrect signature for a standard-library function or class, please report it to [typeshed](https://github.com/python/typeshed/issues).
+
+              For questions about typing or Pyright behavior, use [Pyright Discussions](https://github.com/microsoft/pyright/discussions).
+    - type: textarea
+      id: bug
+      attributes:
+          label: Describe the bug
+          description: Describe the behavior you see and what you expected, including steps to reproduce it.
+          placeholder: A clear, concise description of the problem.
+      validations:
+          required: true
+    - type: textarea
+      id: code
+      attributes:
+          label: Code or screenshots
+          description: If possible, include a minimal, self-contained code sample. Define or import all referenced symbols. If you use third-party libraries, include the imports and their versions.
+          placeholder: |
+              ```python
+              # Add a minimal, self-contained example.
+              ```
+    - type: input
+      id: pyright_version
+      attributes:
+          label: Pyright version
+          description: Which Pyright version are you using? Include whether this is the VS Code extension, another language server, Pylance, or the command-line tool.
+          placeholder: Run `pyright --version` for the CLI version.
+      validations:
+          required: true

@@ -870,6 +870,158 @@ test('ProtocolMethodParamNameAndKind', () => {
     );
 });
 
+test('ProtocolMemberMismatchSourceSolvedTarget', () => {
+    const code = `
+// @filename: test.py
+//// from collections.abc import Iterable
+//// from typing import Literal, Protocol, TypeVar
+////
+//// K = TypeVar("K", covariant=True)
+//// V = TypeVar("V", covariant=True)
+////
+//// class SupportsItems(Protocol[K, V]):
+////     def items(self) -> Iterable[tuple[K, V]]: ...
+////
+//// class Getter(Protocol[V]):
+////     def get(self) -> V: ...
+////     def other(self) -> V: ...
+////
+//// class Animal: ...
+//// class Cat(Animal): ...
+//// class Dog(Animal): ...
+////
+//// class LiteralGetter:
+////     def get(self) -> Literal[3]: ...
+////     def other(self) -> str: ...
+////
+//// def accept_wide(value: SupportsItems[Animal, Animal]) -> None: ...
+//// def accept_narrow(value: SupportsItems[Cat, Animal]) -> None: ...
+//// def accept_getter(value: Getter[int]) -> None: ...
+////
+//// K2 = TypeVar("K2")
+//// AnimalValues = SupportsItems[K2, Animal]
+//// def accept_unspecialized(value: AnimalValues) -> None: ...
+////
+//// def check(bad: dict[Cat, str], valid: dict[Dog, Animal]):
+////     accept_wide(bad)
+////     accept_narrow(valid)
+////     accept_getter(LiteralGetter())
+////     accept_unspecialized(bad)
+    `;
+    const state = parseAndGetTestState(code).state;
+    const file = state.testData.files[0];
+    const results = TestUtils.getAnalysisResults(state.program, [file.fileUri], state.configOptions);
+    TestUtils.validateResults(results, 4);
+    const [wideError, narrowError, getterError, unspecializedError] = results[0].errors;
+
+    // The summary names the declared target, not one solved with the source's key type.
+    expect(wideError.message).toContain(
+        'Type "() -> dict_items[Cat, str]" is not assignable to type "() -> Iterable[tuple[Animal, Animal]]"'
+    );
+    expect(wideError.message).not.toContain('Iterable[tuple[Cat, Animal]]');
+
+    expect(narrowError.message).toContain(
+        'Type "() -> dict_items[Dog, Animal]" is not assignable to type "() -> Iterable[tuple[Cat, Animal]]"'
+    );
+
+    // The type inferred from "get" isn't presented as the target of "other".
+    expect(getterError.message).toContain('Type "() -> str" is not assignable to type "() -> int"');
+    expect(getterError.message).not.toContain('Literal[3]');
+
+    // Unknown declared type arguments aren't substituted into the summary.
+    expect(unspecializedError.message).toContain('Iterable[tuple[Cat, Animal]]');
+    expect(unspecializedError.message).not.toContain('tuple[Unknown');
+});
+
+test('ProtocolMemberMismatchDeclaredTargetPartlyUnknown', () => {
+    const code = `
+// @filename: test.py
+//// from collections.abc import Callable
+//// from typing import Protocol, TypeVar
+////
+//// T = TypeVar("T", covariant=True)
+//// K = TypeVar("K", covariant=True)
+////
+//// class Animal: ...
+//// class Cat(Animal): ...
+////
+//// class Result(Protocol[T]):
+////     def result(self) -> tuple[T, Animal]: ...
+////
+//// Alias = Result[Callable[[], K]]
+//// NestedAlias = Result[tuple[Callable[[], K]]]
+////
+//// class Source:
+////     def result(self) -> tuple[Callable[[], Cat], str]: ...
+////
+//// class NestedSource:
+////     def result(self) -> tuple[tuple[Callable[[], Cat]], str]: ...
+////
+//// def consume(value: Alias) -> None: ...
+//// def nested(value: NestedAlias) -> None: ...
+//// def known(value: Result[Callable[[], Animal]]) -> None: ...
+////
+//// consume(Source())
+//// nested(NestedSource())
+//// known(Source())
+    `;
+    const state = parseAndGetTestState(code).state;
+    const file = state.testData.files[0];
+    const results = TestUtils.getAnalysisResults(state.program, [file.fileUri], state.configOptions);
+    TestUtils.validateResults(results, 3);
+    const [aliasError, nestedError, knownError] = results[0].errors;
+
+    // Unknown in the return type of a specialized callable isn't substituted into the summary.
+    expect(aliasError.message).toContain(
+        'Type "() -> tuple[() -> Cat, str]" is not assignable to type "() -> tuple[() -> Cat, Animal]"'
+    );
+    expect(nestedError.message).toContain(
+        'Type "() -> tuple[tuple[() -> Cat], str]" is not assignable to type "() -> tuple[tuple[() -> Cat], Animal]"'
+    );
+    for (const error of [aliasError, nestedError]) {
+        const summaryLine = error.message.split('\n').find((line) => line.includes('is not assignable to type'));
+        expect(summaryLine).not.toContain('Unknown');
+    }
+
+    expect(knownError.message).toContain(
+        'Type "() -> tuple[() -> Cat, str]" is not assignable to type "() -> tuple[() -> Animal, Animal]"'
+    );
+});
+
+test('ProtocolMemberMismatchDeclaredTargetSameNamedClasses', () => {
+    const code = `
+// @filename: left.py
+//// class Animal: ...
+//// class Cat(Animal): ...
+
+// @filename: right.py
+//// class Animal: ...
+//// class Cat(Animal): ...
+
+// @filename: test.py
+//// from typing import Protocol, TypeVar
+//// import left, right
+////
+//// T = TypeVar("T", covariant=True)
+////
+//// class Result(Protocol[T]):
+////     def result(self) -> tuple[T, left.Animal]: ...
+////
+//// class Source:
+////     def result(self) -> tuple[left.Cat, right.Animal]: ...
+////
+//// bad: Result[left.Animal] = Source()
+    `;
+    const state = parseAndGetTestState(code).state;
+    const file = state.testData.files.find((f) => f.fileName.endsWith('test.py'))!;
+    const results = TestUtils.getAnalysisResults(state.program, [file.fileUri], state.configOptions);
+    TestUtils.validateResults(results, 1);
+
+    // The summary keeps the fully-qualified names needed to tell the classes apart.
+    expect(results[0].errors[0].message).toContain(
+        'Type "() -> builtins.tuple[left.Cat, right.Animal]" is not assignable to type "() -> builtins.tuple[left.Cat, left.Animal]"'
+    );
+});
 test.each([
     ['list[int]', false],
     ['list[list[int]]', false],
@@ -2183,6 +2335,37 @@ test('Annotated2', () => {
     const analysisResults = TestUtils.typeAnalyzeSampleFiles(['annotated2.py']);
 
     TestUtils.validateResults(analysisResults, 0);
+});
+
+test('Annotated10', () => {
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['annotated10.py']);
+
+    TestUtils.validateResults(analysisResults, 2);
+});
+
+test('Annotated11', () => {
+    const configOptions = new ConfigOptions(Uri.empty());
+    configOptions.defaultPythonVersion = pythonVersion3_13;
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['annotated11.py'], configOptions);
+
+    TestUtils.validateResults(analysisResults, 10);
+});
+
+test('Annotated12', () => {
+    const configOptions = new ConfigOptions(Uri.empty());
+    configOptions.defaultPythonVersion = pythonVersion3_13;
+    const analysisResults = TestUtils.typeAnalyzeSampleFiles(['annotated12.py'], configOptions);
+
+    TestUtils.validateResults(analysisResults, 12);
+    const errors = analysisResults[0].errors;
+    assert.deepStrictEqual(
+        errors.map((diagnostic) => [diagnostic.range.start.line + 1, diagnostic.getRule()]),
+        [30, 31, 32, 38, 39, 40, 42, 43, 44, 72, 86, 87].map((line) => [
+            line,
+            DiagnosticRule.reportAttributeAccessIssue,
+        ])
+    );
+    assert.match(errors.find((diagnostic) => diagnostic.range.start.line + 1 === 86)!.message, /__get__/);
 });
 
 test('Circular1', () => {

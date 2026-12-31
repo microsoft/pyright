@@ -43,13 +43,15 @@ export function evaluateStaticBoolExpression(
 
 // Similar to evaluateStaticBoolExpression except that it handles other non-bool
 // values that are statically falsy or truthy (like "None", "...", and
-// numeric/string/container literals).
+// numeric/string/container literals). `typeCheckingValue` is the value
+// assumed for TYPE_CHECKING.
 export function evaluateStaticBoolLikeExpression(
     node: ExpressionNode,
     execEnv: ExecutionEnvironment,
     definedConstants: Map<string, boolean | string>,
     typingImportAliases?: string[],
-    sysImportAliases?: string[]
+    sysImportAliases?: string[],
+    typeCheckingValue = true
 ): boolean | undefined {
     return _evaluateStaticBoolOrBoolLikeExpression(
         node,
@@ -57,7 +59,8 @@ export function evaluateStaticBoolLikeExpression(
         definedConstants,
         typingImportAliases,
         sysImportAliases,
-        _evaluateBoolLikeLiteral
+        _evaluateBoolLikeLiteral,
+        typeCheckingValue
     );
 }
 
@@ -69,7 +72,8 @@ function _evaluateStaticBoolOrBoolLikeExpression(
     definedConstants: Map<string, boolean | string>,
     typingImportAliases: string[] | undefined,
     sysImportAliases: string[] | undefined,
-    evaluateLeafAsBool: (node: ExpressionNode) => boolean | undefined
+    evaluateLeafAsBool: (node: ExpressionNode) => boolean | undefined,
+    typeCheckingValue = true
 ): boolean | undefined {
     if (node.nodeType === ParseNodeType.AssignmentExpression) {
         return _evaluateStaticBoolOrBoolLikeExpression(
@@ -78,7 +82,8 @@ function _evaluateStaticBoolOrBoolLikeExpression(
             definedConstants,
             typingImportAliases,
             sysImportAliases,
-            evaluateLeafAsBool
+            evaluateLeafAsBool,
+            typeCheckingValue
         );
     }
 
@@ -92,7 +97,8 @@ function _evaluateStaticBoolOrBoolLikeExpression(
                 sysImportAliases,
                 // `not x` always forces a truthiness context on its operand and yields real `bool`.
                 // So the operand is folded with the bool-like leaf even for strict callers.
-                _evaluateBoolLikeLiteral
+                _evaluateBoolLikeLiteral,
+                typeCheckingValue
             );
             if (value !== undefined) {
                 return !value;
@@ -107,7 +113,8 @@ function _evaluateStaticBoolOrBoolLikeExpression(
                 definedConstants,
                 typingImportAliases,
                 sysImportAliases,
-                evaluateLeafAsBool
+                evaluateLeafAsBool,
+                typeCheckingValue
             );
             const rightValue = _evaluateStaticBoolOrBoolLikeExpression(
                 node.d.rightExpr,
@@ -115,7 +122,8 @@ function _evaluateStaticBoolOrBoolLikeExpression(
                 definedConstants,
                 typingImportAliases,
                 sysImportAliases,
-                evaluateLeafAsBool
+                evaluateLeafAsBool,
+                typeCheckingValue
             );
 
             if (leftValue === undefined || rightValue === undefined) {
@@ -196,7 +204,7 @@ function _evaluateStaticBoolOrBoolLikeExpression(
         }
     } else if (node.nodeType === ParseNodeType.Name) {
         if (node.d.value === 'TYPE_CHECKING') {
-            return true;
+            return typeCheckingValue;
         }
 
         const constant = definedConstants.get(node.d.value);
@@ -210,7 +218,7 @@ function _evaluateStaticBoolOrBoolLikeExpression(
             node.d.leftExpr.nodeType === ParseNodeType.Name &&
             typingImportAliases.some((alias) => alias === (node.d.leftExpr as NameNode).d.value)
         ) {
-            return true;
+            return typeCheckingValue;
         }
 
         const constant = definedConstants.get(node.d.member.d.value);

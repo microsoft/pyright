@@ -4,6 +4,10 @@ Pyright is a static type checker for Python, written in TypeScript. It ships as 
 
 ## Issue Agents
 
+When helping a person prepare a Pyright issue report, use the
+[Pyright Report Issue skill](skills/pyright-report-issue/SKILL.md). The reporter must review and own the report, and
+AI-generated text must follow [AI_POLICY.md](../AI_POLICY.md).
+
 Use `pyright-issue-reviewer` to investigate an issue and draft a maintainer response without editing,
 executing commands, or publishing. Copilot may select the reviewer automatically for issue-analysis tasks.
 Manually select `pyright-issue-fixer` to investigate and implement a justified fix with
