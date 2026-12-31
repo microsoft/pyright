@@ -875,9 +875,12 @@ test.each(['check-first', 'value-first', 'inline-first', 'projection-first', 'fa
                     text
                 );
             }
+            // The extra errors come from reversed_order and original. The bare
+            // Container receiver in unknown() has nested Unknown type arguments,
+            // so its overload selection is ambiguous and evaluates to Unknown.
             assert.equal(
                 errors.length,
-                expectedErrors.length + 3,
+                expectedErrors.length + 2,
                 JSON.stringify(errors.map((d) => [d.range.start.line + 1, d.rule]))
             );
             assert.equal(
@@ -905,7 +908,7 @@ test.each(['check-first', 'value-first', 'inline-first', 'projection-first', 'fa
             );
             assert.ok(diagnostics.some((d) => d.message === 'Type of "value.copy()" is "Original[Any]"'));
             assert.equal(evaluator.printType(evaluator.getType(automatic.name('ret', 'escaped'))!), 'Container[int]');
-            assert.equal(evaluator.printType(evaluator.getType(automatic.name('ret', 'unknown'))!), 'Container[int]');
+            assert.equal(evaluator.printType(evaluator.getType(automatic.name('ret', 'unknown'))!), 'Unknown');
             assert.deepStrictEqual(automatic.info.getFileInfo(automatic.module).diagnosticSink.fetchAndClear(), []);
         } finally {
             automatic.dispose();

@@ -6,6 +6,10 @@ guidance.
 
 ## Pyright issue fixes
 
+When a person asks for help preparing a Pyright issue report, use the
+[Pyright Report Issue skill](.github/skills/pyright-report-issue/SKILL.md). The reporter must review and own the
+report, and AI-generated text must follow [AI_POLICY.md](AI_POLICY.md).
+
 For a reported issue, use the `pyright-issue-fixer` agent when available, with the issue URL or number, a minimal
 reproduction, and relevant configuration. Follow the
 [issue-analysis workflow](.github/skills/pyright-issue-analysis/SKILL.md): verify the report against the current

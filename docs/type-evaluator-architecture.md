@@ -203,6 +203,20 @@ The remaining closure-local functions are intentional. This migration reproduces
 the old branch's completed boundaries using current code; it does not redesign
 the remaining evaluator state or attempt to move every upstream function.
 
+## Tuple navigation
+
+Tuple behavior spans operations; this map is not a proposal to put them in one module.
+Trace the changed operation and its consumers rather than assuming a tuple helper covers all forms.
+
+| Concern | Starting point | Boundary to check |
+| --- | --- | --- |
+| Literal construction and expected-type inference | `tuples.ts` | Preserve element positions, length, unpacking and the contextual type. |
+| Type representation and specialization | `types.ts`, `typeUtils.ts` | Preserve tuple arguments and their fixed or unbounded shape when cloning or specializing. |
+| Tuple-like unpacking | `typeEvaluator/tupleUnpacking.ts` and expression evaluation | Distinguish tuple types, bounded TypeVars and variadic forms; follow the unpacked result into its consumer. |
+| Ordering | `tupleComparison.ts` and `operations.ts` | Preserve lexicographic dispatch, reachable element pairs and the actual operation result type. |
+| Sequence pattern matching | `patternMatching.ts` | Preserve tuple-subclass identity and avoid mutating shared shape while narrowing. |
+| Assignment, compatibility and conditional narrowing | `typeEvaluator/typeCompatibility.ts`, `typeEvaluator/evaluatorNarrowing.ts`, `typeEvaluator/typeGuardNarrowing.ts` | Check the relevant caller and both branches; tuple shape and element correlations may be consumed separately. |
+
 ## Maintenance acceptance
 
 Use a real cross-topic feature change, such as #11933, to check maintenance cost.
