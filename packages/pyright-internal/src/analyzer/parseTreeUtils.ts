@@ -658,10 +658,10 @@ export interface TypedDictKeyPresenceTarget {
 
 // Returns the key of an index target whose assignment or deletion can change
 // a TypedDict's key presence: "del x[k]" for any key that could be a string,
-// or "x['k'] = v" for a string-literal key. The receiver's type must be checked
-// by the caller. Deletions with a variable key (e.g. "del items[i]") can't be
-// distinguished from list deletions without type information, so they are
-// still returned.
+// or an assignment to "x['k']" by any target for a string-literal key. The
+// receiver's type must be checked by the caller. Deletions with a variable key
+// (e.g. "del items[i]") can't be distinguished from list deletions without type
+// information, so they are still returned.
 export function getTypedDictKeyPresenceTarget(
     node: IndexNode,
     isDeletion: boolean
@@ -689,7 +689,7 @@ export function getTypedDictKeyPresenceTarget(
         return _isNonTypedDictKey(keyNode) ? undefined : { keyNode, keyValue };
     }
 
-    if (node.parent?.nodeType === ParseNodeType.Assignment && keyValue !== undefined) {
+    if (keyValue !== undefined) {
         return { keyNode, keyValue };
     }
 
