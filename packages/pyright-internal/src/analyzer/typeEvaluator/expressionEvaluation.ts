@@ -134,6 +134,7 @@ import {
     synthesizeTypeVarForSelfCls,
     transformPossibleRecursiveTypeAlias,
 } from '../typeUtils';
+import { applyUnpackToTupleLike } from './tupleUnpacking';
 
 export function getIndexAccessMagicMethodName(usage: EvaluatorUsage): string {
     if (usage.method === 'get') {
@@ -326,8 +327,14 @@ export function createExpressionEvaluation(context: Context) {
 
         const iterTypeResult = getTypeOfExpression(node.d.expr, flags, makeInferenceContext(iterExpectedType));
         const iterType = iterTypeResult.type;
+        const unpackedTypeVar =
+            (flags & EvalFlags.AllowUnpackedTuple) !== 0 && isTypeVar(iterType) && !isTypeVarTuple(iterType)
+                ? applyUnpackToTupleLike(iterType)
+                : undefined;
         if ((flags & EvalFlags.NoTypeVarTuple) === 0 && isTypeVarTuple(iterType) && !iterType.priv.isUnpacked) {
             typeResult = { type: TypeVarType.cloneForUnpacked(iterType) };
+        } else if (unpackedTypeVar) {
+            typeResult = { type: unpackedTypeVar };
         } else if (
             (flags & EvalFlags.AllowUnpackedTuple) !== 0 &&
             isInstantiableClass(iterType) &&

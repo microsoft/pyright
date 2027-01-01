@@ -165,6 +165,17 @@ def test21(t: tuple[int, int, int]):
     v: tuple[object, str] = func14(t, t)
 
 
+def func15[S: tuple[int, ...]](*args: *S) -> S: ...
+
+
+def test22():
+    reveal_type(func15, expected_text="(*args: *S@func15) -> S@func15")
+
+
+# This should generate an error.
+def func16[S: tuple[int, ...]](t: tuple[*S, ...]) -> None: ...
+
+
 def func17[T: tuple[int, int], U: tuple[int, ...]](t: tuple[*T, *U]) -> tuple[T, U]: ...
 
 
