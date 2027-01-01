@@ -333,6 +333,27 @@ def add_one(value: _StrOrFloat) -> _StrOrFloat:
 
 The type of variable `sum` is reported with a star (`*`). This indicates that internally the type checker is tracking the type as a “conditional” type. In this particular example, it indicates that `sum` is a `str` type if the parameter `value` is a `str` but is a `float` if `value` is a `float`. By tracking these conditional types, the type checker can verify that the return type is consistent with the return type `_StrOrFloat`. Conditional types are a form of _intersection_ type, and they are considered subtypes of both the concrete type and the type variable.
 
+### Unpacked Type Variables
+
+A TypeVar whose upper bound is a tuple can be unpacked like a TypeVarTuple: in a tuple type, in an `*args` annotation, and in a `Callable` parameter list. Pyright solves the TypeVar to a tuple and puts that tuple's entries in place of the unpacked TypeVar.
+
+```python
+def add_dim[S: tuple[int, ...]](shape: S) -> tuple[*S, Literal[1]]:
+    return (*shape, 1)
+
+reveal_type(add_dim((3, 4))) # tuple[Literal[3], Literal[4], Literal[1]]
+```
+
+A tuple type can contain more than one entry of unknown length, such as unpacked TypeVars and `*tuple[int, ...]`, as long as pyright can tell where each one ends. An entry of unknown length can't follow another one that can contain the same type, unless an entry between them has a type the first one can't contain.
+
+```python
+def split[S: tuple[int, ...], T: tuple[str, ...]](t: tuple[*S, *T]) -> tuple[S, T]: ...
+
+reveal_type(split((1, 2, "a"))) # tuple[tuple[Literal[1], Literal[2]], tuple[Literal['a']]]
+
+def concat[S: tuple[int, ...], T: tuple[int, ...]](t: tuple[*S, *T]) -> None: ... # Error
+```
+
 
 ### Inferred Type of “self” and “cls” Parameters
 
