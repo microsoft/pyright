@@ -18758,6 +18758,13 @@ export function createTypeEvaluator(
         }
 
         if (isUnion(destType)) {
+            // Replace an unpacked tuple source with the union of its entries, so
+            // each entry can match a different member of the dest.
+            const concreteSrcType = makeTopLevelTypeVarsConcrete(srcType);
+            if (isUnpackedClass(concreteSrcType) && concreteSrcType.priv.tupleTypeArgs) {
+                srcType = combineTupleTypeArgs(concreteSrcType.priv.tupleTypeArgs);
+            }
+
             // If both the source and dest are unions, use assignFromUnionType which has
             // special-case logic to handle this case.
             if (isUnion(srcType)) {

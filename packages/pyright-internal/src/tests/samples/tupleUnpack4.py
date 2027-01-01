@@ -256,6 +256,29 @@ class ClassA(Generic[U]):
         # This should generate an error.
         return self.method1
 
+class ClassB:
+    def method1(self, *args: *tuple[bytes, *U, bool]) -> None: ...
+
+    def method2(self, *args: *tuple[*U]) -> None: ...
+
+
+class ClassC(ClassB):
+    def method1(self, *args: *tuple[bytes, *U, bool]) -> None: ...
+
+
+class ClassD(ClassB):
+    # This should generate an error.
+    def method1(self, a: bytes, b: str, c: str, d: bool, /) -> None: ...
+
+    # This should generate an error.
+    def method2(self, a: str, b: str, /) -> None: ...
+
+
+class ClassE(ClassB):
+    def method1(self, a: bytes, b: int, c: str, d: bool, /) -> None: ...
+
+    def method2(self, a: int, b: str, /) -> None: ...
+
 
 def func28(*args: Unpack[U]):
     reveal_type(args, expected_text="tuple[*U@func28]")
@@ -317,3 +340,20 @@ def func38[S: tuple[int, ...]](t: tuple[int, *S]) -> S: ...
 def func39(t: tuple[int, ...]):
     # This should generate an error.
     func38(t)
+
+
+class ClassF:
+    def method1(self, *args: int) -> None: ...
+
+
+class ClassG[S: tuple[int, ...]](ClassF):
+    # This should generate an error.
+    def method1(self, *args: *S) -> None: ...
+
+
+class ClassH[S1: tuple[int, ...], S2: tuple[str, ...]]:
+    def method1(self, *args: *tuple[*S1, *S2]) -> None: ...
+
+
+class ClassI[S1: tuple[int, ...], S2: tuple[str, ...]](ClassH[S1, S2]):
+    def method1(self, *args: int | str) -> None: ...
