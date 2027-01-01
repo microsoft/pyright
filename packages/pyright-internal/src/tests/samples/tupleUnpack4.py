@@ -66,6 +66,7 @@ def func4(t: tuple[bytes, *U], u: tuple[int, *V, int]):
 def func5(t: tuple[bytes, *U], u: tuple[int, *V, int], w: tuple[int, *E]):
     reveal_type(t[1], expected_text="int")
     reveal_type(t[-1], expected_text="str")
+    reveal_type(u[1], expected_text="object | int")
     reveal_type(u[-1], expected_text="int")
     reveal_type(w[0], expected_text="int")
 
@@ -161,6 +162,7 @@ def func12(t: tuple[*V], f: Callable[[], None]):
 def func13(t: tuple[bytes, *U], f: Callable[[bytes, int], None]):
     # This should generate an error.
     f(*t)
+
 
 def func14(*args: *tuple[str, *T, str]) -> T: ...
 
@@ -368,3 +370,26 @@ class ClassH[S1: tuple[int, ...], S2: tuple[str, ...]]:
 
 class ClassI[S1: tuple[int, ...], S2: tuple[str, ...]](ClassH[S1, S2]):
     def method1(self, *args: int | str) -> None: ...
+
+
+def func40[S: tuple[int, *tuple[str, ...]]](t: tuple[*S]):
+    *prefix, last = t
+    reveal_type(prefix, expected_text="list[int | str]")
+    reveal_type(last, expected_text="int | str")
+    reveal_type(t[-1], expected_text="int | str")
+
+
+def func41[S: tuple[str, ...]](t: tuple[*S, int]):
+    match t:
+        case [first, *suffix]:
+            reveal_type(first, expected_text="str | int")
+            reveal_type(suffix, expected_text="list[str | int]")
+
+
+def func42[S1: tuple[int, ...], S2: tuple[str, ...]](t: tuple[*S1, *S2]):
+    reveal_type(t[-1], expected_text="int | str")
+    *prefix, last = t
+    reveal_type(last, expected_text="int | str")
+    match t:
+        case [*_, x]:
+            reveal_type(x, expected_text="int | str")

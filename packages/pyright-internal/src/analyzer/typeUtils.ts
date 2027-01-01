@@ -1492,6 +1492,57 @@ export function isTupleIndexUnambiguous(tupleTypeArgs: TupleTypeArg[], index: nu
     return index < upperIndexLimit;
 }
 
+// Unpacks a tuple with an unbounded entry into itemCount items, where the item
+// at unpackIndex uses the iterable unpacking operator. Returns the type each
+// item receives from the tuple's entries, or undefined if the tuple has no
+// unbounded entry.
+export function getUnboundedTupleUnpackItemTypes(
+    tupleTypeArgs: TupleTypeArg[],
+    itemCount: number,
+    unpackIndex: number
+): Type[] | undefined {
+    if (!tupleTypeArgs.some((t) => t.isUnbounded)) {
+        return undefined;
+    }
+
+    const suffixCount = itemCount - unpackIndex - 1;
+
+    // Finds the offsets from one end of the tuple that an entry's elements can
+    // have, given the entries between it and that end.
+    const getOffsetRange = (typeArg: TupleTypeArg, entriesBetween: TupleTypeArg[]) => {
+        const min = entriesBetween.filter((t) => !t.isUnbounded).length;
+        return { min, max: typeArg.isUnbounded || entriesBetween.some((t) => t.isUnbounded) ? Infinity : min };
+    };
+
+    const startOffsets = tupleTypeArgs.map((t, index) => getOffsetRange(t, tupleTypeArgs.slice(0, index)));
+    const endOffsets = tupleTypeArgs.map((t, index) => getOffsetRange(t, tupleTypeArgs.slice(index + 1)));
+
+    const itemTypes: Type[] = [];
+
+    for (let itemIndex = 0; itemIndex < itemCount; itemIndex++) {
+        const overlappingTypeArgs = tupleTypeArgs.filter((_, index) => {
+            const start = startOffsets[index];
+            const end = endOffsets[index];
+
+            if (itemIndex === unpackIndex) {
+                return start.max >= unpackIndex && end.max >= suffixCount;
+            }
+
+            // The tuple needs an element for each item that isn't unpacked.
+            if (itemIndex < unpackIndex) {
+                return start.min <= itemIndex && itemIndex <= start.max && itemIndex + 1 + end.max >= itemCount - 1;
+            }
+
+            const endOffset = itemCount - 1 - itemIndex;
+            return end.min <= endOffset && endOffset <= end.max && endOffset + 1 + start.max >= itemCount - 1;
+        });
+
+        itemTypes.push(combineTypes(overlappingTypeArgs.map((t) => t.type)));
+    }
+
+    return itemTypes;
+}
+
 // Partially specializes a type within the context of a specified
 // (presumably specialized) class. Optionally specializes the `Self`
 // type variables, replacing them with selfClass.
