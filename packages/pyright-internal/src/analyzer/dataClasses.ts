@@ -811,7 +811,9 @@ export function synthesizeDataClassMethods(
         }
 
         symbolTable.set('__init__', Symbol.createWithType(SymbolFlags.ClassMember, initType));
-        symbolTable.set('__new__', Symbol.createWithType(SymbolFlags.ClassMember, newType));
+        if (!symbolTable.has('__new__')) {
+            symbolTable.set('__new__', Symbol.createWithType(SymbolFlags.ClassMember, newType));
+        }
 
         if (replaceType) {
             if (synthesizeDunderReplace) {
