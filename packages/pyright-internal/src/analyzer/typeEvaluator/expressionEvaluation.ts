@@ -109,6 +109,7 @@ import {
     derivesFromAnyOrUnknown,
     derivesFromClassRecursive,
     doForEachSubtype,
+    expandUnpackedTypeVarsInTupleArgs,
     getGeneratorTypeArgs,
     getGeneratorYieldType,
     getSpecializedTupleType,
@@ -1263,14 +1264,13 @@ export function createExpressionEvaluation(context: Context) {
                 const tupleType = getSpecializedTupleType(baseType);
 
                 if (tupleType && tupleType.priv.tupleTypeArgs) {
-                    if (isTupleIndexUnambiguous(tupleType, indexValue)) {
-                        if (indexValue >= 0 && indexValue < tupleType.priv.tupleTypeArgs.length) {
-                            return { type: tupleType.priv.tupleTypeArgs[indexValue].type };
-                        } else if (indexValue < 0 && tupleType.priv.tupleTypeArgs.length + indexValue >= 0) {
-                            return {
-                                type: tupleType.priv.tupleTypeArgs[tupleType.priv.tupleTypeArgs.length + indexValue]
-                                    .type,
-                            };
+                    const tupleTypeArgs = expandUnpackedTypeVarsInTupleArgs(tupleType.priv.tupleTypeArgs);
+
+                    if (isTupleIndexUnambiguous(tupleTypeArgs, indexValue)) {
+                        if (indexValue >= 0 && indexValue < tupleTypeArgs.length) {
+                            return { type: tupleTypeArgs[indexValue].type };
+                        } else if (indexValue < 0 && tupleTypeArgs.length + indexValue >= 0) {
+                            return { type: tupleTypeArgs[tupleTypeArgs.length + indexValue].type };
                         }
                     }
                 }
@@ -2525,7 +2525,7 @@ export function createExpressionEvaluation(context: Context) {
                 );
 
                 if (isClassInstance(combinedArgType) && isTupleClass(combinedArgType)) {
-                    const tupleTypeArgs = combinedArgType.priv.tupleTypeArgs ?? [];
+                    const tupleTypeArgs = expandUnpackedTypeVarsInTupleArgs(combinedArgType.priv.tupleTypeArgs ?? []);
 
                     if (tupleTypeArgs.length !== 1 || !tupleTypeArgs[0].isUnbounded) {
                         for (const tupleTypeArg of tupleTypeArgs) {

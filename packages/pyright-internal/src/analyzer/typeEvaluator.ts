@@ -301,6 +301,7 @@ import {
     derivesFromStdlibClass,
     doForEachSubtype,
     ensureSignaturesAreUnique,
+    expandUnpackedTypeVarsInTupleArgs,
     getSpecializedTupleType,
     getTypeCondition,
     getTypeVarArgsRecursive,
@@ -2801,11 +2802,12 @@ export function createTypeEvaluator(
             // Is this subtype a tuple?
             const tupleType = getSpecializedTupleType(subtype);
             if (tupleType && tupleType.priv.tupleTypeArgs) {
-                const sourceEntryTypes = tupleType.priv.tupleTypeArgs.map((t) =>
+                const tupleTypeArgs = expandUnpackedTypeVarsInTupleArgs(tupleType.priv.tupleTypeArgs);
+                const sourceEntryTypes = tupleTypeArgs.map((t) =>
                     addConditionToType(t.type, getTypeCondition(subtype), { skipSelfCondition: true })
                 );
 
-                const unboundedIndex = tupleType.priv.tupleTypeArgs.findIndex((t) => t.isUnbounded);
+                const unboundedIndex = tupleTypeArgs.findIndex((t) => t.isUnbounded);
 
                 if (unboundedIndex >= 0) {
                     if (sourceEntryTypes.length < targetTypes.length) {
