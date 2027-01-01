@@ -1825,7 +1825,25 @@ export class AnalyzerService {
         }
 
         if (this._primaryConfigFileUri) {
-            this._configFileWatcher = this.fs.createFileSystemWatcher(this._extendedConfigFileUris, (event) => {
+            const watchUris = [...this._extendedConfigFileUris];
+            // When pyproject.toml is auto-discovered, a newly created pyrightconfig.json
+            // takes precedence over it and must trigger a config reload.
+            if (!this._commandLineOptions?.configFilePath && this._primaryConfigFileUri.fileName === pyprojectTomlName) {
+                const candidateConfigUris = [this._primaryConfigFileUri.getDirectory().resolvePaths(configFileName)];
+                if (
+                    !this._executionRootUri.isEmpty() &&
+                    !this._executionRootUri.equals(this._primaryConfigFileUri.getDirectory())
+                ) {
+                    candidateConfigUris.push(this._executionRootUri.resolvePaths(configFileName));
+                }
+                for (const candidateConfigUri of candidateConfigUris) {
+                    if (!watchUris.some((uri) => uri.equals(candidateConfigUri))) {
+                        watchUris.push(candidateConfigUri);
+                    }
+                }
+            }
+
+            this._configFileWatcher = this.fs.createFileSystemWatcher(watchUris, (event) => {
                 if (this._verboseOutput) {
                     this._console.info(`Received fs event '${event}' for config file`);
                 }
@@ -1876,13 +1894,16 @@ export class AnalyzerService {
         this._updateConfigFileWatcher();
 
         if (this._primaryConfigFileUri) {
-            this._console.info(`Reloading configuration file at ${this._primaryConfigFileUri.toUserVisibleString()}`);
-
             const host = this._backgroundAnalysisProgram.host;
 
             // We can't just reload config file when it is changed; we need to consider
             // command line options as well to construct new config Options.
             const configOptions = this._getConfigOptions(host, this._commandLineOptions!);
+            if (this._primaryConfigFileUri) {
+                this._console.info(
+                    `Reloading configuration file at ${this._primaryConfigFileUri.toUserVisibleString()}`
+                );
+            }
             this._backgroundAnalysisProgram.setConfigOptions(configOptions);
 
             this.applyConfigOptions(host);
