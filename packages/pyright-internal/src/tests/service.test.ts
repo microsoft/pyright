@@ -1062,6 +1062,100 @@ test('file changes cause semantic update', () => {
     assert.strictEqual(openFile.semanticVersion, oldSemanticVersion + 1);
 });
 
+test.each([
+    ['without [tool.pyright]', '[project]\nname = "app"\nversion = "0.1.0"\n'],
+    ['with [tool.pyright]', '[tool.pyright]\ntypeCheckingMode = "basic"\n'],
+])('new pyrightconfig.json overrides pyproject.toml %s when watching for config changes', async (_label, pyproject) => {
+    const code = `
+// @filename: pyproject.toml
+//// ${pyproject.trimEnd().replace(/\n/g, '\n//// ')}
+//
+// @filename: main.py
+//// def f(x):
+////     return x
+`;
+    const state = parseAndGetTestState(code, '/projectRoot').state;
+    const origCreateWatcher = state.testFS.createFileSystemWatcher.bind(state.testFS);
+    const activeWatchers: Array<{ paths: Uri[]; listener: (event: any, path: string) => void; closed: boolean }> = [];
+    jest.spyOn(state.testFS, 'createFileSystemWatcher').mockImplementation((paths, listener) => {
+        const entry = { paths, listener, closed: false };
+        activeWatchers.push(entry);
+        const w = origCreateWatcher(paths, listener);
+        return {
+            close() {
+                entry.closed = true;
+                w.close();
+            },
+        };
+    });
+
+    const projectRootUri = Uri.file('/projectRoot', state.serviceProvider);
+    const cmdOptions = new CommandLineOptions('/projectRoot', /* fromLanguageServer */ true);
+    cmdOptions.languageServerSettings.watchForConfigChanges = true;
+    state.workspace.service.setOptions(cmdOptions);
+
+    assert.strictEqual(state.testFS.existsSync(projectRootUri.resolvePaths('pyproject.toml')), true);
+    assert.notStrictEqual(state.workspace.service.getConfigOptions().diagnosticRuleSet.reportUnknownParameterType, 'error');
+
+    const configUri = projectRootUri.resolvePaths('pyrightconfig.json');
+    state.testFS.writeFileSync(configUri, '{ "typeCheckingMode": "strict" }');
+    for (const w of activeWatchers.filter((x) => !x.closed)) {
+        if (w.paths.some((p) => configUri.startsWith(p))) {
+            w.listener('add', configUri.getFilePath());
+        }
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, 200));
+
+    assert.strictEqual(state.workspace.service.getConfigOptions().diagnosticRuleSet.reportUnknownParameterType, 'error');
+});
+
+test('explicit pyproject.toml configFilePath ignores newly created pyrightconfig.json', async () => {
+    const code = `
+// @filename: pyproject.toml
+//// [tool.pyright]
+//// typeCheckingMode = "basic"
+//
+// @filename: main.py
+//// def f(x):
+////     return x
+`;
+    const state = parseAndGetTestState(code, '/projectRoot').state;
+    const origCreateWatcher = state.testFS.createFileSystemWatcher.bind(state.testFS);
+    const activeWatchers: Array<{ paths: Uri[]; listener: (event: any, path: string) => void; closed: boolean }> = [];
+    jest.spyOn(state.testFS, 'createFileSystemWatcher').mockImplementation((paths, listener) => {
+        const entry = { paths, listener, closed: false };
+        activeWatchers.push(entry);
+        const w = origCreateWatcher(paths, listener);
+        return {
+            close() {
+                entry.closed = true;
+                w.close();
+            },
+        };
+    });
+
+    const projectRootUri = Uri.file('/projectRoot', state.serviceProvider);
+    const cmdOptions = new CommandLineOptions('/projectRoot', /* fromLanguageServer */ true);
+    cmdOptions.configFilePath = projectRootUri.resolvePaths('pyproject.toml').getFilePath();
+    cmdOptions.languageServerSettings.watchForConfigChanges = true;
+    state.workspace.service.setOptions(cmdOptions);
+
+    assert.strictEqual(state.testFS.existsSync(projectRootUri.resolvePaths('pyproject.toml')), true);
+
+    const configUri = projectRootUri.resolvePaths('pyrightconfig.json');
+    state.testFS.writeFileSync(configUri, '{ "typeCheckingMode": "strict" }');
+    for (const w of activeWatchers.filter((x) => !x.closed)) {
+        if (w.paths.some((p) => configUri.startsWith(p))) {
+            w.listener('add', configUri.getFilePath());
+        }
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, 200));
+
+    assert.notStrictEqual(state.workspace.service.getConfigOptions().diagnosticRuleSet.reportUnknownParameterType, 'error');
+});
+
 function parseAndGetTestState(...args: Parameters<typeof parseTestState>) {
     const result = parseTestState(...args);
     testStates.push(result.state);
