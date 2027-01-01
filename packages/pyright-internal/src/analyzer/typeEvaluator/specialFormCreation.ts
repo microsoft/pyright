@@ -63,6 +63,7 @@ import {
     isUnion,
     isUnknown,
     isUnpackedClass,
+    isUnpackedTypeVar,
     isUnpackedTypeVarTuple,
     LiteralValue,
     NeverType,
@@ -90,7 +91,6 @@ import {
     isNoneTypeClass,
     isTupleClass,
     isTypeAliasPlaceholder,
-    isUnboundedTupleClass,
     isVarianceOfTypeArgCompatible,
     mapSubtypes,
     requiresSpecialization,
@@ -99,6 +99,7 @@ import {
     transformPossibleRecursiveTypeAlias,
     validateTypeVarDefault,
 } from '../typeUtils';
+import { getAmbiguousUnpackedTypeVarIndices } from './tupleUnpacking';
 
 interface Context {
     readonly addDiagnostic: TypeEvaluator['addDiagnostic'];
@@ -451,10 +452,9 @@ export function createSpecialFormCreation(context: Context) {
                     sawUnpacked = true;
                 };
 
-                typeList.forEach((entry, index) => {
+                const params = typeList.map((entry) => {
                     let entryType = entry.type;
                     let paramCategory: ParamCategory = ParamCategory.Simple;
-                    const paramName = `__p${index.toString()}`;
 
                     if (isTypeVarTuple(entryType)) {
                         validateTypeVarTupleIsUnpacked(entryType, entry.node);
@@ -471,18 +471,87 @@ export function createSpecialFormCreation(context: Context) {
                             ) {
                                 noteSawUnpacked(entry);
                             }
+                        } else if (isUnpackedTypeVar(entryType)) {
+                            paramCategory = ParamCategory.ArgsList;
                         }
                     } else {
                         entryType = UnknownType.create();
                     }
 
+                    return { category: paramCategory, type: convertToInstance(entryType) };
+                });
+
+                if (!reportedUnpackedError) {
+                    const ambiguousIndices = getAmbiguousUnpackedTypeVarIndices(
+                        params.map((param) => ({ type: param.type, isUnbounded: false }))
+                    );
+
+                    if (ambiguousIndices) {
+                        const [leftIndex, rightIndex] = ambiguousIndices;
+                        addDiagnostic(
+                            DiagnosticRule.reportInvalidTypeForm,
+                            LocMessage.unpackedTypeVarAmbiguous().format({
+                                leftType: printType(params[leftIndex].type),
+                                rightType: printType(params[rightIndex].type),
+                            }),
+                            typeList[rightIndex].node
+                        );
+                        isValidTypeForm = false;
+                    }
+                }
+
+                const variadicIndices = params
+                    .map((param, index) => {
+                        if (
+                            isUnpackedTypeVar(param.type) ||
+                            isTypeVarTuple(param.type) ||
+                            (isUnpackedClass(param.type) &&
+                                param.type.priv.tupleTypeArgs?.some(
+                                    (t) => t.isUnbounded || isUnpackedTypeVar(t.type) || isTypeVarTuple(t.type)
+                                ))
+                        ) {
+                            return index;
+                        }
+
+                        return -1;
+                    })
+                    .filter((index) => index >= 0);
+
+                if (
+                    variadicIndices.length > 1 &&
+                    variadicIndices.some(
+                        (index) =>
+                            isUnpackedTypeVar(params[index].type) ||
+                            (isUnpackedClass(params[index].type) &&
+                                params[index].type.priv.tupleTypeArgs?.some((t) => isUnpackedTypeVar(t.type)))
+                    )
+                ) {
+                    // Combine the parameters from the first entry of indeterminate
+                    // length through the last into one *args: *tuple[...] parameter.
+                    const firstIndex = variadicIndices[0];
+                    const lastIndex = variadicIndices[variadicIndices.length - 1];
+                    const combinedTypeArgs = params
+                        .slice(firstIndex, lastIndex + 1)
+                        .flatMap((param) =>
+                            isUnpackedClass(param.type) && param.type.priv.tupleTypeArgs
+                                ? param.type.priv.tupleTypeArgs
+                                : [{ type: param.type, isUnbounded: false }]
+                        );
+
+                    params.splice(firstIndex, lastIndex - firstIndex + 1, {
+                        category: ParamCategory.ArgsList,
+                        type: makeTupleObject(context, combinedTypeArgs, /* isUnpacked */ true),
+                    });
+                }
+
+                params.forEach((param, index) => {
                     FunctionType.addParam(
                         functionType,
                         FunctionParam.create(
-                            paramCategory,
-                            convertToInstance(entryType),
+                            param.category,
+                            param.type,
                             FunctionParamFlags.NameSynthesized | FunctionParamFlags.TypeDeclared,
-                            paramName
+                            `__p${index.toString()}`
                         )
                     );
                 });
@@ -1069,7 +1138,7 @@ export function createSpecialFormCreation(context: Context) {
                                     LocMessage.typeVarTupleContext(),
                                     typeArgs[0].node
                                 );
-                            } else if (isUnpackedClass(typeArgs[0].type)) {
+                            } else if (isUnpackedClass(typeArgs[0].type) || isUnpackedTypeVar(typeArgs[0].type)) {
                                 addDiagnostic(
                                     DiagnosticRule.reportInvalidTypeForm,
                                     LocMessage.ellipsisAfterUnpacked(),
@@ -1085,7 +1154,11 @@ export function createSpecialFormCreation(context: Context) {
                         }
                         validateTypeVarTupleIsUnpacked(typeArg.type, typeArg.node);
                     } else if (paramLimit === undefined && isUnpackedClass(typeArg.type)) {
-                        if (isUnboundedTupleClass(typeArg.type)) {
+                        if (
+                            typeArg.type.priv.tupleTypeArgs?.some(
+                                (t) => t.isUnbounded || isUnpackedTypeVarTuple(t.type)
+                            )
+                        ) {
                             noteSawUnpacked(typeArg);
                         }
                         validateTypeArg(typeArg, { allowUnpackedTuples: true });
@@ -1093,6 +1166,27 @@ export function createSpecialFormCreation(context: Context) {
                         validateTypeArg(typeArg);
                     }
                 });
+
+                if (paramLimit === undefined && !reportedUnpackedError) {
+                    const ambiguousIndices = getAmbiguousUnpackedTypeVarIndices(
+                        typeArgs.map((t) => ({
+                            type: isUnpackedClass(t.type) ? t.type : convertToInstance(t.type),
+                            isUnbounded: false,
+                        }))
+                    );
+
+                    if (ambiguousIndices) {
+                        const [leftIndex, rightIndex] = ambiguousIndices;
+                        addDiagnostic(
+                            DiagnosticRule.reportInvalidTypeForm,
+                            LocMessage.unpackedTypeVarAmbiguous().format({
+                                leftType: printType(convertToInstance(typeArgs[leftIndex].type)),
+                                rightType: printType(convertToInstance(typeArgs[rightIndex].type)),
+                            }),
+                            typeArgs[rightIndex].node
+                        );
+                    }
+                }
             }
         }
 

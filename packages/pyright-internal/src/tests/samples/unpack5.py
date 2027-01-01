@@ -13,16 +13,14 @@ def test_suffix():
     reveal_type(a3, expected_text="bool")
 
     *b1, b2, b3 = suffix()
-    # This case is ambiguous.
-    reveal_type(b1, expected_text="list[int]")
-    reveal_type(b2, expected_text="str")
-    reveal_type(b3, expected_text="bool")
+    reveal_type(b1, expected_text="list[int | str | bool]")
+    reveal_type(b2, expected_text="int | str | bool")
+    reveal_type(b3, expected_text="str | bool")
 
     c1, *c2, c3 = suffix()
-    # This case is ambiguous.
     reveal_type(c1, expected_text="int")
-    reveal_type(c2, expected_text="list[str]")
-    reveal_type(c3, expected_text="bool")
+    reveal_type(c2, expected_text="list[str | bool]")
+    reveal_type(c3, expected_text="str | bool")
 
     d1, d2, *d3 = suffix()
     reveal_type(d1, expected_text="int")
@@ -46,16 +44,14 @@ def test_prefix():
     reveal_type(b3, expected_text="bool")
 
     c1, *c2, c3 = prefix()
-    # This case is ambiguous.
-    reveal_type(c1, expected_text="int")
-    reveal_type(c2, expected_text="list[str]")
+    reveal_type(c1, expected_text="int | str")
+    reveal_type(c2, expected_text="list[int | str]")
     reveal_type(c3, expected_text="bool")
 
     d1, d2, *d3 = prefix()
-    # This case is ambiguous.
-    reveal_type(d1, expected_text="int")
-    reveal_type(d2, expected_text="str")
-    reveal_type(d3, expected_text="list[bool]")
+    reveal_type(d1, expected_text="int | str")
+    reveal_type(d2, expected_text="int | str | bool")
+    reveal_type(d3, expected_text="list[int | str | bool]")
 
 
 def middle() -> tuple[int, *tuple[str, ...], bool]:
@@ -69,9 +65,8 @@ def test_middle():
     reveal_type(a3, expected_text="bool")
 
     *b1, b2, b3 = middle()
-    # This case is ambiguous.
-    reveal_type(b1, expected_text="list[int]")
-    reveal_type(b2, expected_text="str")
+    reveal_type(b1, expected_text="list[int | str]")
+    reveal_type(b2, expected_text="int | str")
     reveal_type(b3, expected_text="bool")
 
     c1, *c2, c3 = middle()
@@ -80,7 +75,6 @@ def test_middle():
     reveal_type(c3, expected_text="bool")
 
     d1, d2, *d3 = middle()
-    # This case is ambiguous.
     reveal_type(d1, expected_text="int")
-    reveal_type(d2, expected_text="str")
-    reveal_type(d3, expected_text="list[bool]")
+    reveal_type(d2, expected_text="str | bool")
+    reveal_type(d3, expected_text="list[str | bool]")

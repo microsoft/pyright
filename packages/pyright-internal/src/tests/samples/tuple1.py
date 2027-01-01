@@ -192,7 +192,7 @@ def func13(
     reveal_type(v14, expected_text="int")
 
     v15 = e[1]
-    reveal_type(v15, expected_text="int | str | float")
+    reveal_type(v15, expected_text="str | float")
 
     v16 = f[0]
     reveal_type(v16, expected_text="int")
@@ -289,7 +289,7 @@ def func21(x: tuple[Any, ...], *args: *Ts) -> tuple[*Ts]:
 
 
 def func22(x: tuple[*tuple[int, ...], float, str]):
-    reveal_type(x[0], expected_text="int | float | str")
+    reveal_type(x[0], expected_text="int | float")
     reveal_type(x[-1], expected_text="str")
     reveal_type(x[-2], expected_text="float")
     reveal_type(x[-3], expected_text="int")
@@ -310,3 +310,15 @@ def func33(a: tuple[int, int, int, *tuple[Any, ...]]) -> tuple[int, ...]:
 def func34(a: tuple[int, int, *tuple[Any, ...]]) -> tuple[int]:
     # This should generate an error.
     return a
+
+
+def func35(
+    a: tuple[int, *tuple[str, ...]],
+    b: tuple[int, *tuple[str, ...], bytes],
+    c: tuple[*tuple[str, ...], bytes],
+):
+    reveal_type(a[-1], expected_text="int | str")
+    reveal_type(a[-2], expected_text="int | str")
+    reveal_type(b[-1], expected_text="bytes")
+    reveal_type(b[-2], expected_text="int | str")
+    reveal_type(c[-2], expected_text="str")

@@ -23,10 +23,12 @@ import {
     isTypeSame,
     isTypeVarTuple,
     isUnpackedClass,
+    isUnpackedTypeVar,
+    TupleTypeArg,
     Type,
     TypeVarType,
 } from './types';
-import { doForEachSubtype, partiallySpecializeType } from './typeUtils';
+import { doForEachSubtype, expandUnpackedTypeVarsInTupleArgs, partiallySpecializeType } from './typeUtils';
 
 export function isTypedKwargs(param: FunctionParam, effectiveParamType: Type): boolean {
     return (
@@ -82,6 +84,10 @@ export interface ParamListDetailsOptions {
     // suggests that this should be disallowed for calls whereas it
     // explicitly says this is allowed for callable assignment rules.
     disallowExtraKwargsForTd?: boolean;
+
+    // Should a free unpacked TypeVar in *args be expanded into the
+    // entries of its tuple upper bound?
+    expandUnpackedTypeVars?: boolean;
 }
 
 // Examines the input parameters within a function signature and creates a
@@ -171,12 +177,45 @@ export function getParamListDetails(type: FunctionType, options?: ParamListDetai
         if (param.category === ParamCategory.ArgsList) {
             // If this is an unpacked tuple, expand the entries.
             const paramType = FunctionType.getParamType(type, index);
-            if (param.name && isUnpackedClass(paramType) && paramType.priv.tupleTypeArgs) {
+            let tupleTypeArgs = isUnpackedClass(paramType) ? paramType.priv.tupleTypeArgs : undefined;
+
+            if (options?.expandUnpackedTypeVars) {
+                // Leave a bound TypeVar unexpanded, since it stands for one tuple
+                // that can be narrower than its upper bound.
+                const expandTypeArgs = (typeArgs: TupleTypeArg[]) =>
+                    typeArgs.flatMap((t) =>
+                        isUnpackedTypeVar(t.type) && !TypeVarType.isBound(t.type)
+                            ? expandUnpackedTypeVarsInTupleArgs([t])
+                            : [t]
+                    );
+
+                if (tupleTypeArgs) {
+                    tupleTypeArgs = expandTypeArgs(tupleTypeArgs);
+                } else if (isUnpackedTypeVar(paramType)) {
+                    const unexpandedTypeArg = { type: paramType, isUnbounded: false };
+                    const expandedTypeArgs = expandTypeArgs([unexpandedTypeArg]);
+                    if (expandedTypeArgs[0] !== unexpandedTypeArg) {
+                        tupleTypeArgs = expandedTypeArgs;
+                    }
+                }
+            }
+
+            // Keep a *tuple[...] with more than one entry of indeterminate length
+            // as one *args parameter, since a parameter list has only one.
+            if (
+                tupleTypeArgs &&
+                tupleTypeArgs.filter((t) => isTypeVarTuple(t.type) || isUnpackedTypeVar(t.type) || t.isUnbounded)
+                    .length > 1
+            ) {
+                tupleTypeArgs = undefined;
+            }
+
+            if (param.name && tupleTypeArgs) {
                 const addToPositionalOnly = index < result.positionOnlyParamCount;
 
-                paramType.priv.tupleTypeArgs.forEach((tupleArg, tupleIndex) => {
+                tupleTypeArgs.forEach((tupleArg, tupleIndex) => {
                     const category =
-                        isTypeVarTuple(tupleArg.type) || tupleArg.isUnbounded
+                        isTypeVarTuple(tupleArg.type) || isUnpackedTypeVar(tupleArg.type) || tupleArg.isUnbounded
                             ? ParamCategory.ArgsList
                             : ParamCategory.Simple;
 

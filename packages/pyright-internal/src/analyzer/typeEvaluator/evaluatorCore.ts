@@ -72,6 +72,7 @@ import {
     isUnknown,
     isUnpacked,
     isUnpackedClass,
+    isUnpackedTypeVar,
     LiteralValue,
     maxTypeRecursionCount,
     OverloadedType,
@@ -92,10 +93,12 @@ import {
     derivesFromClassRecursive,
     derivesFromStdlibClass,
     doForEachSubtype,
+    expandUnpackedTypeVarsInTupleArgs,
     getTypeVarArgsRecursive,
     getUnknownTypeForCallable,
     InferenceContext,
     isEffectivelyInstantiable,
+    isIndeterminateLengthTupleArg,
     isLiteralType,
     isNoneInstance,
     isOptionalType,
@@ -110,6 +113,7 @@ import {
     stripTypeForm,
 } from '../typeUtils';
 import type { createSpecialFormCreation } from './specialFormCreation';
+import { applyUnpackToTupleLike, getAmbiguousUnpackedTypeVarIndices } from './tupleUnpacking';
 
 interface Context {
     readonly createSpecializedClassType: ReturnType<typeof createSpecialFormCreation>['createSpecializedClassType'];
@@ -712,6 +716,13 @@ export function createEvaluatorCore(contextDependencies: Context) {
                 possibleUnpackedTuple = typeResult.type;
             }
 
+            const unpackedTypeVar =
+                typeResult.unpackedType &&
+                isTypeVar(typeResult.unpackedType) &&
+                !isTypeVarTuple(typeResult.unpackedType)
+                    ? applyUnpackToTupleLike(typeResult.unpackedType)
+                    : undefined;
+
             // Is this an unpacked tuple? If so, we can append the individual
             // unpacked entries onto the new tuple. If it's not an upacked tuple
             // but some other iterator (e.g. a List), we won't know the number of
@@ -730,11 +741,25 @@ export function createEvaluatorCore(contextDependencies: Context) {
                 }
             } else if (isNever(typeResult.type) && typeResult.isIncomplete && !typeResult.unpackedType) {
                 entryTypes.push({ type: UnknownType.create(/* isIncomplete */ true), isUnbounded: false });
+            } else if (unpackedTypeVar) {
+                entryTypes.push({ type: unpackedTypeVar, isUnbounded: false });
             } else {
                 let entryType = convertSpecialFormToRuntimeValue(typeResult.type, EvalFlags.None, convertModule);
                 entryType = stripLiterals ? stripTypeForm(stripLiteralValue(entryType)) : entryType;
                 entryTypes.push({ type: entryType, isUnbounded: !!typeResult.unpackedType });
             }
+        }
+
+        // If keeping the unpacked TypeVars would make the start of an entry
+        // ambiguous, as in (*t, *t), replace each one of indeterminate length
+        // with its bound's entries.
+        if (getAmbiguousUnpackedTypeVarIndices(entryTypes)) {
+            const expandedEntryTypes = entryTypes.flatMap((t) =>
+                isUnpackedTypeVar(t.type) && isIndeterminateLengthTupleArg(t)
+                    ? expandUnpackedTypeVarsInTupleArgs([t])
+                    : [t]
+            );
+            entryTypes.splice(0, entryTypes.length, ...expandedEntryTypes);
         }
 
         // If there are multiple unbounded entries, combine all of them into a single
@@ -1144,7 +1169,9 @@ export function createEvaluatorCore(contextDependencies: Context) {
                     return ClassType.cloneForPacked(type);
                 }
 
-                return makeTupleObject(evaluatorInterface, [{ type, isUnbounded: !isTypeVarTuple(type) }]);
+                return makeTupleObject(evaluatorInterface, [
+                    { type, isUnbounded: !(isTypeVarTuple(type) || isUnpackedTypeVar(type)) },
+                ]);
             }
 
             case ParamCategory.KwargsDict: {
