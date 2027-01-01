@@ -290,6 +290,26 @@ def test35(t: tuple[*tuple[Any, ...], int]):
     func25(t)
 
 
+def test36[S: tuple[int, ...]](s: S, t: tuple[str, *S]) -> tuple[*S, Literal[1]]:
+    reveal_type((*s, 1), expected_text="tuple[*S@test36, Literal[1]]")
+    reveal_type((1, *t), expected_text="tuple[Literal[1], str, *S@test36]")
+    return (*s, 1)
+
+
+def test37[S: tuple[int, str], T: tuple[int, ...]](s: S, t: T, u: tuple[bytes, ...]) -> tuple[*S, *T, *S]:
+    reveal_type((*s, *s), expected_text="tuple[*S@test37, *S@test37]")
+    reveal_type((*s, *t), expected_text="tuple[*S@test37, *T@test37]")
+    reveal_type((*t, *t), expected_text="tuple[int, ...]")
+    reveal_type((*t, *u), expected_text="tuple[*T@test37, *tuple[bytes, ...]]")
+    return (*s, *t, *s)
+
+
+def test38[S: tuple[int, ...]](s: S) -> S:
+    # This should generate an error.
+    v: tuple[*S] = (*s, 1)
+    return s
+
+
 def func26[S1: tuple[object, ...], S2: tuple[str, ...]](t: tuple[*S1, int, *S2, int]) -> tuple[S1, S2]: ...
 
 
