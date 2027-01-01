@@ -257,6 +257,7 @@ import {
     isUnknown,
     isUnpacked,
     isUnpackedClass,
+    isUnpackedTypeVar,
     isUnpackedTypeVarTuple,
     LiteralValue,
     maxTypeRecursionCount,
@@ -324,6 +325,7 @@ import {
     isProperty,
     isSentinelLiteral,
     isTupleClass,
+    isTupleGradualForm,
     isTypeAliasPlaceholder,
     isTypeAliasRecursive,
     isTypeVarSame,
@@ -9420,7 +9422,8 @@ export function createTypeEvaluator(
         let isTypeVarTupleFullyMatched = false;
 
         // Expand any unpacked tuples in the arg list.
-        argList = expressionEvaluation.expandArgList(argList);
+        const unpackedTypeVarArgs = new Map<Arg, TupleTypeArg>();
+        argList = expressionEvaluation.expandArgList(argList, unpackedTypeVarArgs);
 
         // Construct an object that racks which parameters have been assigned arguments.
         const paramTracker = new ParamAssignmentTracker(paramDetails.params);
@@ -9729,6 +9732,11 @@ export function createTypeEvaluator(
                     }
 
                     if (funcArg) {
+                        const unpackedTypeVarArg = unpackedTypeVarArgs.get(argList[argIndex]);
+                        if (unpackedTypeVarArg) {
+                            unpackedTypeVarArgs.set(funcArg, unpackedTypeVarArg);
+                        }
+
                         validateArgTypeParams.push({
                             paramCategory: paramInfo.param.category,
                             paramType,
@@ -10374,7 +10382,29 @@ export function createTypeEvaluator(
                 const variadicArgs = validateArgTypeParams.filter((argParam) => argParam.mapsToVarArgList);
 
                 if (isUnpacked(paramType) && (!isTypeVarTuple(paramType) || !paramType.priv.isInUnion)) {
-                    const tupleTypeArgs: TupleTypeArg[] = variadicArgs.map((argParam) => {
+                    const tupleTypeArgs: TupleTypeArg[] = [];
+
+                    variadicArgs.forEach((argParam) => {
+                        // Keep an unpacked TypeVar argument whole, so the TypeVar
+                        // rather than its bound is assigned to the parameter.
+                        const unpackedTypeVarArg = unpackedTypeVarArgs.get(argParam.argument);
+                        if (
+                            unpackedTypeVarArg &&
+                            (isUnpackedTypeVar(paramType) ||
+                                (isUnpackedClass(paramType) &&
+                                    paramType.priv.tupleTypeArgs?.some((t) => isUnpackedTypeVar(t.type)))) &&
+                            !validateArgTypeParams.some(
+                                (other) =>
+                                    !other.mapsToVarArgList &&
+                                    unpackedTypeVarArgs.get(other.argument) === unpackedTypeVarArg
+                            )
+                        ) {
+                            if (!tupleTypeArgs.includes(unpackedTypeVarArg)) {
+                                tupleTypeArgs.push(unpackedTypeVarArg);
+                            }
+                            return;
+                        }
+
                         const argType = getTypeOfArg(argParam.argument, /* inferenceContext */ undefined).type;
 
                         const containsTypeVarTuple =
@@ -10400,17 +10430,17 @@ export function createTypeEvaluator(
                             reportedArgError = true;
                         }
 
-                        return {
+                        tupleTypeArgs.push({
                             type: argType,
                             isUnbounded: argParam.argument.argCategory === ArgCategory.UnpackedList,
-                        };
+                        });
                     });
 
                     let specializedTuple: Type | undefined;
                     if (tupleTypeArgs.length === 1 && !tupleTypeArgs[0].isUnbounded) {
                         const entryType = tupleTypeArgs[0].type;
 
-                        if (isUnpacked(entryType)) {
+                        if (isUnpacked(entryType) && !isUnpackedTypeVar(entryType)) {
                             specializedTuple = makePacked(entryType);
                         }
                     }
@@ -10419,9 +10449,20 @@ export function createTypeEvaluator(
                         specializedTuple = makeTupleObject(evaluatorInterface, tupleTypeArgs, /* isUnpacked */ false);
                     }
 
+                    // Compare the arguments against the tuple form of a bound TypeVar
+                    // parameter, since the bare TypeVar accepts only itself, while the
+                    // tuple form also accepts `tuple[Any, ...]` and, for an unpacked
+                    // TypeVar whose bound has no entries, an empty tuple.
+                    const combinedParamType =
+                        (isTupleGradualForm(specializedTuple) || isUnpackedTypeVar(paramType)) &&
+                        isTypeVar(paramType) &&
+                        TypeVarType.isBound(paramType)
+                            ? makeTupleObject(evaluatorInterface, [{ type: paramType, isUnbounded: false }])
+                            : makePacked(paramType);
+
                     const combinedArg: ValidateArgTypeParams = {
                         paramCategory: ParamCategory.Simple,
-                        paramType: makePacked(paramType),
+                        paramType: combinedParamType,
                         requiresTypeVarMatching: true,
                         argument: {
                             argCategory: ArgCategory.Simple,

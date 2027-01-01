@@ -23,6 +23,7 @@ import {
     isTypeSame,
     isTypeVarTuple,
     isUnpackedClass,
+    isUnpackedTypeVar,
     Type,
     TypeVarType,
 } from './types';
@@ -171,12 +172,24 @@ export function getParamListDetails(type: FunctionType, options?: ParamListDetai
         if (param.category === ParamCategory.ArgsList) {
             // If this is an unpacked tuple, expand the entries.
             const paramType = FunctionType.getParamType(type, index);
-            if (param.name && isUnpackedClass(paramType) && paramType.priv.tupleTypeArgs) {
+            let tupleTypeArgs = isUnpackedClass(paramType) ? paramType.priv.tupleTypeArgs : undefined;
+
+            // Keep a *tuple[...] with more than one entry of indeterminate length
+            // as one *args parameter, since a parameter list has only one.
+            if (
+                tupleTypeArgs &&
+                tupleTypeArgs.filter((t) => isTypeVarTuple(t.type) || isUnpackedTypeVar(t.type) || t.isUnbounded)
+                    .length > 1
+            ) {
+                tupleTypeArgs = undefined;
+            }
+
+            if (param.name && tupleTypeArgs) {
                 const addToPositionalOnly = index < result.positionOnlyParamCount;
 
-                paramType.priv.tupleTypeArgs.forEach((tupleArg, tupleIndex) => {
+                tupleTypeArgs.forEach((tupleArg, tupleIndex) => {
                     const category =
-                        isTypeVarTuple(tupleArg.type) || tupleArg.isUnbounded
+                        isTypeVarTuple(tupleArg.type) || isUnpackedTypeVar(tupleArg.type) || tupleArg.isUnbounded
                             ? ParamCategory.ArgsList
                             : ParamCategory.Simple;
 

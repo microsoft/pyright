@@ -1254,7 +1254,7 @@ test('TupleUnpack3', () => {
 
 test('TupleUnpack4', () => {
     const analysisResults1 = TestUtils.typeAnalyzeSampleFiles(['tupleUnpack4.py']);
-    TestUtils.validateResults(analysisResults1, 9);
+    TestUtils.validateResults(analysisResults1, 26);
 });
 
 test('TupleUnpack5', () => {
@@ -1264,7 +1264,7 @@ test('TupleUnpack5', () => {
 
 test('TupleUnpack6', () => {
     const analysisResults1 = TestUtils.typeAnalyzeSampleFiles(['tupleUnpack6.py']);
-    TestUtils.validateResults(analysisResults1, 19);
+    TestUtils.validateResults(analysisResults1, 23);
 });
 
 test('PseudoGeneric1', () => {

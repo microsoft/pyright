@@ -2516,7 +2516,10 @@ export function createExpressionEvaluation(context: Context) {
         return newExpandedArgTypes;
     }
 
-    function expandArgList(argList: Arg[]): Arg[] {
+    // Expands any unpacked tuples within an argument list. unpackedTypeVarArgs
+    // maps each resulting argument that comes from an unpacked TypeVar to that
+    // TypeVar.
+    function expandArgList(argList: Arg[], unpackedTypeVarArgs: Map<Arg, TupleTypeArg>): Arg[] {
         const expandedArgList: Arg[] = [];
 
         for (const arg of argList) {
@@ -2532,31 +2535,59 @@ export function createExpressionEvaluation(context: Context) {
                 );
 
                 if (isClassInstance(combinedArgType) && isTupleClass(combinedArgType)) {
-                    const tupleTypeArgs = expandUnpackedTypeVarsInTupleArgs(combinedArgType.priv.tupleTypeArgs ?? []);
+                    const unexpandedTypeArgs = combinedArgType.priv.tupleTypeArgs ?? [];
+                    const tupleTypeArgs = expandUnpackedTypeVarsInTupleArgs(unexpandedTypeArgs);
+
+                    // A TypeVar with a tuple bound expands like an unpacked TypeVar.
+                    const unpackedArgType =
+                        isTypeVar(argType) && !isTypeVarTuple(argType) ? applyUnpackToTupleLike(argType) : undefined;
+                    const unpackedArgTypeVar: TupleTypeArg | undefined = unpackedArgType
+                        ? { type: unpackedArgType, isUnbounded: false }
+                        : undefined;
 
                     if (tupleTypeArgs.length !== 1 || !tupleTypeArgs[0].isUnbounded) {
-                        for (const tupleTypeArg of tupleTypeArgs) {
-                            if (tupleTypeArg.isUnbounded) {
-                                expandedArgList.push({
-                                    ...arg,
-                                    argCategory: ArgCategory.UnpackedList,
-                                    valueExpression: undefined,
-                                    typeResult: {
-                                        type: makeTupleObject(evaluatorInterface, [tupleTypeArg]),
-                                    },
-                                });
-                            } else {
-                                expandedArgList.push({
-                                    ...arg,
-                                    argCategory: ArgCategory.Simple,
-                                    valueExpression: undefined,
-                                    typeResult: {
-                                        type: tupleTypeArg.type,
-                                    },
-                                });
+                        for (const unexpandedTypeArg of unexpandedTypeArgs) {
+                            const expandedTypeArgs = expandUnpackedTypeVarsInTupleArgs([unexpandedTypeArg]);
+
+                            // Copy the entry so two unpackings of the same TypeVar map to
+                            // distinct objects.
+                            const unpackedTypeVarArg =
+                                unpackedArgTypeVar ??
+                                (expandedTypeArgs[0] !== unexpandedTypeArg ? { ...unexpandedTypeArg } : undefined);
+
+                            for (const tupleTypeArg of expandedTypeArgs) {
+                                const expandedArg: Arg = tupleTypeArg.isUnbounded
+                                    ? {
+                                          ...arg,
+                                          argCategory: ArgCategory.UnpackedList,
+                                          valueExpression: undefined,
+                                          typeResult: {
+                                              type: makeTupleObject(evaluatorInterface, [tupleTypeArg]),
+                                          },
+                                      }
+                                    : {
+                                          ...arg,
+                                          argCategory: ArgCategory.Simple,
+                                          valueExpression: undefined,
+                                          typeResult: {
+                                              type: tupleTypeArg.type,
+                                          },
+                                      };
+
+                                expandedArgList.push(expandedArg);
+
+                                if (unpackedTypeVarArg) {
+                                    unpackedTypeVarArgs.set(expandedArg, unpackedTypeVarArg);
+                                }
                             }
                         }
                         continue;
+                    }
+
+                    if (unpackedArgTypeVar) {
+                        unpackedTypeVarArgs.set(arg, unpackedArgTypeVar);
+                    } else if (tupleTypeArgs[0] !== unexpandedTypeArgs[0]) {
+                        unpackedTypeVarArgs.set(arg, { ...unexpandedTypeArgs[0] });
                     }
                 }
             }

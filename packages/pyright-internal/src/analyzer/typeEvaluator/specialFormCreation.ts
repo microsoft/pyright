@@ -471,6 +471,8 @@ export function createSpecialFormCreation(context: Context) {
                             ) {
                                 noteSawUnpacked(entry);
                             }
+                        } else if (isUnpackedTypeVar(entryType)) {
+                            paramCategory = ParamCategory.ArgsList;
                         }
                     } else {
                         entryType = UnknownType.create();
@@ -496,6 +498,50 @@ export function createSpecialFormCreation(context: Context) {
                         );
                         isValidTypeForm = false;
                     }
+                }
+
+                const variadicIndices = params
+                    .map((param, index) => {
+                        if (
+                            isUnpackedTypeVar(param.type) ||
+                            isTypeVarTuple(param.type) ||
+                            (isUnpackedClass(param.type) &&
+                                param.type.priv.tupleTypeArgs?.some(
+                                    (t) => t.isUnbounded || isUnpackedTypeVar(t.type) || isTypeVarTuple(t.type)
+                                ))
+                        ) {
+                            return index;
+                        }
+
+                        return -1;
+                    })
+                    .filter((index) => index >= 0);
+
+                if (
+                    variadicIndices.length > 1 &&
+                    variadicIndices.some(
+                        (index) =>
+                            isUnpackedTypeVar(params[index].type) ||
+                            (isUnpackedClass(params[index].type) &&
+                                params[index].type.priv.tupleTypeArgs?.some((t) => isUnpackedTypeVar(t.type)))
+                    )
+                ) {
+                    // Combine the parameters from the first entry of indeterminate
+                    // length through the last into one *args: *tuple[...] parameter.
+                    const firstIndex = variadicIndices[0];
+                    const lastIndex = variadicIndices[variadicIndices.length - 1];
+                    const combinedTypeArgs = params
+                        .slice(firstIndex, lastIndex + 1)
+                        .flatMap((param) =>
+                            isUnpackedClass(param.type) && param.type.priv.tupleTypeArgs
+                                ? param.type.priv.tupleTypeArgs
+                                : [{ type: param.type, isUnbounded: false }]
+                        );
+
+                    params.splice(firstIndex, lastIndex - firstIndex + 1, {
+                        category: ParamCategory.ArgsList,
+                        type: makeTupleObject(context, combinedTypeArgs, /* isUnpacked */ true),
+                    });
                 }
 
                 params.forEach((param, index) => {

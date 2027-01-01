@@ -188,6 +188,10 @@ def test22():
     reveal_type(func15, expected_text="(*args: *S@func15) -> S@func15")
 
 
+def test23[S: tuple[int, ...]](c: Callable[[*S], S]):
+    reveal_type(c, expected_text="(*S@test23) -> S@test23")
+
+
 # This should generate an error.
 def func16[S: tuple[int, ...]](t: tuple[*S, ...]) -> None: ...
 
@@ -229,9 +233,38 @@ def test28[S: tuple[int, str], T: tuple[int, ...]](st: tuple[*S, *T], s: S, t: T
 
 def func19[T: tuple[int, ...], U: tuple[str, ...]](t: tuple[*T, *U]) -> tuple[T, U]: ...
 
+def func20[T: tuple[int, ...], U: tuple[str, ...]](*args: *tuple[*T, *U]) -> tuple[T, U]: ...
+
+
+def test29():
+    reveal_type(func20, expected_text="(*args: *tuple[*T@func20, *U@func20]) -> tuple[T@func20, U@func20]")
+    reveal_type(func20(1, 2, ""), expected_text="tuple[tuple[Literal[1], Literal[2]], tuple[Literal['']]]")
+
+
+def test30(t: tuple[str, int]):
+    # This should generate an error.
+    func19(t)
+
+    # This should generate an error.
+    func20("", 1)
+
+
+def test31[T: tuple[int, ...], U: tuple[str, ...]](c: Callable[[*T, *U], None], t: T, u: U):
+    reveal_type(c, expected_text="(*tuple[*T@test31, *U@test31]) -> None")
+    c(*t, *u)
+
+
+def test32[T: tuple[int, ...], U: tuple[str, ...]](c: Callable[[*T, *U], None], t: T, u: U):
+    # This should generate an error.
+    c(*u, *t)
+
 
 # This should generate an error.
 def func21[T: tuple[int, ...], U: tuple[str, ...], V: tuple[int, ...]](t: tuple[*T, *U, *V]) -> tuple[T, U, V]: ...
+
+
+# This should generate an error.
+def func22[T: tuple[int, ...], U: tuple[bool, ...]](c: Callable[[*T, *U], None]) -> tuple[T, U]: ...
 
 
 def func23[T: tuple[int, *tuple[str, ...]], U: tuple[int, ...]](t: tuple[*T, *U]) -> tuple[T, U]: ...
