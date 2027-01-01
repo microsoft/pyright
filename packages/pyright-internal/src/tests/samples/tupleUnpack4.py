@@ -136,3 +136,11 @@ def func12(t: tuple[*V], f: Callable[[], None]):
 def func13(t: tuple[bytes, *U], f: Callable[[bytes, int], None]):
     # This should generate an error.
     f(*t)
+
+
+def func38[S: tuple[int, ...]](t: tuple[int, *S]) -> S: ...
+
+
+def func39(t: tuple[int, ...]):
+    # This should generate an error.
+    func38(t)

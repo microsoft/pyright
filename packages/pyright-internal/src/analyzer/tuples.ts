@@ -26,6 +26,7 @@ import {
     isAnyOrUnknown,
     isClassInstance,
     isInstantiableClass,
+    isTypeSame,
     isTypeVar,
     isTypeVarTuple,
     isUnion,
@@ -41,13 +42,16 @@ import {
 import {
     convertToInstance,
     doForEachSubtype,
+    expandUnpackedTypeVarsInTupleArgs,
     getContainerDepth,
     InferenceContext,
+    isIndeterminateLengthTupleArg,
     isLiteralType,
     isNoneInstance,
     isTupleClass,
     isTupleGradualForm,
     makeInferenceContext,
+    requiresSpecialization,
     specializeTupleClass,
     transformPossibleRecursiveTypeAlias,
 } from './typeUtils';
@@ -355,6 +359,17 @@ export function assignTupleTypeArgs(
                 return true;
             }
 
+            // A bound unpacked TypeVar also accepts a `*tuple[Any, ...]`
+            // source.
+            if (
+                isUnpackedTypeVar(destArgType) &&
+                TypeVarType.isBound(destArgType) &&
+                !TypeVarType.isUnification(destArgType) &&
+                isTupleGradualForm(srcArgType)
+            ) {
+                continue;
+            }
+
             if (
                 !evaluator.assignType(
                     destArgType,
@@ -376,19 +391,26 @@ export function assignTupleTypeArgs(
             }
         }
     } else {
-        const isDestIndeterminate = destTypeArgs.some((t) => t.isUnbounded || isTypeVarTuple(t.type));
+        const isDestIndeterminate = destTypeArgs.some(isIndeterminateLengthTupleArg);
+        const [destLength, srcLength] = [destTypeArgs, srcTypeArgs].map((typeArgs) =>
+            typeArgs.reduce(
+                (length, t) =>
+                    isIndeterminateLengthTupleArg(t) ? length : length + expandUnpackedTypeVarsInTupleArgs([t]).length,
+                0
+            )
+        );
 
-        if (srcTypeArgs.some((t) => t.isUnbounded || isTypeVarTuple(t.type))) {
+        if (srcTypeArgs.some(isIndeterminateLengthTupleArg)) {
             if (isDestIndeterminate) {
                 diag?.addMessage(
                     LocAddendum.tupleSizeIndeterminateSrcDest().format({
-                        expected: destTypeArgs.length - 1,
+                        expected: destLength,
                     })
                 );
             } else {
                 diag?.addMessage(
                     LocAddendum.tupleSizeIndeterminateSrc().format({
-                        expected: destTypeArgs.length,
+                        expected: destLength,
                     })
                 );
             }
@@ -396,15 +418,15 @@ export function assignTupleTypeArgs(
             if (isDestIndeterminate) {
                 diag?.addMessage(
                     LocAddendum.tupleSizeMismatchIndeterminateDest().format({
-                        expected: destTypeArgs.length - 1,
-                        received: srcTypeArgs.length,
+                        expected: destLength,
+                        received: srcLength,
                     })
                 );
             } else {
                 diag?.addMessage(
                     LocAddendum.tupleSizeMismatch().format({
-                        expected: destTypeArgs.length,
-                        received: srcTypeArgs.length,
+                        expected: destLength,
+                        received: srcLength,
                     })
                 );
             }
@@ -427,9 +449,274 @@ export function adjustTupleTypeArgs(
     srcTypeArgs: TupleTypeArg[],
     flags: AssignTypeFlags
 ): boolean {
+    // A bound unpacked TypeVar in the dest whose upper bound is an empty
+    // tuple contributes no entries, so remove it unless the source contains
+    // the same TypeVar.
+    const emptyBoundIndex = destTypeArgs.findIndex(
+        (t) =>
+            isUnpackedTypeVar(t.type) &&
+            TypeVarType.isBound(t.type) &&
+            !TypeVarType.isUnification(t.type) &&
+            !!t.type.shared.boundType &&
+            isClassInstance(t.type.shared.boundType) &&
+            isTupleClass(t.type.shared.boundType) &&
+            t.type.shared.boundType.priv.tupleTypeArgs?.length === 0
+    );
+
+    if (emptyBoundIndex >= 0 && !srcTypeArgs.some((t) => isTypeSame(t.type, destTypeArgs[emptyBoundIndex].type))) {
+        destTypeArgs.splice(emptyBoundIndex, 1);
+    }
+
+    // Unpacked TypeVars let the dest have more than one entry of indeterminate
+    // length, so split the source among the dest entries instead of capturing
+    // it into one.
+    if (
+        (flags & AssignTypeFlags.Contravariant) === 0 &&
+        destTypeArgs.some((t) => isUnpackedTypeVar(t.type)) &&
+        destTypeArgs.filter((t) => t.isUnbounded || isUnpackedTypeVarTuple(t.type) || isUnpackedTypeVar(t.type))
+            .length > 1
+    ) {
+        const expandedDestTypeArgs: {
+            destIndex: number;
+            type: Type | undefined;
+            isUnboundedOrVariadic: boolean;
+            isInSource: boolean;
+        }[] = [];
+
+        destTypeArgs.forEach((destTypeArg, destIndex) => {
+            // Leave an unpacked TypeVar that also appears in the source
+            // unexpanded, so the TypeVar solves to itself rather than to the
+            // entries of its bound.
+            if (isUnpackedTypeVar(destTypeArg.type) && srcTypeArgs.some((t) => isTypeSame(t.type, destTypeArg.type))) {
+                expandedDestTypeArgs.push({
+                    destIndex,
+                    type: destTypeArg.type,
+                    isUnboundedOrVariadic: false,
+                    isInSource: true,
+                });
+                return;
+            }
+
+            expandUnpackedTypeVarsInTupleArgs([destTypeArg]).forEach((t) => {
+                const isVariadic = isTypeVarTuple(t.type) || isUnpackedTypeVar(t.type);
+                expandedDestTypeArgs.push({
+                    destIndex,
+                    type: isVariadic ? undefined : t.type,
+                    isUnboundedOrVariadic: t.isUnbounded || isVariadic,
+                    isInSource: false,
+                });
+            });
+        });
+
+        const expandedSrcTypeVars: { typeArg: TupleTypeArg; boundTypeArgs: TupleTypeArg[] }[] = [];
+
+        // Under invariance, leave the source's unpacked TypeVars unexpanded,
+        // since a TypeVar can be narrower than its bound.
+        const srcEntries = srcTypeArgs.flatMap((t) => {
+            if (
+                (flags & AssignTypeFlags.Invariant) !== 0 ||
+                !isUnpackedTypeVar(t.type) ||
+                expandedDestTypeArgs.some(
+                    (destTypeArg) => destTypeArg.isInSource && isTypeSame(destTypeArg.type!, t.type)
+                )
+            ) {
+                return [t];
+            }
+
+            const boundTypeArgs = expandUnpackedTypeVarsInTupleArgs([t]).map((boundTypeArg) => ({ ...boundTypeArg }));
+            expandedSrcTypeVars.push({ typeArg: t, boundTypeArgs });
+            return boundTypeArgs;
+        });
+
+        const isAccepted = (entry: (typeof expandedDestTypeArgs)[number], srcTypeArg: TupleTypeArg) => {
+            if (isTypeVarTuple(srcTypeArg.type) || isUnpackedTypeVar(srcTypeArg.type)) {
+                if (entry.isInSource) {
+                    return isTypeSame(entry.type!, srcTypeArg.type);
+                }
+
+                if (entry.isUnboundedOrVariadic && entry.type && isUnpackedTypeVar(srcTypeArg.type)) {
+                    return expandUnpackedTypeVarsInTupleArgs([srcTypeArg]).every((boundTypeArg) =>
+                        evaluator.assignType(entry.type!, boundTypeArg.type)
+                    );
+                }
+
+                return entry.isUnboundedOrVariadic && !entry.type;
+            }
+
+            if (entry.isInSource) {
+                return false;
+            }
+
+            if (srcTypeArg.isUnbounded && !entry.isUnboundedOrVariadic) {
+                return isAnyOrUnknown(srcTypeArg.type);
+            }
+
+            return (
+                !entry.type || requiresSpecialization(entry.type) || evaluator.assignType(entry.type, srcTypeArg.type)
+            );
+        };
+
+        // An unpacked gradual tuple in the source matches any number of dest
+        // entries, but at most one dest entry of indeterminate length includes
+        // the gradual tuple itself in its solution: the first one that accepts
+        // it, unless the remaining dest entries then fail to match. Each later
+        // dest entry of indeterminate length matches only the source entries
+        // that follow the gradual tuple.
+        //
+        // For some source `tuple[*tuple[Any, ...]]` and dest
+        // `tuple[*T, *U]`, `*T` solves to the gradual tuple `*tuple[Any, ...]`,
+        // and `*U` materializes as `*tuple[()]`.
+        const isUnpackedGradualTuple = (srcTypeArg: TupleTypeArg) =>
+            srcTypeArg.isUnbounded && isAnyOrUnknown(srcTypeArg.type);
+        const canOmit = (srcTypeArg: TupleTypeArg) => isUnpackedGradualTuple(srcTypeArg) || !!srcTypeArg.isOptional;
+
+        const destSrcTypeArgs: TupleTypeArg[][] = destTypeArgs.map(() => []);
+        const failedStates = new Set<string>();
+
+        const matchEntries = (expandedDestIndex: number, srcIndex: number, isSrcMatched: boolean): boolean => {
+            const stateKey = `${expandedDestIndex},${srcIndex},${isSrcMatched}`;
+            if (failedStates.has(stateKey)) {
+                return false;
+            }
+
+            if (expandedDestIndex === expandedDestTypeArgs.length) {
+                return srcEntries.slice(srcIndex).every(canOmit);
+            }
+
+            const entry = expandedDestTypeArgs[expandedDestIndex];
+            const typeArgs = destSrcTypeArgs[entry.destIndex];
+            const srcTypeArg = srcIndex < srcEntries.length ? srcEntries[srcIndex] : undefined;
+
+            if (entry.isUnboundedOrVariadic) {
+                const startIndex = isSrcMatched ? srcIndex + 1 : srcIndex;
+
+                // Try the longest stretch of source entries the dest entry
+                // accepts first.
+                let endIndex = startIndex;
+                while (endIndex < srcEntries.length && isAccepted(entry, srcEntries[endIndex])) {
+                    endIndex++;
+                }
+
+                for (; endIndex >= startIndex; endIndex--) {
+                    typeArgs.push(...srcEntries.slice(startIndex, endIndex));
+
+                    if (endIndex === startIndex) {
+                        if (matchEntries(expandedDestIndex + 1, srcIndex, isSrcMatched)) {
+                            return true;
+                        }
+                    } else if (
+                        (isUnpackedGradualTuple(srcEntries[endIndex - 1]) &&
+                            matchEntries(expandedDestIndex + 1, endIndex - 1, /* isSrcMatched */ true)) ||
+                        matchEntries(expandedDestIndex + 1, endIndex, /* isSrcMatched */ false)
+                    ) {
+                        return true;
+                    }
+
+                    typeArgs.splice(typeArgs.length - (endIndex - startIndex));
+                }
+            } else if (srcTypeArg && isAccepted(entry, srcTypeArg)) {
+                // Try the source entries that follow an unpacked gradual tuple
+                // first, and match the dest entry to an element of the gradual
+                // tuple only if they fail.
+                if (isUnpackedGradualTuple(srcTypeArg)) {
+                    if (matchEntries(expandedDestIndex, srcIndex + 1, /* isSrcMatched */ false)) {
+                        return true;
+                    }
+
+                    typeArgs.push({ type: srcTypeArg.type, isUnbounded: false });
+                    if (matchEntries(expandedDestIndex + 1, srcIndex, isSrcMatched)) {
+                        return true;
+                    }
+                } else {
+                    typeArgs.push(srcTypeArg);
+                    if (matchEntries(expandedDestIndex + 1, srcIndex + 1, /* isSrcMatched */ false)) {
+                        return true;
+                    }
+                }
+
+                typeArgs.pop();
+            }
+
+            if (
+                srcTypeArg &&
+                canOmit(srcTypeArg) &&
+                matchEntries(expandedDestIndex, srcIndex + 1, /* isSrcMatched */ false)
+            ) {
+                return true;
+            }
+
+            failedStates.add(stateKey);
+            return false;
+        };
+
+        if (!matchEntries(0, 0, /* isSrcMatched */ false)) {
+            return false;
+        }
+
+        const adjustedSrcTypeArgs = destTypeArgs.map((destTypeArg, destIndex) => {
+            const typeArgs = destSrcTypeArgs[destIndex];
+
+            if (destTypeArg.isUnbounded) {
+                const types = typeArgs.flatMap((t) => {
+                    if (isUnpackedTypeVarTuple(t.type)) {
+                        return [TypeVarType.cloneForUnpacked(t.type, /* isInUnion */ true)];
+                    }
+
+                    if (isUnpackedTypeVar(t.type)) {
+                        return expandUnpackedTypeVarsInTupleArgs([t]).map((boundTypeArg) => boundTypeArg.type);
+                    }
+
+                    return [t.type];
+                });
+                return { type: types.length > 0 ? combineTypes(types) : AnyType.create(), isUnbounded: false };
+            }
+
+            if (!isTypeVarTuple(destTypeArg.type) && !isUnpackedTypeVar(destTypeArg.type)) {
+                return typeArgs[0];
+            }
+
+            // Solve a dest entry that took every entry a source unpacked
+            // TypeVar expanded to as that TypeVar instead of as its bound.
+            expandedSrcTypeVars.forEach(({ typeArg, boundTypeArgs }) => {
+                const startIndex = typeArgs.indexOf(boundTypeArgs[0]);
+                if (startIndex >= 0 && boundTypeArgs.every((t, index) => typeArgs[startIndex + index] === t)) {
+                    typeArgs.splice(startIndex, boundTypeArgs.length, typeArg);
+                }
+            });
+
+            if (typeArgs.length === 1 && (isTypeVarTuple(typeArgs[0].type) || isUnpackedTypeVar(typeArgs[0].type))) {
+                return typeArgs[0];
+            }
+
+            return { type: makeTupleObject(evaluator, typeArgs, /* isUnpacked */ true), isUnbounded: false };
+        });
+
+        srcTypeArgs.splice(0, srcTypeArgs.length, ...adjustedSrcTypeArgs);
+        return true;
+    }
+
     const destUnboundedOrVariadicIndex = destTypeArgs.findIndex(
         (t) => t.isUnbounded || isUnpackedTypeVarTuple(t.type) || isUnpackedTypeVar(t.type)
     );
+
+    // Unless an unpacked TypeVar in the source falls within the source entries
+    // captured by a variadic element in the dest, replace it with the entries
+    // of its bound. Skip this for invariance and contravariance, since the
+    // TypeVar may be a narrower tuple than its bound.
+    if ((flags & (AssignTypeFlags.Contravariant | AssignTypeFlags.Invariant)) === 0) {
+        const capturesSrc =
+            destUnboundedOrVariadicIndex >= 0 && !destTypeArgs[destUnboundedOrVariadicIndex].isUnbounded;
+        const capturedEndIndex = destUnboundedOrVariadicIndex + srcTypeArgs.length - destTypeArgs.length;
+
+        const expandedSrcTypeArgs = srcTypeArgs.flatMap((t, index) =>
+            isUnpackedTypeVar(t.type) &&
+            !(capturesSrc && index >= destUnboundedOrVariadicIndex && index <= capturedEndIndex)
+                ? expandUnpackedTypeVarsInTupleArgs([t])
+                : [t]
+        );
+        srcTypeArgs.splice(0, srcTypeArgs.length, ...expandedSrcTypeArgs);
+    }
+
     let srcUnboundedIndex = srcTypeArgs.findIndex((t) => t.isUnbounded);
     const srcVariadicIndex = srcTypeArgs.findIndex((t) => isUnpackedTypeVarTuple(t.type) || isUnpackedTypeVar(t.type));
 
@@ -477,6 +764,14 @@ export function adjustTupleTypeArgs(
     const srcArgsToCapture = srcTypeArgs.length - destTypeArgs.length + 1;
     let skipAdjustSrc = false;
 
+    // The source entries that correspond to the dest variadic element can
+    // be packaged only if the source contains no unbounded entry outside of
+    // this range.
+    const isSrcUnboundedCaptured =
+        srcUnboundedIndex < 0 ||
+        (srcUnboundedIndex >= destUnboundedOrVariadicIndex &&
+            srcUnboundedIndex < destUnboundedOrVariadicIndex + srcArgsToCapture);
+
     // If we're doing reverse type mappings and the source contains a TypeVarTuple,
     // we need to adjust the dest so the reverse type mapping assignment
     // can be performed.
@@ -520,17 +815,21 @@ export function adjustTupleTypeArgs(
         if (destUnboundedOrVariadicIndex >= 0 && srcArgsToCapture >= 0) {
             // If the dest contains a variadic element, determine which source
             // args map to this element and package them up into an unpacked tuple.
-            if (isTypeVarTuple(destTypeArgs[destUnboundedOrVariadicIndex].type)) {
+            const destVariadicType = destTypeArgs[destUnboundedOrVariadicIndex].type;
+            if (isTypeVarTuple(destVariadicType) || isUnpackedTypeVar(destVariadicType)) {
                 const tupleClass = evaluator.getTupleClassType();
 
-                if (tupleClass && isInstantiableClass(tupleClass)) {
+                if (tupleClass && isInstantiableClass(tupleClass) && isSrcUnboundedCaptured) {
                     const removedArgs = srcTypeArgs.splice(destUnboundedOrVariadicIndex, srcArgsToCapture);
 
                     let variadicTuple: Type;
 
                     // If we're left with a single unpacked variadic type var, there's no
                     // need to wrap it in a nested tuple.
-                    if (removedArgs.length === 1 && isUnpackedTypeVarTuple(removedArgs[0].type)) {
+                    if (
+                        removedArgs.length === 1 &&
+                        (isUnpackedTypeVarTuple(removedArgs[0].type) || isUnpackedTypeVar(removedArgs[0].type))
+                    ) {
                         variadicTuple = removedArgs[0].type;
                     } else {
                         // Package up the remaining type arguments into a tuple object.
@@ -562,14 +861,7 @@ export function adjustTupleTypeArgs(
     }
 
     if (!skipAdjustSrc && destUnboundedOrVariadicIndex >= 0 && srcArgsToCapture >= 0) {
-        // If possible, package up the source entries that correspond to
-        // the dest unbounded tuple. This isn't possible if the source contains
-        // an unbounded tuple outside of this range.
-        if (
-            srcUnboundedIndex < 0 ||
-            (srcUnboundedIndex >= destUnboundedOrVariadicIndex &&
-                srcUnboundedIndex < destUnboundedOrVariadicIndex + srcArgsToCapture)
-        ) {
+        if (isSrcUnboundedCaptured) {
             const removedArgTypes = srcTypeArgs.splice(destUnboundedOrVariadicIndex, srcArgsToCapture).map((t) => {
                 if (isTypeVar(t.type) && isUnpackedTypeVarTuple(t.type)) {
                     return TypeVarType.cloneForUnpacked(t.type, /* isInUnion */ true);
