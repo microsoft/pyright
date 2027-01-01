@@ -91,7 +91,6 @@ import {
     isNoneTypeClass,
     isTupleClass,
     isTypeAliasPlaceholder,
-    isUnboundedTupleClass,
     isVarianceOfTypeArgCompatible,
     mapSubtypes,
     requiresSpecialization,
@@ -100,6 +99,7 @@ import {
     transformPossibleRecursiveTypeAlias,
     validateTypeVarDefault,
 } from '../typeUtils';
+import { getAmbiguousUnpackedTypeVarIndices } from './tupleUnpacking';
 
 interface Context {
     readonly addDiagnostic: TypeEvaluator['addDiagnostic'];
@@ -452,10 +452,9 @@ export function createSpecialFormCreation(context: Context) {
                     sawUnpacked = true;
                 };
 
-                typeList.forEach((entry, index) => {
+                const params = typeList.map((entry) => {
                     let entryType = entry.type;
                     let paramCategory: ParamCategory = ParamCategory.Simple;
-                    const paramName = `__p${index.toString()}`;
 
                     if (isTypeVarTuple(entryType)) {
                         validateTypeVarTupleIsUnpacked(entryType, entry.node);
@@ -477,13 +476,36 @@ export function createSpecialFormCreation(context: Context) {
                         entryType = UnknownType.create();
                     }
 
+                    return { category: paramCategory, type: convertToInstance(entryType) };
+                });
+
+                if (!reportedUnpackedError) {
+                    const ambiguousIndices = getAmbiguousUnpackedTypeVarIndices(
+                        params.map((param) => ({ type: param.type, isUnbounded: false }))
+                    );
+
+                    if (ambiguousIndices) {
+                        const [leftIndex, rightIndex] = ambiguousIndices;
+                        addDiagnostic(
+                            DiagnosticRule.reportInvalidTypeForm,
+                            LocMessage.unpackedTypeVarAmbiguous().format({
+                                leftType: printType(params[leftIndex].type),
+                                rightType: printType(params[rightIndex].type),
+                            }),
+                            typeList[rightIndex].node
+                        );
+                        isValidTypeForm = false;
+                    }
+                }
+
+                params.forEach((param, index) => {
                     FunctionType.addParam(
                         functionType,
                         FunctionParam.create(
-                            paramCategory,
-                            convertToInstance(entryType),
+                            param.category,
+                            param.type,
                             FunctionParamFlags.NameSynthesized | FunctionParamFlags.TypeDeclared,
-                            paramName
+                            `__p${index.toString()}`
                         )
                     );
                 });
@@ -1086,7 +1108,11 @@ export function createSpecialFormCreation(context: Context) {
                         }
                         validateTypeVarTupleIsUnpacked(typeArg.type, typeArg.node);
                     } else if (paramLimit === undefined && isUnpackedClass(typeArg.type)) {
-                        if (isUnboundedTupleClass(typeArg.type)) {
+                        if (
+                            typeArg.type.priv.tupleTypeArgs?.some(
+                                (t) => t.isUnbounded || isUnpackedTypeVarTuple(t.type)
+                            )
+                        ) {
                             noteSawUnpacked(typeArg);
                         }
                         validateTypeArg(typeArg, { allowUnpackedTuples: true });
@@ -1094,6 +1120,27 @@ export function createSpecialFormCreation(context: Context) {
                         validateTypeArg(typeArg);
                     }
                 });
+
+                if (paramLimit === undefined && !reportedUnpackedError) {
+                    const ambiguousIndices = getAmbiguousUnpackedTypeVarIndices(
+                        typeArgs.map((t) => ({
+                            type: isUnpackedClass(t.type) ? t.type : convertToInstance(t.type),
+                            isUnbounded: false,
+                        }))
+                    );
+
+                    if (ambiguousIndices) {
+                        const [leftIndex, rightIndex] = ambiguousIndices;
+                        addDiagnostic(
+                            DiagnosticRule.reportInvalidTypeForm,
+                            LocMessage.unpackedTypeVarAmbiguous().format({
+                                leftType: printType(convertToInstance(typeArgs[leftIndex].type)),
+                                rightType: printType(convertToInstance(typeArgs[rightIndex].type)),
+                            }),
+                            typeArgs[rightIndex].node
+                        );
+                    }
+                }
             }
         }
 

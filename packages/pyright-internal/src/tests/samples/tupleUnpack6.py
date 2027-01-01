@@ -60,6 +60,22 @@ def test6(t: tuple[int, int]):
     func4(t)
 
 
+# This should generate an error.
+def func6[S: tuple[int, ...], T: tuple[int, ...]](t: tuple[*S, *T]) -> None: ...
+
+
+# This should generate an error.
+def func7[S: tuple[int, ...]](t: tuple[*S, *tuple[int, ...]]) -> None: ...
+
+
+# This should generate an error.
+def func8[*Ts, S: tuple[int, ...]](t: tuple[*Ts, *S]) -> None: ...
+
+
+# This should generate an error.
+def func9[S: tuple[int, ...]](t: tuple[*S, int, *S]) -> None: ...
+
+
 def func10[S: tuple[int, ...]](t: tuple[*S, *tuple[int, int]]) -> S: ...
 
 
@@ -212,6 +228,16 @@ def test28[S: tuple[int, str], T: tuple[int, ...]](st: tuple[*S, *T], s: S, t: T
 
 
 def func19[T: tuple[int, ...], U: tuple[str, ...]](t: tuple[*T, *U]) -> tuple[T, U]: ...
+
+
+# This should generate an error.
+def func21[T: tuple[int, ...], U: tuple[str, ...], V: tuple[int, ...]](t: tuple[*T, *U, *V]) -> tuple[T, U, V]: ...
+
+
+def func23[T: tuple[int, *tuple[str, ...]], U: tuple[int, ...]](t: tuple[*T, *U]) -> tuple[T, U]: ...
+
+
+def func24[T: tuple[int, ...], U: tuple[int | str, ...]](t: tuple[*T, int, str, *U]) -> tuple[T, U]: ...
 
 
 def func25[T: tuple[int, ...], U: tuple[str, ...]](t: tuple[*T, *U, str]) -> tuple[T, U]: ...
