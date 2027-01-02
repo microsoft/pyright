@@ -78,6 +78,7 @@ import {
     doForEachSignature,
     getTypeVarScopeId,
     getTypeVarScopeIds,
+    isInstantiableMetaclass,
     isLiteralType,
     isMetaclassInstance,
     makeInferenceContext,
@@ -811,7 +812,10 @@ export function synthesizeDataClassMethods(
         }
 
         symbolTable.set('__init__', Symbol.createWithType(SymbolFlags.ClassMember, initType));
-        symbolTable.set('__new__', Symbol.createWithType(SymbolFlags.ClassMember, newType));
+        // A metaclass's declared __new__ signature can constrain class keyword arguments.
+        if (!symbolTable.has('__new__') || !isInstantiableMetaclass(classType)) {
+            symbolTable.set('__new__', Symbol.createWithType(SymbolFlags.ClassMember, newType));
+        }
 
         if (replaceType) {
             if (synthesizeDunderReplace) {
