@@ -478,7 +478,7 @@ test('DataclassTransform4', () => {
 
 test('DataclassTransform5', () => {
     const analysisResults = TestUtils.typeAnalyzeSampleFiles(['dataclassTransform5.py']);
-    TestUtils.validateResults(analysisResults, 2);
+    TestUtils.validateResults(analysisResults, 3);
 });
 
 test('Async1', () => {
